@@ -126,6 +126,8 @@ SAFARIER_ARCH=universal scripts/build-app.sh    # universal | arm64 | x86_64 →
 
 `SAFARIER_VERSION` overrides the version and `SAFARIER_ICON_STYLE` picks the icon (`meridian`, `prism`, `titanium`, `shield`). The app is ad-hoc signed. Check it with `codesign --verify --deep --strict dist/Safarier.app` and `lipo -archs`.
 
+CI (`.github/workflows/ci.yml`) runs the full `swift test` on a GitHub macOS runner against the bundled sing-box version for every push and pull request. To cut a release without a local Mac, bump the version in `scripts/build-app.sh` and the README badges, add `.github/release-notes/v<version>.md`, merge to main, then run the **Release** workflow (Actions → Release → Run workflow, version without `v`). It tests, builds the three ZIPs and their `.sha256` files, checks each extracted package with `codesign` and a headless `probe`, and creates a **draft** release. Drafts are invisible to the in-app updater and Homebrew; download and check them, then publish, and `update-cask.yml` updates the cask.
+
 ### Update the Homebrew Cask
 
 This repository doubles as a Homebrew tap: `Casks/safarier.rb` sits at the repo root, and users install via an explicit URL (`brew tap cd1s/safarier https://github.com/Cd1s/safarier` → `brew install --cask cd1s/safarier/safarier`).

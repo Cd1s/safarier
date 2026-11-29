@@ -126,6 +126,8 @@ SAFARIER_ARCH=universal scripts/build-app.sh    # universal | arm64 | x86_64 →
 
 `SAFARIER_VERSION` 覆盖版本号，`SAFARIER_ICON_STYLE` 选图标（`meridian`、`prism`、`titanium`、`shield`）。应用是 ad-hoc 签名，可以用 `codesign --verify --deep --strict dist/Safarier.app` 和 `lipo -archs` 检查。
 
+CI（`.github/workflows/ci.yml`）在每次 push 和 PR 时，用 GitHub 的 macOS 运行器、对着要打包的 sing-box 版本跑完整 `swift test`。手边没有 Mac 也能发版：改 `scripts/build-app.sh` 里的版本号和 README 徽章，新增 `.github/release-notes/v<版本>.md`，合进 main 后运行 **Release** 工作流（Actions → Release → Run workflow，版本号不带 `v`）。它会跑测试、打三个 ZIP 和对应的 `.sha256`，解压后逐个用 `codesign` 和无头 `probe` 检查，然后建成**草稿** Release。草稿对应用内更新和 Homebrew 都不可见；下载确认没问题再点发布，`update-cask.yml` 会自动更新 Cask。
+
 ### 更新 Homebrew Cask
 
 本仓库自身就是 Homebrew tap：`Casks/safarier.rb` 在仓库根，用户用显式 URL tap 安装（`brew tap cd1s/safarier https://github.com/Cd1s/safarier` → `brew install --cask cd1s/safarier/safarier`）。

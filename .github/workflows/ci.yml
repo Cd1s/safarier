@@ -1,0 +1,36 @@
+name: CI
+
+# 在 GitHub 的 macOS 运行器上编译并跑完整 `swift test`。
+# 没装 sing-box 的用例按既有条件跳过；发版打包仍在 Mac mini 上用 scripts/build-app.sh 完成。
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Build
+        run: swift build --build-tests
+
+      - name: Test
+        run: swift test --skip-build

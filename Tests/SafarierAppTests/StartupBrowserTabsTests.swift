@@ -35,7 +35,7 @@ final class StartupBrowserTabsTests: XCTestCase {
         let windows = try XCTUnwrap(first.window.tabbedWindows)
         XCTAssertEqual(windows, controllers.map(\.window))
         XCTAssertTrue(first.window.tabGroup?.selectedWindow === first.window)
-        XCTAssertEqual(controllers.map { loadedURL($0) }, urls.map(\.absoluteString))
+        XCTAssertEqual(controllers.map { decoded($0.webView.url) }, urls.map { decoded($0) })
     }
 
     func testEmptyStartupListOpensOneStartPage() throws {
@@ -51,7 +51,7 @@ final class StartupBrowserTabsTests: XCTestCase {
 
         session.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         XCTAssertEqual(session.openControllers.count, 1)
-        XCTAssertEqual(session.openControllers.first.flatMap { loadedURL($0) }, url.absoluteString)
+        XCTAssertEqual(decoded(session.openControllers.first?.webView.url), decoded(url))
 
         // 已经完成启动后再次调用 scheduleStart 应立即生效。
         let secondURL = URL(string: "about:blank#immediate")!
@@ -59,9 +59,10 @@ final class StartupBrowserTabsTests: XCTestCase {
         XCTAssertEqual(session.openControllers.count, 2)
     }
 
-    /// 标签实际载入的网址。macOS 26 的 WebKit 会把 `about:blank` 的片段写成 `%23`（`about:blank%231`），
-    /// 先解码再比，只比较顺序和网址本身；http / https 网址的片段不受影响。
-    private func loadedURL(_ controller: BrowserWindowController) -> String? {
-        controller.webView.url.map { $0.absoluteString.removingPercentEncoding ?? $0.absoluteString }
+    /// `about:blank` 的片段在不同系统上写法不同：有的系统 `URL(string:)` 自己就写成 `about:blank%231`，
+    /// 有的系统是 WebKit 报回来的 `webView.url` 写成 `%23`。两边都解码后再比，只比较顺序和网址本身；
+    /// 产品代码原样把 URL 交给 `webView.load`，http / https 网址的片段不受影响。
+    private func decoded(_ url: URL?) -> String? {
+        url.map { $0.absoluteString.removingPercentEncoding ?? $0.absoluteString }
     }
 }

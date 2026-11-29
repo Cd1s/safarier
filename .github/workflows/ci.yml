@@ -44,5 +44,9 @@ jobs:
       - name: Build
         run: swift build --build-tests
 
+      # Canvas 噪声检测要求未开噪声时两次渲染逐像素一致，只在实体 Mac 的 GPU 上成立；
+      # 运行器是虚拟机（半虚拟化显卡），两次渲染本身就不一致，所以只在这里跳过这一项，发版前仍在实体机上跑。
       - name: Test
-        run: SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test --skip-build
+        run: |
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test --skip-build \
+            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise'

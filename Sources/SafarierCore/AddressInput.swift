@@ -40,10 +40,13 @@ public enum AddressInput {
         return url
     }
 
-    /// 去掉网址中的查询参数（`?`）与锚点（`#`），保留协议、主机、端口与路径；非 http/https 返回 nil。
+    /// 去掉网址中的内联凭据（`user:password@`）、查询参数（`?`）与锚点（`#`），保留协议、主机、端口与路径；
+    /// 非 http/https 返回 nil。凭据一并去掉，避免把它以明文写进启动页签。
     public static func removingQueryAndFragment(from url: URL) -> URL? {
         guard isWebScheme(url), !(url.host ?? "").isEmpty,
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        components.percentEncodedUser = nil
+        components.percentEncodedPassword = nil
         components.percentEncodedQuery = nil
         components.percentEncodedFragment = nil
         return components.url

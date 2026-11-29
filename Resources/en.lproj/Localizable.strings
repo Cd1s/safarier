@@ -887,7 +887,6 @@
 "暂停此页签" = "Pause Tab";
 "启用此页签" = "Enable Tab";
 "已删除 1 项" = "Removed 1 tab";
-"撤销" = "Undo";
 "撤销删除" = "Undo Remove";
 "启动时按顺序打开已启用的网址，第 1 个启用项同时作为主页（⇧⌘H）。修改在下次启动时生效。" = "Enabled URLs open in order in the same window, and the first enabled tab also serves as Home (⇧⌘H). Changes apply the next time this environment starts.";
 "第 %lld 个启动页签的网址无效，请输入 http 或 https 网址，或删除该项。" = "Startup tab %lld has an invalid URL. Enter an http or https URL, or remove the tab.";

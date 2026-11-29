@@ -95,6 +95,11 @@ final class AddressInputTests: XCTestCase {
         XCTAssertEqual(AddressInput.originOnly(from: defaultPort)?.absoluteString, "https://EXAMPLE.COM")
         let withUserInfo = try XCTUnwrap(URL(string: "https://user:secret@example.com:8443/path?a=1"))
         XCTAssertEqual(AddressInput.originOnly(from: withUserInfo)?.absoluteString, "https://example.com:8443")
+        XCTAssertEqual(
+            AddressInput.removingQueryAndFragment(from: withUserInfo)?.absoluteString,
+            "https://example.com:8443/path",
+            "去掉参数时也要去掉内联凭据，避免明文写进启动页签"
+        )
         XCTAssertNil(AddressInput.removingQueryAndFragment(from: URL(string: "about:blank")!))
         XCTAssertNil(AddressInput.originOnly(from: URL(string: "file:///tmp/a.html")!))
 

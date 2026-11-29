@@ -1,0 +1,70 @@
+name: Publish Release
+
+# 手动触发（只接受 main）：把 release.yml 建好的草稿正式发布并设为最新版本，再更新 Homebrew Cask。
+# 用于不方便打开网页编辑草稿的时候（例如在手机上）。
+# GITHUB_TOKEN 发布的 Release 不会触发 update-cask.yml，所以 Cask 在这里一起更新，步骤与 update-cask.yml 相同。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "要发布的草稿版本号（不带 v，例如 1.6.0）"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Cd1s/safarier' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Check draft
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本号格式不对：$VERSION" >&2; exit 1; }
+          info="$(gh release view "$TAG" --json isDraft,assets --jq '{isDraft, assets: [.assets[].name]}')"
+          echo "$info"
+          [ "$(jq -r .isDraft <<<"$info")" = "true" ] || { echo "$TAG 不是草稿，不重复发布" >&2; exit 1; }
+          for arch in arm64 x86_64 universal; do
+            for suffix in "" ".sha256"; do
+              name="Safarier-v$VERSION-macOS-$arch.zip$suffix"
+              jq -e --arg n "$name" '.assets | index($n)' <<<"$info" >/dev/null \
+                || { echo "草稿里缺少 $name" >&2; exit 1; }
+            done
+          done
+
+      - name: Publish as latest
+        run: |
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json url,isDraft,tagName,publishedAt
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          [ "$latest" = "$TAG" ] || { echo "最新版本是 $latest，不是 $TAG" >&2; exit 1; }
+
+      - name: Update cask from release assets
+        run: |
+          scripts/update-cask.sh "$TAG" || { sleep 60; scripts/update-cask.sh "$TAG"; }
+
+      - name: Commit and push cask
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet Casks/safarier.rb; then
+            echo "Cask already up to date, nothing to commit"
+            exit 0
+          fi
+          git add Casks/safarier.rb
+          git commit -m "chore(cask): bump to ${TAG}"
+          git push origin HEAD:main

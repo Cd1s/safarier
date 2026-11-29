@@ -37,6 +37,8 @@ jobs:
           go version
 
       - name: Build bundled sing-box
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SINGBOX_ARCHS=arm64 scripts/build-singbox.sh
           out/sing-box/sing-box-arm64 version

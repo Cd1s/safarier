@@ -1,0 +1,52 @@
+name: CI
+
+# 在 GitHub 的 macOS 运行器上编译并跑完整 `swift test`。
+# 先用 scripts/build-singbox.sh 编出和发版同版本的 sing-box（darwin/arm64），让真实 `sing-box check`、
+# 进程生命周期等用例对着要打包的那个版本跑。发版打包仍在 Mac mini 上用 scripts/build-app.sh 完成。
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          go version
+
+      - name: Build bundled sing-box
+        run: |
+          SINGBOX_ARCHS=arm64 scripts/build-singbox.sh
+          out/sing-box/sing-box-arm64 version
+
+      - name: Build
+        run: swift build --build-tests
+
+      # Canvas 噪声检测要求未开噪声时两次渲染逐像素一致，只在实体 Mac 的 GPU 上成立；
+      # 运行器是虚拟机（半虚拟化显卡），两次渲染本身就不一致，所以只在这里跳过这一项，发版前仍在实体机上跑。
+      - name: Test
+        run: |
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test --skip-build \
+            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise'

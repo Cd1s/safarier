@@ -4,14 +4,14 @@
 # 在编译机上跑（不在 Mac 上编译），产物取回到 .build/sing-box/（sing-box-arm64、sing-box-amd64、LICENSE、COPYING、SOURCE；
 # 有 lipo 时另有合并好的 Universal sing-box）：
 #   remote-build --fetch out/sing-box:.build -- scripts/build-singbox.sh
-# 环境变量：SINGBOX_VERSION（默认 1.14.4，和 SingboxConfigBuilder 实测过的版本一致），
+# 环境变量：SINGBOX_VERSION（默认 1.14.6，和 SingboxConfigBuilder 实测过的版本一致），
 #           SINGBOX_TAGS（默认 with_utls,with_quic：VLESS Reality 和节点链接里的 fp 指纹要用 uTLS；设成空字符串只编核心——
 #           socks 入站，vless / vmess / trojan / shadowsocks（含 SS2022）/ socks / anytls 出站，ws / http / grpc-lite 传输，TLS。
 #           Hysteria2 需要 with_quic；TUN、WireGuard、Tailscale、Clash API 等可选功能都不编进来），
 #           SINGBOX_ARCHS（默认 "arm64 amd64"）。
 set -euo pipefail
 
-VERSION="${SINGBOX_VERSION:-1.14.4}"
+VERSION="${SINGBOX_VERSION:-1.14.6}"
 TAGS="${SINGBOX_TAGS-with_utls,with_quic}"
 ARCHS="${SINGBOX_ARCHS:-arm64 amd64}"
 cd "$(dirname "$0")/.."

@@ -14,6 +14,7 @@ enum RunState {
 /// profile 的出站：直连、独立代理，或订阅节点（启动时经 sing-box 转成本地 SOCKS5）。
 enum ProxyBinding {
     case direct
+    case localDirect
     case custom
     case proxy(ProxySettings)
     /// proxyID 指向的代理已经被删除。
@@ -127,6 +128,7 @@ final class ManagerModel: ObservableObject {
     private var orphanCleanupTask: Task<Void, Never>?
     private var monitor: Timer?
     private var activationObserver: NSObjectProtocol?
+    private var profilesSyncObserver: NSObjectProtocol?
 
     init(workspace: SafarierWorkspace, credentials: any CredentialStore = KeychainCredentialStore(),
          proxyTester: @escaping ProxyConnectionTester.Test = { try await ProxyConnectionTester.check(proxy: $0, password: $1) },
@@ -151,6 +153,13 @@ final class ManagerModel: ObservableObject {
         orphanCleanupTask?.cancel()
         for task in proxyTestTasks.values { task.cancel() }
         for task in nodeTestTasks.values { task.cancel() }
+        monitor?.invalidate()
+        if let activationObserver {
+            NotificationCenter.default.removeObserver(activationObserver)
+        }
+        if let profilesSyncObserver {
+            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
+        }
     }
 
     // MARK: - 读取
@@ -214,6 +223,26 @@ final class ManagerModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.reload() }
+        }
+        startObservingProfilesSync()
+    }
+
+    /// 监听同工作目录的跨进程环境配置变更通知（例如浏览器按 ⌘D 新增/撤销启动页签后即时刷新）。
+    func startObservingProfilesSync() {
+        stopObservingProfilesSync()
+        profilesSyncObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ProfilesSyncNotification.notificationName,
+            object: ProfilesSyncNotification.workspaceScope(for: workspace.root),
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reload() }
+        }
+    }
+
+    func stopObservingProfilesSync() {
+        if let profilesSyncObserver {
+            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
+            self.profilesSyncObserver = nil
         }
     }
 
@@ -524,17 +553,20 @@ final class ManagerModel: ObservableObject {
     }
 
     func proxyBinding(for profile: Profile) -> ProxyBinding {
-        if profile.customOutboundJSON != nil { return .custom }
-        if let subscriptionID = profile.subscriptionID {
-            let name = profile.nodeName ?? ""
+        switch profile.outbound {
+        case .direct(let bypass):
+            return bypass ? .localDirect : .direct
+        case .customSingbox:
+            return .custom
+        case .subscriptionNode(let subscriptionID, let name):
             guard let subscription = subscription(subscriptionID) else { return .missingNode(subscription: nil, node: name) }
             guard let node = subscription.nodes.first(where: { $0.name == name }) else {
                 return .missingNode(subscription: subscription.name, node: name)
             }
             return .node(subscription, node)
+        case .proxy(let id):
+            return proxies.first { $0.id == id }.map(ProxyBinding.proxy) ?? .missing(id)
         }
-        guard let id = profile.proxyID else { return .direct }
-        return proxies.first { $0.id == id }.map(ProxyBinding.proxy) ?? .missing(id)
     }
 
     // MARK: - Runner
@@ -566,7 +598,7 @@ final class ManagerModel: ObservableObject {
         }
         // Runner 找不到 sing-box 也会失败退出，这里先拦下来，提示更直接。
         let singbox = SingboxProcessManager.defaultExecutableURL
-        if profile.subscriptionID != nil || profile.customOutboundJSON != nil || profile.proxyID.flatMap(proxy)?.upstream != nil,
+        if profile.requiresSingbox(hasUpstreamProxy: { proxy($0)?.upstream != nil }),
            !FileManager.default.isExecutableFile(atPath: singbox.path) {
             starting.remove(profile.id)
             report(L10n.text("无法启动「%@」", profile.name), SingboxProcessError.executableNotFound(singbox))

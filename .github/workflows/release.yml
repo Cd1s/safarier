@@ -1,0 +1,139 @@
+name: Release
+
+# 手动触发（只接受 main）：在 macOS 运行器上跑完整测试，编 sing-box / Mieru，打 arm64、x86_64、Universal
+# 三个 ZIP 和 .sha256，解压后做签名校验和无头 probe 冒烟检查，最后建成「草稿」Release。
+# 草稿对应用内更新和 Homebrew 都不可见；维护者下载验证后在 GitHub 上点「发布」，
+# update-cask.yml 随 release: published 自动更新 Casks/safarier.rb。
+# 发布说明来自 .github/release-notes/v<版本>.md，构建信息由这里追加。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（不带 v，例如 1.6.0），必须和 scripts/build-app.sh 的默认版本一致"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'Cd1s/safarier' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # CFBundleVersion 默认是提交数，需要完整历史。
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Check version, notes and tag
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本号格式不对：$VERSION" >&2; exit 1; }
+          grep -qF "VERSION=\"\${SAFARIER_VERSION:-$VERSION}\"" scripts/build-app.sh \
+            || { echo "scripts/build-app.sh 的默认版本不是 $VERSION" >&2; exit 1; }
+          [ -f ".github/release-notes/$TAG.md" ] || { echo "缺少 .github/release-notes/$TAG.md" >&2; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release $TAG 已存在（含草稿）" >&2; exit 1; fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then echo "tag $TAG 已存在" >&2; exit 1; fi
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          go version
+
+      - name: Build bundled helpers
+        run: |
+          scripts/build-singbox.sh
+          scripts/build-mieru.sh
+          lipo -archs out/sing-box/sing-box
+          out/sing-box/sing-box version
+
+      # 与 ci.yml 相同：只跳过需要实体 GPU 的 Canvas 噪声检测。
+      - name: Test
+        run: |
+          set -o pipefail
+          swift build --build-tests
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box" swift test --skip-build \
+            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise' 2>&1 | tee test.log
+          # 带 --skip 时汇总行是 'Selected tests'，不带时是 'All tests'。
+          grep -E "Test Suite '(All|Selected) tests' passed" -A1 test.log | tail -1 > test-summary.txt
+          cat test-summary.txt
+
+      - name: Package
+        run: |
+          mkdir -p release
+          for arch in arm64 x86_64 universal; do
+            app="$PWD/dist/$arch/Safarier.app"
+            SINGBOX_DIR="$PWD/out/sing-box" SAFARIER_ARCH="$arch" SAFARIER_APP_OUT="$app" scripts/build-app.sh
+            zip="Safarier-v$VERSION-macOS-$arch.zip"
+            (cd "$(dirname "$app")" && ditto -c -k --sequesterRsrc --keepParent Safarier.app "$GITHUB_WORKSPACE/release/$zip")
+            (cd release && shasum -a 256 "$zip" > "$zip.sha256")
+          done
+          ls -la release
+          cat release/*.sha256
+
+      - name: Verify packages
+        run: |
+          rosetta=false
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then rosetta=true; fi
+          for arch in arm64 x86_64 universal; do
+            zip="Safarier-v$VERSION-macOS-$arch.zip"
+            (cd release && shasum -a 256 -c "$zip.sha256")
+            work="$(mktemp -d)"
+            ditto -x -k "release/$zip" "$work"
+            app="$work/Safarier.app"
+            codesign --verify --deep --strict "$app"
+            [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION" ]
+            "$app/Contents/Helpers/sing-box" version | sed -n 1p
+            for binary in "$app/Contents/MacOS/Safarier" "$app/Contents/Helpers/sing-box" "$app/Contents/Helpers/mieru"; do
+              echo "$arch ${binary#"$app/"}: $(lipo -archs "$binary")"
+            done
+            if [ "$arch" = "x86_64" ] && [ "$rosetta" != true ]; then
+              echo "没有 Rosetta，跳过 x86_64 的 probe 冒烟检查"
+              continue
+            fi
+            home="$(mktemp -d)"
+            bin="$app/Contents/MacOS/Safarier"
+            # profile create 最后一行输出新环境的 UUID；probe 退出码非 0（超时、加载失败、脚本失败）时这一步直接失败。
+            id="$(SAFARIER_HOME="$home" "$bin" profile create --name smoke --mode ephemeral | tail -1)"
+            [[ "$id" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "没拿到 profile ID：$id" >&2; exit 1; }
+            SAFARIER_HOME="$home" "$bin" probe "$id" > "probe-$arch.json"
+            python3 -c 'import json,sys; t=open(sys.argv[1]).read(); d,_=json.JSONDecoder().raw_decode(t[t.index("{"):]); print(sys.argv[2], "probe outbound:", json.dumps(d.get("outbound")))' "probe-$arch.json" "$arch"
+          done
+
+      - name: Create draft release
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          cp ".github/release-notes/$TAG.md" "$notes"
+          {
+            echo
+            echo "## Build / 构建信息"
+            echo
+            echo "- Source commit: \`$GITHUB_SHA\`"
+            echo "- Built on GitHub Actions \`macos-26\`: $(sw_vers -productVersion), $(xcodebuild -version | sed -n 1p)"
+            echo "- Bundled helpers: $(out/sing-box/sing-box version | sed -n 1p), Mieru $(grep -oE 'MIERU_VERSION:-[0-9.]+' scripts/build-mieru.sh | cut -d- -f2)"
+            echo "- \`swift test\`: $(cat test-summary.txt | sed 's/^[[:space:]]*//') (live canvas-noise check skipped on the virtual GPU)"
+            echo "- Every package was checked after extraction with \`shasum -c\`, \`codesign --verify --deep --strict\` and a headless \`probe\` run."
+          } >> "$notes"
+          gh release create "$TAG" release/* \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "Safarier $TAG" \
+            --notes-file "$notes"
+          gh release view "$TAG" --json url,isDraft,assets --jq '{url, isDraft, assets: [.assets[].name]}'

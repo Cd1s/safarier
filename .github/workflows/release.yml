@@ -31,12 +31,12 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           # CFBundleVersion 默认是提交数，需要完整历史。
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: "1.26.x"
           cache: false
@@ -71,7 +71,8 @@ jobs:
           swift build --build-tests
           SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box" swift test --skip-build \
             --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise' 2>&1 | tee test.log
-          grep -E "Test Suite 'All tests' passed" -A1 test.log | tail -1 > test-summary.txt
+          # 带 --skip 时汇总行是 'Selected tests'，不带时是 'All tests'。
+          grep -E "Test Suite '(All|Selected) tests' passed" -A1 test.log | tail -1 > test-summary.txt
           cat test-summary.txt
 
       - name: Package
@@ -99,7 +100,7 @@ jobs:
             app="$work/Safarier.app"
             codesign --verify --deep --strict "$app"
             [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION" ]
-            "$app/Contents/Helpers/sing-box" version | head -1
+            "$app/Contents/Helpers/sing-box" version | sed -n 1p
             for binary in "$app/Contents/MacOS/Safarier" "$app/Contents/Helpers/sing-box" "$app/Contents/Helpers/mieru"; do
               echo "$arch ${binary#"$app/"}: $(lipo -archs "$binary")"
             done
@@ -125,8 +126,8 @@ jobs:
             echo "## Build / 构建信息"
             echo
             echo "- Source commit: \`$GITHUB_SHA\`"
-            echo "- Built on GitHub Actions \`macos-26\`: $(sw_vers -productVersion), $(xcodebuild -version | head -1)"
-            echo "- Bundled helpers: $(out/sing-box/sing-box version | head -1), Mieru $(grep -oE 'MIERU_VERSION:-[0-9.]+' scripts/build-mieru.sh | cut -d- -f2)"
+            echo "- Built on GitHub Actions \`macos-26\`: $(sw_vers -productVersion), $(xcodebuild -version | sed -n 1p)"
+            echo "- Bundled helpers: $(out/sing-box/sing-box version | sed -n 1p), Mieru $(grep -oE 'MIERU_VERSION:-[0-9.]+' scripts/build-mieru.sh | cut -d- -f2)"
             echo "- \`swift test\`: $(cat test-summary.txt | sed 's/^[[:space:]]*//') (live canvas-noise check skipped on the virtual GPU)"
             echo "- Every package was checked after extraction with \`shasum -c\`, \`codesign --verify --deep --strict\` and a headless \`probe\` run."
           } >> "$notes"

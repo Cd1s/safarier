@@ -941,3 +941,7 @@
 "已设为首页启动页签（共 %lld 项）" = "Ana Sayfa başlangıç sekmesi yapıldı (toplam %lld)";
 "已重新启用启动页签" = "Başlangıç sekmesi yeniden etkinleştirildi";
 "已撤销更改" = "Değişiklik geri alındı";
+"重命名订阅…" = "Aboneliği Yeniden Adlandır…";
+"重命名…" = "Yeniden Adlandır…";
+"重命名订阅" = "Aboneliği Yeniden Adlandır";
+"只修改显示名称，订阅链接、已导入的节点和环境绑定保持不变。" = "Yalnızca görünen ad değişir. Abonelik bağlantısı, içe aktarılan düğümler ve ortam bağlamaları aynı kalır.";

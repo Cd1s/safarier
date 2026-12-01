@@ -49,6 +49,7 @@ final class ManagerModel: ObservableObject {
     enum Sheet: Identifiable {
         case newProfile
         case newSubscription
+        case renameSubscription(Subscription)
         case newProxy
         case editProxy(ProxySettings)
         case importCookies(Profile)
@@ -57,6 +58,7 @@ final class ManagerModel: ObservableObject {
             switch self {
             case .newProfile: return "new-profile"
             case .newSubscription: return "new-subscription"
+            case .renameSubscription(let subscription): return "rename-subscription-\(subscription.id.uuidString)"
             case .newProxy: return "new-proxy"
             case .editProxy(let proxy): return "edit-proxy-\(proxy.id.uuidString)"
             case .importCookies(let profile): return "import-cookies-\(profile.id.uuidString)"
@@ -784,6 +786,15 @@ final class ManagerModel: ObservableObject {
         if result.skippedCount > 0 {
             message = Message(title: L10n.text("已添加「%@」", name), detail: DisplayText.importSummary(result))
         }
+    }
+
+    /// 只改显示名称：订阅来源、已缓存的节点和环境绑定（按订阅 ID 引用）都不动，刷新订阅也只替换节点，所以新名称会一直保留。
+    @discardableResult
+    func renameSubscription(_ subscription: Subscription, to newName: String) throws -> String {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        try workspace.subscriptions.mutate(id: subscription.id) { $0.name = trimmed }
+        reload()
+        return trimmed
     }
 
     /// 订阅是不是直接粘贴的节点链接（保存在本机）。

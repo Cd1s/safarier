@@ -944,3 +944,7 @@
 "已设为首页启动页签（共 %lld 项）" = "Set as Home Startup Tab (%lld total)";
 "已重新启用启动页签" = "Re-enabled Startup Tab";
 "已撤销更改" = "Change undone";
+"重命名订阅…" = "Rename Subscription…";
+"重命名…" = "Rename…";
+"重命名订阅" = "Rename Subscription";
+"只修改显示名称，订阅链接、已导入的节点和环境绑定保持不变。" = "Only the display name changes. The subscription link, imported nodes and profile bindings stay the same.";

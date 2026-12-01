@@ -138,6 +138,9 @@ struct SubscriptionDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(refreshing)
+                Button { model.sheet = .renameSubscription(subscription) } label: {
+                    Label("重命名…", systemImage: "pencil")
+                }
                 Button(role: .destructive) { model.confirmation = .deleteSubscription(subscription) } label: {
                     Label("删除…", systemImage: "trash")
                 }
@@ -234,6 +237,70 @@ struct SubscriptionEditorView: View {
             } catch {
                 errorText = DisplayText.describe(error)
             }
+        }
+    }
+}
+
+/// 重命名已添加的订阅：只改显示名称，不动订阅来源、节点和环境绑定。
+struct SubscriptionRenameView: View {
+    @ObservedObject var model: ManagerModel
+    let subscription: Subscription
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var errorText: String?
+
+    init(model: ManagerModel, subscription: Subscription) {
+        self.model = model
+        self.subscription = subscription
+        _name = State(initialValue: subscription.name)
+    }
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    TextField("名称", text: $name)
+                        .onSubmit(save)
+                } header: {
+                    Text("重命名订阅")
+                } footer: {
+                    Text("只修改显示名称，订阅链接、已导入的节点和环境绑定保持不变。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+            HStack(spacing: 10) {
+                if let errorText {
+                    Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                Button("取消", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("保存") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(trimmedName.isEmpty || trimmedName == subscription.name)
+            }
+            .padding(16)
+        }
+        .frame(width: 440, height: 200)
+        .onChange(of: name) { errorText = nil }
+    }
+
+    private func save() {
+        guard !trimmedName.isEmpty, trimmedName != subscription.name else { return }
+        do {
+            try model.renameSubscription(subscription, to: trimmedName)
+            dismiss()
+        } catch {
+            errorText = DisplayText.describe(error)
         }
     }
 }

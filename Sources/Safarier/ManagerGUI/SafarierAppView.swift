@@ -25,6 +25,7 @@ struct SafarierAppView: View {
             switch sheet {
             case .newProfile: ProfileEditorView(model: model, original: nil)
             case .newSubscription: SubscriptionEditorView(model: model)
+            case .renameSubscription(let subscription): SubscriptionRenameView(model: model, subscription: subscription)
             case .newProxy: ProxyEditorView(model: model, original: nil)
             case .editProxy(let proxy): ProxyEditorView(model: model, original: proxy)
             case .importCookies(let profile): CookieImportView(model: model, profile: profile)
@@ -291,6 +292,7 @@ struct ManagerSidebar: View {
                         .tag(ManagerModel.Selection.subscription(subscription.id))
                         .contextMenu {
                             Button("刷新订阅") { model.refresh(subscription) }
+                            Button("重命名订阅…") { model.sheet = .renameSubscription(subscription) }
                             Divider()
                             Button("删除订阅…", role: .destructive) { model.confirmation = .deleteSubscription(subscription) }
                         }

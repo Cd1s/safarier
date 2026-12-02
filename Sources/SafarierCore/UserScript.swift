@@ -380,18 +380,29 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
         return enabledForAllProfiles || enabledProfileIDs.contains(profileID)
     }
 
+    /// 是否显式声明 `@grant none`（无其他特权 grant）。
+    /// `@grant none` 脚本在 `.page` 世界运行以便直接读写宿主页面对象，但不注入也不暴露任何原生特权桥接。
+    public var isGrantNone: Bool {
+        let normalized = Set(grants.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        let nonNone = normalized.filter { $0.lowercased() != "none" }
+        return normalized.contains(where: { $0.lowercased() == "none" }) && nonNone.isEmpty
+    }
+
+    /// 非 `@grant none` 的特权脚本运行在隔离 `WKContentWorld` 中并绑定原生 `GM_*` 桥接。
+    public var requiresIsolatedWorld: Bool {
+        !isGrantNone
+    }
+
     /// 校验脚本元数据中的 `@grant` 是否允许指定的原生桥接动作。
     /// - `lifecycle` / `log` 始终放行（供运行日志和诊断使用）。
     /// - 若显式声明 `@grant none`（且无其他 grant），拒绝所有特权原生桥接动作。
     /// - 若未声明任何 `@grant`，保持传统兼容默认放行基础读写 API，但拒绝 `xmlhttpRequest` / `setClipboard` / `openInTab`。
     /// - 若声明了具体 `@grant`，仅放行对应 `GM_*` 或 `GM.*` 权限。
     public func allowsGrant(_ action: String) -> Bool {
+        if isGrantNone { return false }
         if action == "lifecycle" || action == "log" { return true }
         let normalized = Set(grants.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
         let nonNone = normalized.filter { $0.lowercased() != "none" }
-        if normalized.contains(where: { $0.lowercased() == "none" }) && nonNone.isEmpty {
-            return false
-        }
         if nonNone.isEmpty {
             // 未写 @grant 时仅允许非敏感本地存储（兼容旧脚本），高风险动作必须显式声明 @grant
             return ["getValue", "setValue", "deleteValue", "listValues"].contains(action)
@@ -603,8 +614,11 @@ public extension SafarierWorkspace {
         guard let index = records.firstIndex(where: { $0.id == id }) else {
             throw UserScriptError.scriptNotFound(id.uuidString)
         }
+        let wasEnabled = records[index].enabledForAllProfiles
         records[index].enabledForAllProfiles = enabled
-        records[index].disabledProfileIDs.removeAll()
+        if !enabled || !wasEnabled {
+            records[index].disabledProfileIDs.removeAll()
+        }
         try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
     }
 

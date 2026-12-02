@@ -7,7 +7,7 @@ import SafarierWebKit
 /// 标签概览都是系统现成的；只有一个标签时不显示标签栏，和 Safari 的「分离」布局一样。
 @MainActor
 final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSToolbarItemValidation,
-    NSMenuItemValidation, NSSharingServicePickerToolbarItemDelegate, WKNavigationDelegate, WKUIDelegate, BrowserActions {
+    NSMenuItemValidation, NSSharingServicePickerToolbarItemDelegate, NSPopoverDelegate, WKNavigationDelegate, WKUIDelegate, BrowserActions {
     /// 统一工具栏（标题栏 + 工具栏）的高度。真 Safari 单标签窗口实测 outerHeight − innerHeight = 52。
     static let chromeHeight: CGFloat = 52
     /// Safari 的缩放档位。
@@ -29,6 +29,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private var privacyReportPopover: NSPopover?
     private var userScriptsPopover: NSPopover?
     private var userScriptsPopoverController: UserScriptsPopoverController?
+    private var lastPopoverURL: URL?
+    private(set) var committedScriptGeneration: UInt64 = 0
     /// 当前显示的是我们自己的出错页时，记下原本要打开的网址（重新载入时重试它）。
     private(set) var failedURL: URL?
     /// 主框架这次导航要去的网址（导航决策时记下，服务器重定向后更新，提交后清空）。
@@ -92,6 +94,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             backing: .buffered,
             defer: false
         )
+        self.committedScriptGeneration = session.userScriptReloadGeneration
         super.init()
         buildWindow(contentSize: contentSize)
         observe()
@@ -222,6 +225,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         startPage.isHidden = showingHistory || isPopup || inspectorDismissedStartPage || url != nil || (webView.isLoading && !showingHome)
         addressBar.update(url: url, isLoading: webView.isLoading && !showingHome, progress: webView.estimatedProgress, secure: webView.hasOnlySecureContent)
         updateTitle()
+        if userScriptsPopover?.isShown == true, lastPopoverURL != url {
+            refreshUserScriptsPopoverIfShown()
+        }
+    }
+
+    func refreshUserScriptsPopoverIfShown() {
+        guard let popover = userScriptsPopover, popover.isShown else { return }
+        lastPopoverURL = displayURL
+        userScriptsPopoverController?.rebuildContent()
     }
 
     /// 标签上显示网页标题；没有标题时显示域名，和 Safari 一样。
@@ -431,7 +443,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
                 let record = try self.session.workspace.importExtension(from: url)
                 try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
                 self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
                     if let runtime = self.session.extensionRuntime {
                         let state = await runtime.load(record)
                         self.userScriptsPopoverController?.rebuildContent()
@@ -470,9 +483,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             do {
                 let record = try self.session.workspace.importUserScript(from: url)
                 try self.session.workspace.enableUserScript(record.id, for: self.session.profile.id)
-                _ = self.session.userScriptRuntime?.reload()
+                _ = self.session.reloadUserScripts()
                 self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
-                self.userScriptsPopoverController?.rebuildContent()
                 self.presentUserScriptMessage(L10n.text("已加载油猴脚本：%@ %@（刷新网页后生效）", record.name, record.version))
             } catch {
                 self.presentUserScriptMessage(L10n.text("油猴脚本加载失败：%@", error.localizedDescription))
@@ -917,8 +929,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
         let popover = NSPopover()
         popover.behavior = .transient
+        popover.delegate = self
         let controller = UserScriptsPopoverController(windowController: self)
         popover.contentViewController = controller
+        lastPopoverURL = displayURL
         if let view = sender as? NSView {
             popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
         } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.userScripts }) {
@@ -928,6 +942,14 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
         userScriptsPopover = popover
         userScriptsPopoverController = controller
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if (notification.object as? NSPopover) === userScriptsPopover {
+            userScriptsPopover = nil
+            userScriptsPopoverController = nil
+            lastPopoverURL = nil
+        }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -1093,6 +1115,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func windowWillClose(_ notification: Notification) {
+        userScriptsPopover?.close()
+        userScriptsPopover = nil
+        userScriptsPopoverController = nil
+        lastPopoverURL = nil
         addStartupTabSheet?.dismiss(result: nil)
         addStartupTabSheet = nil
         dismissStartupTabToast()
@@ -1334,8 +1360,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
         committedURL = webView.url
+        committedScriptGeneration = session.userScriptReloadGeneration
         pendingNavigationURL = nil
         isLoadingErrorPage = false
+        refreshUserScriptsPopoverIfShown()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

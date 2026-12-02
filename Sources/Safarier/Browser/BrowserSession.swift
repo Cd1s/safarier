@@ -56,6 +56,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     var onProfilesDidChange: (String) -> Void = { scope in
         ProfilesSyncNotification.post(scope: scope)
     }
+    /// 当前会话脚本热重载代数，用来判断已打开的页面是否在最近一次热重载之后才提交导航。
+    private(set) var userScriptReloadGeneration: UInt64 = 0
+    private var profilesSyncObserver: NSObjectProtocol?
 
     /// 和管理器里环境头像一样的配色（按 id 固定），方便认出窗口属于哪个环境。
     private static let palette: [NSColor] = [.systemBlue, .systemPurple, .systemPink, .systemOrange, .systemTeal, .systemGreen, .systemIndigo, .systemMint, .systemBrown]
@@ -108,6 +111,47 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         }
         if #available(macOS 15.4, *), let runtime = self.extensionRuntime as? WebExtensionRuntime {
             self.webExtensionBridge = WebExtensionSessionBridge(session: self, controller: runtime.controller)
+        }
+        startObservingProfilesSync()
+    }
+
+    deinit {
+        if let profilesSyncObserver {
+            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
+        }
+    }
+
+    func startObservingProfilesSync() {
+        stopObservingProfilesSync()
+        profilesSyncObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ProfilesSyncNotification.notificationName,
+            object: ProfilesSyncNotification.workspaceScope(for: workspace.root),
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshOpenUserScriptsPopovers()
+            }
+        }
+    }
+
+    func stopObservingProfilesSync() {
+        if let profilesSyncObserver {
+            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
+            self.profilesSyncObserver = nil
+        }
+    }
+
+    @discardableResult
+    func reloadUserScripts() -> [SafarierUserScriptRecord] {
+        let loaded = userScriptRuntime?.reload() ?? []
+        userScriptReloadGeneration &+= 1
+        refreshOpenUserScriptsPopovers()
+        return loaded
+    }
+
+    func refreshOpenUserScriptsPopovers() {
+        for controller in controllers {
+            controller.refreshUserScriptsPopoverIfShown()
         }
     }
 

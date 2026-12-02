@@ -1,6 +1,6 @@
 import AppKit
-import CFNetwork
 import Foundation
+import Network
 import WebKit
 import SafarierCore
 
@@ -10,6 +10,8 @@ import SafarierCore
 @MainActor
 public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply {
     public static let messageHandlerName = "safarierGM"
+    /// 特权油猴脚本（非 `@grant none`）运行的隔离世界，确保网页 `.page` 脚本无法触达 `safarierGM` 桥接。
+    public static let isolatedContentWorld: WKContentWorld = .world(name: "com.safarier.userscript")
 
     public let profileID: UUID
     public let workspace: SafarierWorkspace
@@ -28,54 +30,37 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
         userContentController: WKUserContentController,
         proxy: ProxySettings? = nil,
         proxyPassword: String? = nil
-    ) {
+    ) throws {
         self.profileID = profileID
         self.workspace = workspace
         self.userContentController = userContentController
         self.valueStore = UserScriptValueStore(baseDirectory: workspace.userScriptStorageDirectory)
-        self.urlSession = Self.makeURLSession(proxy: proxy, password: proxyPassword)
+        self.urlSession = try Self.makeURLSession(proxy: proxy, password: proxyPassword)
         super.init()
     }
 
-    private static func makeURLSession(proxy: ProxySettings?, password: String?) -> URLSession {
+    private static func makeURLSession(proxy: ProxySettings?, password: String?) throws -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieAcceptPolicy = .never
         config.httpShouldSetCookies = false
-        if let proxy {
-            var dict: [AnyHashable: Any] = [:]
-            switch proxy.kind {
-            case .httpConnect:
-                dict[kCFNetworkProxiesHTTPEnable] = true
-                dict[kCFNetworkProxiesHTTPProxy] = proxy.host
-                dict[kCFNetworkProxiesHTTPPort] = proxy.port
-                dict[kCFNetworkProxiesHTTPSEnable] = true
-                dict[kCFNetworkProxiesHTTPSProxy] = proxy.host
-                dict[kCFNetworkProxiesHTTPSPort] = proxy.port
-                if let username = proxy.username, !username.isEmpty {
-                    dict[kCFProxyUsernameKey] = username
-                    if let password {
-                        dict[kCFProxyPasswordKey] = password
-                    }
-                }
-            case .socks5:
-                dict[kCFNetworkProxiesSOCKSEnable] = true
-                dict[kCFNetworkProxiesSOCKSProxy] = proxy.host
-                dict[kCFNetworkProxiesSOCKSPort] = proxy.port
-                if let username = proxy.username, !username.isEmpty {
-                    dict[kCFProxyUsernameKey] = username
-                    if let password {
-                        dict[kCFProxyPasswordKey] = password
-                    }
-                }
-            }
-            config.connectionProxyDictionary = dict
-        }
+        try ProxyConfigurationBuilder.apply(proxy, password: password, to: config)
         return URLSession(configuration: config)
+    }
+
+    public static func sanitizedURLForLog(_ url: URL) -> String {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.scheme.map { "\($0)://<redacted>" } ?? "<invalid-url>"
+        }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        return components.string ?? "<redacted-url>"
     }
 
     public func stop() {
         if handlerRegistered {
-            userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: .page)
+            userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: Self.isolatedContentWorld)
             handlerRegistered = false
         }
         urlSession.invalidateAndCancel()
@@ -101,35 +86,45 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
 
         if records.isEmpty {
             if handlerRegistered {
-                userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: .page)
+                userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: Self.isolatedContentWorld)
                 handlerRegistered = false
             }
             loadedScripts = []
             return []
         }
 
-        if !handlerRegistered {
-            userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.messageHandlerName)
-            handlerRegistered = true
-        }
-
         var injected: [SafarierUserScriptRecord] = []
+        var hasPrivilegedScript = false
         for record in records {
             guard let source = try? workspace.userScriptSource(for: record.id) else {
                 log("skip unreadable script \(record.name) (\(record.id.uuidString))")
                 continue
             }
-            let initialValues = valueStore.allValues(profileID: profileID, scriptID: record.id)
-            let wrapped = Self.wrapScript(record: record, source: source, initialValues: initialValues, bridgeToken: bridgeToken)
+            let privileged = record.requiresIsolatedWorld
+            if privileged { hasPrivilegedScript = true }
+            let initialValues = privileged ? valueStore.allValues(profileID: profileID, scriptID: record.id) : [:]
+            let token = privileged ? bridgeToken : ""
+            let wrapped = Self.wrapScript(record: record, source: source, initialValues: initialValues, bridgeToken: token)
             let injectionTime: WKUserScriptInjectionTime = record.runAt == .documentStart ? .atDocumentStart : .atDocumentEnd
+            let targetWorld: WKContentWorld = privileged ? Self.isolatedContentWorld : .page
             let userScript = WKUserScript(
                 source: wrapped,
                 injectionTime: injectionTime,
                 forMainFrameOnly: record.noFrames,
-                in: .page
+                in: targetWorld
             )
             userContentController.addUserScript(userScript)
             injected.append(record)
+        }
+
+        if hasPrivilegedScript {
+            if !handlerRegistered {
+                userContentController.addScriptMessageHandler(self, contentWorld: Self.isolatedContentWorld, name: Self.messageHandlerName)
+                handlerRegistered = true
+            }
+        } else if handlerRegistered {
+            userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: Self.isolatedContentWorld)
+            handlerRegistered = false
         }
         loadedScripts = injected
         let summary = injected.map { "\($0.name)@\($0.version) (\($0.runAt.rawValue))" }.joined(separator: ", ")
@@ -145,6 +140,7 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
         replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
     ) {
         guard message.name == Self.messageHandlerName,
+              message.world == Self.isolatedContentWorld,
               let payload = message.body as? [String: Any],
               let token = payload["token"] as? String,
               token == bridgeToken,
@@ -155,15 +151,27 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
             return
         }
 
-        guard let record = loadedScripts.first(where: { $0.id == scriptID }) else {
-            log("denied \(action) for unloaded/disabled script \(rawScriptID)")
-            replyHandler(nil, "Script is not enabled for this profile")
+        guard let record = loadedScripts.first(where: { $0.id == scriptID }),
+              record.requiresIsolatedWorld else {
+            log("denied \(action) for unloaded/disabled/unprivileged script \(rawScriptID)")
+            replyHandler(nil, "Script is not enabled for privileged GM bridge")
             return
         }
 
-        if let frameURL = message.frameInfo.request.url,
-           !UserScriptMatcher.matches(url: frameURL, metadata: record.metadata) {
-            log("denied \(action) for \(record.name) on unmatched origin \(frameURL.absoluteString)")
+        if record.noFrames && !message.frameInfo.isMainFrame {
+            log("denied \(action) for \(record.name): @noframes script invoked from subframe")
+            replyHandler(nil, "Script declares @noframes and cannot run in subframes")
+            return
+        }
+
+        guard let frameURL = message.frameInfo.request.url else {
+            log("denied \(action) for \(record.name): missing frame request URL")
+            replyHandler(nil, "Missing frame request URL")
+            return
+        }
+
+        guard UserScriptMatcher.matches(url: frameURL, metadata: record.metadata) else {
+            log("denied \(action) for \(record.name) on unmatched origin \(Self.sanitizedURLForLog(frameURL))")
             replyHandler(nil, "Page origin does not match script @match/@include rules")
             return
         }
@@ -315,15 +323,17 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
                 if responseType == "arraybuffer" || responseType == "blob" {
                     result["responseBase64"] = data.base64EncodedString()
                 }
+                let safeURL = Self.sanitizedURLForLog(url)
                 await MainActor.run {
-                    self.log("xhr [\(scriptName)] \(method) \(rawURL) -> HTTP \(status) (\(elapsedMs)ms)")
+                    self.log("xhr [\(scriptName)] \(method) \(safeURL) -> HTTP \(status) (\(elapsedMs)ms)")
                     replyHandler(result, nil)
                 }
             } catch {
                 let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                 let isTimeout = (error as NSError).code == NSURLErrorTimedOut
+                let safeURL = Self.sanitizedURLForLog(url)
                 await MainActor.run {
-                    self.log("xhr error [\(scriptName)] \(method) \(rawURL) (\(elapsedMs)ms): \(error.localizedDescription)")
+                    self.log("xhr error [\(scriptName)] \(method) \(safeURL) (\(elapsedMs)ms): \(error.localizedDescription)")
                     if isTimeout {
                         replyHandler(nil, "TIMEOUT: \(error.localizedDescription)")
                     } else {
@@ -428,6 +438,41 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
             for (const inc of __sfrMeta.includes) { if (__sfrGlobOrRegex(inc, __sfrHref)) { __sfrMatched = true; break; } }
           }
           if (!__sfrMatched) return;
+          if (!\(record.requiresIsolatedWorld ? "true" : "false")) {
+            const unsafeWindow = window;
+            const GM_info = {
+              script: {
+                name: __sfrMeta.name,
+                namespace: __sfrMeta.namespace,
+                version: __sfrMeta.version,
+                description: __sfrMeta.description,
+                matches: __sfrMeta.matches,
+                includes: __sfrMeta.includes,
+                excludes: __sfrMeta.excludes,
+                'run-at': __sfrMeta.runAt,
+                grant: __sfrMeta.grants
+              },
+              scriptHandler: 'Safarier',
+              version: '1.6.0'
+            };
+            function __sfrRunGrantNone() {
+              try {
+        \(source)
+              } catch (err) {
+                console.error('[Safarier UserScript]', __sfrMeta.name, err);
+              }
+            }
+            if (\(isIdle)) {
+              if (typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(__sfrRunGrantNone, { timeout: 1000 });
+              } else {
+                setTimeout(__sfrRunGrantNone, 0);
+              }
+            } else {
+              __sfrRunGrantNone();
+            }
+            return;
+          }
 
           const __sfrStore = Object.assign(Object.create(null), \(storageJSON));
           const __sfrScriptId = __sfrMeta.id;
@@ -718,8 +763,8 @@ public enum UserScriptSupport {
         to configuration: WKWebViewConfiguration,
         proxy: ProxySettings? = nil,
         proxyPassword: String? = nil
-    ) -> (runtime: UserScriptRuntime?, state: CapabilityState) {
-        let runtime = UserScriptRuntime(
+    ) throws -> (runtime: UserScriptRuntime?, state: CapabilityState) {
+        let runtime = try UserScriptRuntime(
             profileID: profile.id,
             workspace: workspace,
             userContentController: configuration.userContentController,

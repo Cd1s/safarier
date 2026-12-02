@@ -1025,3 +1025,13 @@
 "扩展加载失败" = "Failed to Load Extension";
 "更新扩展状态失败" = "Failed to Update Extension";
 "删除扩展失败" = "Failed to Remove Extension";
+"当前页匹配 %lld（待刷新）" = "%lld matched (refresh needed)";
+"已启用待刷新" = "Refresh needed";
+"运行时已加载" = "Loaded in runtime";
+"配置已保存，但运行中环境（%@）热重载未响应，请在该浏览器窗口点击「重载并刷新」。" = "Configuration saved, but running profile(s) (%@) did not respond to hot-reload. Click “Reload & Refresh” in the browser window.";
+
+"当前页匹配 %lld" = "%lld matched";
+"已启用待重载" = "Reload needed";
+"运行时已加载（配置已停用）" = "Loaded (disabled in config)";
+"正在加载扩展「%@」…" = "Loading extension “%@”…";
+"扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。" = "Disabled extension “%@” in config, but runtime unload failed: %@ (restart profile to apply).";

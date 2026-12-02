@@ -141,7 +141,7 @@ public struct WebViewConfigurationFactory {
 
         let userScriptMount: (runtime: UserScriptRuntime?, state: CapabilityState)
         if let extensionWorkspace {
-            userScriptMount = UserScriptSupport.attach(
+            userScriptMount = try UserScriptSupport.attach(
                 profile: profile,
                 workspace: extensionWorkspace,
                 to: configuration,

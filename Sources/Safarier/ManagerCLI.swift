@@ -368,7 +368,7 @@ enum ManagerCLI {
     private static func removeExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let name = try args.positional(0, name: "NAME")
         let target = try workspace.resolveExtension(name)
-        let record = try workspace.removeExtension(name: target.name)
+        let record = try workspace.removeExtension(id: target.id)
         print(L10n.text("已删除扩展 %@", record.name))
         return 0
     }

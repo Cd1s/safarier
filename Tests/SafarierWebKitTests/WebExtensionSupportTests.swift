@@ -28,7 +28,8 @@ final class WebExtensionSupportTests: XCTestCase {
             XCTAssertEqual(runtime.states[record.id], .loaded, "native extension loading failed: \(String(describing: runtime.states[record.id]))")
             XCTAssertGreaterThan(runtime.grantedMatchPatternCounts[record.id] ?? 0, 0)
             let context = try XCTUnwrap(runtime.context(for: record.id))
-            XCTAssertTrue(context.hasAccessToPrivateData)
+            XCTAssertFalse(context.hasAccessToPrivateData)
+            XCTAssertFalse(context.isInspectable)
             let targetURL = URL(string: "https://example.com/hello")!
             XCTAssertEqual(context.permissionStatus(for: targetURL), .grantedExplicitly)
         } else {
@@ -75,7 +76,7 @@ final class WebExtensionSupportTests: XCTestCase {
         try workspace.enableUserScript(record.id, for: profile.id)
 
         let configuration = WKWebViewConfiguration()
-        let mount = UserScriptSupport.attach(profile: profile, workspace: workspace, to: configuration)
+        let mount = try UserScriptSupport.attach(profile: profile, workspace: workspace, to: configuration)
         XCTAssertEqual(mount.state.name, "active")
         XCTAssertEqual(configuration.userContentController.userScripts.count, 1)
 
@@ -85,8 +86,16 @@ final class WebExtensionSupportTests: XCTestCase {
         webView.loadHTMLString("<html><body><h1>Hello</h1></body></html>", baseURL: URL(string: "https://example.com/test"))
         await navDelegate.waitForFinish()
 
-        let value = try await webView.evaluateJavaScript("window.__sfrUserScriptRan") as? String
+        let value = try await webView.evaluateJavaScript(
+            "window.__sfrUserScriptRan",
+            in: nil,
+            in: UserScriptRuntime.isolatedContentWorld
+        ) as? String
         XCTAssertEqual(value, "WK Inject Test:v1")
+        let pageBridgeExposed = try await webView.evaluateJavaScript(
+            "Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.safarierGM)"
+        ) as? Bool
+        XCTAssertEqual(pageBridgeExposed, false)
         let bg = try await webView.evaluateJavaScript("getComputedStyle(document.body).backgroundColor") as? String
         XCTAssertEqual(bg, "rgb(1, 2, 3)")
     }
@@ -96,7 +105,7 @@ final class WebExtensionSupportTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = SafarierWorkspace(root: root)
         let configuration = WKWebViewConfiguration()
-        let mount = UserScriptSupport.attach(profile: Profile(name: "clean", mode: .ephemeral), workspace: workspace, to: configuration)
+        let mount = try UserScriptSupport.attach(profile: Profile(name: "clean", mode: .ephemeral), workspace: workspace, to: configuration)
         XCTAssertEqual(mount.state.name, "notRequested")
         XCTAssertTrue(configuration.userContentController.userScripts.isEmpty)
     }

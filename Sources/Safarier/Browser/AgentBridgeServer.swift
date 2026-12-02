@@ -465,7 +465,7 @@ final class AgentBridgeServer {
                 }
                 return makeTabsResponse(message: "opened tab \(session.openControllers.count)")
             case .reloadScripts:
-                let loaded = session.userScriptRuntime?.reload() ?? []
+                let loaded = session.reloadUserScripts()
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,

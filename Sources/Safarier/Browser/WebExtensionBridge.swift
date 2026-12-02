@@ -326,7 +326,7 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<WKWebExtension.Permission>, Date?) -> Void
     ) {
-        completionHandler(permissions, nil)
+        completionHandler([], nil)
     }
 
     func webExtensionController(
@@ -336,7 +336,7 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<URL>, Date?) -> Void
     ) {
-        completionHandler(urls, nil)
+        completionHandler([], nil)
     }
 
     func webExtensionController(
@@ -346,6 +346,6 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<WKWebExtension.MatchPattern>, Date?) -> Void
     ) {
-        completionHandler(matchPatterns, nil)
+        completionHandler([], nil)
     }
 }

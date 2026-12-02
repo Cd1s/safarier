@@ -133,10 +133,31 @@ for file in mieru LICENSE SOURCE; do
 done
 is_universal "$MIERU_DIR/mieru" || { echo "Mieru 需要 arm64 + x86_64 两个架构" >&2; exit 1; }
 
-echo "==> swift build -c release --arch arm64 --arch x86_64"
-swift build -c release --arch arm64 --arch x86_64 --product Safarier
-BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/Safarier"
+SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+BUILD_ARGS=(
+  -c release
+  --arch arm64 --arch x86_64
+  --sdk "$SDK_PATH"
+  -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VERSION"
+)
+
+verify_vtool() {
+  local binary="$1"
+  local expected_slices="$2"
+  xcrun vtool -show-build "$binary" | awk -v expected="$SDK_VERSION" -v slices="$expected_slices" '
+    function normalized(v) { sub(/(\.0)+$/, "", v); return v }
+    $1 == "minos" { min_n++; if (normalized($2) != "14") bad = 1 }
+    $1 == "sdk"   { sdk_n++; if (normalized($2) != normalized(expected)) bad = 1 }
+    END { exit !(!bad && min_n == slices && sdk_n == slices) }
+  ' || { echo "SDK metadata mismatch in $binary (expected minos=14, sdk=$SDK_VERSION, slices=$expected_slices)" >&2; exit 1; }
+}
+
+echo "==> swift build ${BUILD_ARGS[*]}"
+swift build "${BUILD_ARGS[@]}" --product Safarier
+BIN="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)/Safarier"
 is_universal "$BIN" || { echo "$BIN 不是 Universal：$(lipo -archs "$BIN")" >&2; exit 1; }
+verify_vtool "$BIN" 2
 
 echo "==> 组装 $APP ($TARGET_ARCH)"
 rm -rf "$APP"
@@ -205,6 +226,10 @@ for binary in "$APP/Contents/MacOS/Safarier" "$APP/Contents/Helpers/sing-box" "$
   fi
   echo "    ${binary#"$APP/"}：$(lipo -archs "$binary")"
 done
+
+EXPECTED_SLICES=2
+[ "$TARGET_ARCH" != "universal" ] && EXPECTED_SLICES=1
+verify_vtool "$APP/Contents/MacOS/Safarier" "$EXPECTED_SLICES"
 
 echo "==> 完成：${APP}（${VERSION} build ${BUILD}，arch：${TARGET_ARCH}）"
 codesign -dv "$APP" 2>&1 | grep -E '^(Identifier|Format|Signature)=' || true

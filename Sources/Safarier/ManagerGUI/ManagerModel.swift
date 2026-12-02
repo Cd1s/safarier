@@ -882,7 +882,8 @@ extension ManagerModel {
             let record = try workspace.importUserScript(from: url)
             try workspace.enableUserScript(record.id, for: profile.id)
             reload()
-            notifyRunningProfileReloadScripts(profile.id)
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadScripts([profile.id])
         } catch {
             report(L10n.text("油猴脚本加载失败"), error)
         }
@@ -896,7 +897,8 @@ extension ManagerModel {
                 try workspace.disableUserScript(script.id, for: profile.id)
             }
             reload()
-            notifyRunningProfileReloadScripts(profile.id)
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadScripts([profile.id])
         } catch {
             report(L10n.text("更新油猴脚本状态失败"), error)
         }
@@ -906,9 +908,8 @@ extension ManagerModel {
         do {
             try workspace.setUserScriptGlobal(script.id, enabled: enabled)
             reload()
-            for profileID in running {
-                notifyRunningProfileReloadScripts(profileID)
-            }
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadScripts(Array(running))
         } catch {
             report(L10n.text("更新油猴脚本状态失败"), error)
         }
@@ -918,9 +919,8 @@ extension ManagerModel {
         do {
             _ = try workspace.removeUserScript(script.id.uuidString)
             reload()
-            for profileID in running {
-                notifyRunningProfileReloadScripts(profileID)
-            }
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadScripts(Array(running))
         } catch {
             report(L10n.text("删除油猴脚本失败"), error)
         }
@@ -938,6 +938,7 @@ extension ManagerModel {
             let record = try workspace.importExtension(from: url)
             try workspace.enableExtension(record.id, for: profile.id)
             reload()
+            broadcastProfilesSync()
         } catch {
             report(L10n.text("扩展加载失败"), error)
         }
@@ -951,6 +952,7 @@ extension ManagerModel {
                 try workspace.disableExtension(ext.id, for: profile.id)
             }
             reload()
+            broadcastProfilesSync()
         } catch {
             report(L10n.text("更新扩展状态失败"), error)
         }
@@ -958,18 +960,47 @@ extension ManagerModel {
 
     func removeExtension(_ ext: SafarierExtensionRecord) {
         do {
-            _ = try workspace.removeExtension(name: ext.name)
+            _ = try workspace.removeExtension(id: ext.id)
             reload()
+            broadcastProfilesSync()
         } catch {
             report(L10n.text("删除扩展失败"), error)
         }
     }
 
-    private func notifyRunningProfileReloadScripts(_ profileID: UUID) {
-        guard runState(profileID) == .running else { return }
-        let socketURL = workspace.agentSocketURL(for: profileID)
-        DispatchQueue.global(qos: .userInitiated).async {
-            _ = try? AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 3)
+    private func broadcastProfilesSync() {
+        ProfilesSyncNotification.post(scope: ProfilesSyncNotification.workspaceScope(for: workspace.root))
+    }
+
+    private func notifyRunningProfilesReloadScripts(_ profileIDs: [UUID]) {
+        let targets = profileIDs.filter { runState($0) == .running }
+        guard !targets.isEmpty else { return }
+        let workspace = self.workspace
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var failedNames: [String] = []
+            for id in targets {
+                let socketURL = workspace.agentSocketURL(for: id)
+                do {
+                    let response = try AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 3)
+                    if !response.ok {
+                        failedNames.append(response.profileName ?? id.uuidString)
+                    }
+                } catch {
+                    failedNames.append(id.uuidString)
+                }
+            }
+            guard !failedNames.isEmpty else { return }
+            let snapshot = failedNames
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                let names = snapshot.map { raw in
+                    UUID(uuidString: raw).flatMap { self.profile($0)?.name } ?? raw
+                }.joined(separator: "、")
+                self.message = Message(
+                    title: L10n.text("更新油猴脚本状态失败"),
+                    detail: L10n.text("配置已保存，但运行中环境（%@）热重载未响应，请在该浏览器窗口点击「重载并刷新」。", names)
+                )
+            }
         }
     }
 }

@@ -10,6 +10,12 @@ public enum WebExtensionLoadState: Equatable, Sendable {
     case failed(String)
 }
 
+public enum WebExtensionUnloadResult: Equatable, Sendable {
+    case unloaded
+    case notLoaded
+    case failed(String)
+}
+
 @MainActor
 public protocol WebExtensionRuntimeProtocol: AnyObject {
     var states: [UUID: WebExtensionLoadState] { get }
@@ -18,10 +24,11 @@ public protocol WebExtensionRuntimeProtocol: AnyObject {
     func waitUntilSettled() async
     @discardableResult
     func load(_ record: SafarierExtensionRecord) async -> WebExtensionLoadState
+    @discardableResult
+    func unload(_ record: SafarierExtensionRecord) -> WebExtensionUnloadResult
 }
 
-/// 默认权限自动放行代理：在未挂载完整 BrowserSession 窗口桥接（例如单元测试 / Probe 模式）时，
-/// 仍确保 WebKit 对动态请求的权限和域名匹配模式自动授予，避免停留在 notDetermined 状态。
+/// 默认权限代理：仅信任扩展加载阶段由 manifest 显式授予的必需权限，运行时动态请求的额外/可选权限默认拒绝。
 @MainActor
 @available(macOS 15.4, *)
 final class DefaultWebExtensionControllerDelegate: NSObject, WKWebExtensionControllerDelegate {
@@ -32,7 +39,7 @@ final class DefaultWebExtensionControllerDelegate: NSObject, WKWebExtensionContr
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<WKWebExtension.Permission>, Date?) -> Void
     ) {
-        completionHandler(permissions, nil)
+        completionHandler([], nil)
     }
 
     func webExtensionController(
@@ -42,7 +49,7 @@ final class DefaultWebExtensionControllerDelegate: NSObject, WKWebExtensionContr
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<URL>, Date?) -> Void
     ) {
-        completionHandler(urls, nil)
+        completionHandler([], nil)
     }
 
     func webExtensionController(
@@ -52,7 +59,7 @@ final class DefaultWebExtensionControllerDelegate: NSObject, WKWebExtensionContr
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<WKWebExtension.MatchPattern>, Date?) -> Void
     ) {
-        completionHandler(matchPatterns, nil)
+        completionHandler([], nil)
     }
 }
 
@@ -67,6 +74,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
     private let workspace: SafarierWorkspace
     private let profileID: UUID
     private var contexts: [UUID: WKWebExtensionContext] = [:]
+    private var operationGenerations: [UUID: UInt64] = [:]
     private var loadTask: Task<Void, Never>?
     private let defaultDelegate = DefaultWebExtensionControllerDelegate()
 
@@ -97,10 +105,19 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
     /// its requested API permissions and host/content-script match patterns so WebKit injects content_scripts.
     @discardableResult
     public func load(_ record: SafarierExtensionRecord) async -> WebExtensionLoadState {
+        let gen = (operationGenerations[record.id] ?? 0) &+ 1
+        operationGenerations[record.id] = gen
+        if contexts[record.id] != nil {
+            states[record.id] = .loaded
+            return .loaded
+        }
         states[record.id] = .pending
         do {
             let baseURL = workspace.extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true)
             let extensionObject = try await WKWebExtension(resourceBaseURL: baseURL)
+            guard operationGenerations[record.id] == gen else {
+                return states[record.id] ?? .pending
+            }
             let context = WKWebExtensionContext(for: extensionObject)
             context.isInspectable = false
             context.hasAccessToPrivateData = false
@@ -125,6 +142,9 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             Self.log("loaded \(record.name) v\(record.version) (mv\(Int(record.manifestVersion))): granted \(permissions.count) required permission(s), \(matchPatterns.count) match pattern(s), privateData=false")
             return .loaded
         } catch {
+            guard operationGenerations[record.id] == gen else {
+                return states[record.id] ?? .pending
+            }
             let desc = Self.describe(error)
             let state: WebExtensionLoadState = .failed(desc)
             states[record.id] = state
@@ -133,15 +153,28 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
         }
     }
 
-    public func unload(_ record: SafarierExtensionRecord) {
-        guard let context = contexts.removeValue(forKey: record.id) else { return }
-        do {
-            try controller.unload(context)
+    @discardableResult
+    public func unload(_ record: SafarierExtensionRecord) -> WebExtensionUnloadResult {
+        operationGenerations[record.id] = (operationGenerations[record.id] ?? 0) &+ 1
+        guard let context = contexts[record.id] else {
+            states.removeValue(forKey: record.id)
             grantedPermissionCounts.removeValue(forKey: record.id)
             grantedMatchPatternCounts.removeValue(forKey: record.id)
-            states[record.id] = .pending
+            return .notLoaded
+        }
+        do {
+            try controller.unload(context)
+            contexts.removeValue(forKey: record.id)
+            grantedPermissionCounts.removeValue(forKey: record.id)
+            grantedMatchPatternCounts.removeValue(forKey: record.id)
+            states.removeValue(forKey: record.id)
+            Self.log("unloaded \(record.name) v\(record.version)")
+            return .unloaded
         } catch {
-            states[record.id] = .failed(Self.describe(error))
+            let desc = Self.describe(error)
+            states[record.id] = .failed(desc)
+            Self.log("failed to unload \(record.name) v\(record.version): \(desc)")
+            return .failed(desc)
         }
     }
 

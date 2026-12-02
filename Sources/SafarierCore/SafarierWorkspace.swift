@@ -85,15 +85,24 @@ public struct SafarierWorkspace: Sendable {
     }
 
     @discardableResult
-    public func removeExtension(name: String) throws -> SafarierExtensionRecord {
+    public func removeExtension(id: UUID) throws -> SafarierExtensionRecord {
         var records = try extensionRecords()
-        guard let index = records.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
-            throw WorkspaceError.extensionNameNotFound(name)
+        guard let index = records.firstIndex(where: { $0.id == id }) else {
+            throw WorkspaceError.extensionNotFound(id)
         }
         let removed = records.remove(at: index)
         try JSONDocumentStore<SafarierExtensionRecord>(fileURL: extensionsStoreURL).save(records)
         try? FileManager.default.removeItem(at: extensionsDirectory.appendingPathComponent(removed.id.uuidString, isDirectory: true))
         return removed
+    }
+
+    @discardableResult
+    public func removeExtension(name: String) throws -> SafarierExtensionRecord {
+        let records = try extensionRecords()
+        guard let target = records.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+            throw WorkspaceError.extensionNameNotFound(name)
+        }
+        return try removeExtension(id: target.id)
     }
 
     private static func extensionResourceRoot(_ source: URL) throws -> URL {

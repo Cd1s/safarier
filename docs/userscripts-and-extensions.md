@@ -17,8 +17,11 @@ Parsed from `// ==UserScript==` ... `// ==/UserScript==`:
   - `GM_getValues`, `GM_setValues`, `GM_deleteValues`
   - `GM_addValueChangeListener`, `GM_removeValueChangeListener`
   - Promise equivalents: `GM.getValue`, `GM.setValue`, `GM.deleteValue`, `GM.listValues`, `GM.getValues`, `GM.setValues`, `GM.deleteValues`
-- **Cross-origin HTTP**: `GM_xmlhttpRequest` / `GM.xmlHttpRequest` (native `URLSession` bridge supporting `method`, `headers`, `data`, `timeout`, `anonymous`, `responseType`: `text` / `json` / `arraybuffer` / `blob`, `onload` / `onerror` / `ontimeout` / `onloadstart` / `onreadystatechange` / `onloadend`)
+- **Cross-origin HTTP**: `GM_xmlhttpRequest` / `GM.xmlHttpRequest` (native `URLSession` bridge routed through the profile's fail-closed `ProxyConfiguration` with `allowFailover = false`, supporting `method`, `headers`, `data`, `timeout`, `anonymous`, `responseType`: `text` / `json` / `arraybuffer` / `blob`, `onload` / `onerror` / `ontimeout` / `onloadstart` / `onreadystatechange` / `onloadend`)
 - **DOM / Browser Helpers**: `GM_addStyle`, `GM_openInTab`, `GM_setClipboard`, `GM_registerMenuCommand`, `GM_unregisterMenuCommand`, `GM_notification`, `GM_download`, `GM_log`, `GM_info`, `unsafeWindow`
+- **World Isolation & `@grant` Enforcement**:
+  - `@grant none` scripts execute in `.page` so they can directly interact with host page state, without registering or exposing the native `safarierGM` bridge.
+  - Privileged userscripts execute in an isolated `WKContentWorld` (`com.safarier.userscript`) where page scripts cannot reach `window.webkit.messageHandlers.safarierGM`. Native handlers verify content world, script enablement, `@noframes` main-frame requirement, frame request origin against `@match`/`@include`, and explicit `@grant` declarations.
 
 ### CLI Commands & Structured Logging
 ```bash
@@ -47,7 +50,7 @@ All runtime events are written with ISO-8601 timestamps to the profile's Runner 
 ## 2. WebExtensions (`safarier ext`)
 
 When an extension is enabled for a profile (macOS 15.4+):
-- `WKWebExtensionContext` is configured with `hasAccessToPrivateData = true` and explicitly granted all requested/optional permissions and match patterns (`setPermissionStatus(.grantedExplicitly, for:)`).
+- `WKWebExtensionContext` is configured with `isInspectable = false` and `hasAccessToPrivateData = false`, and is explicitly granted only required permissions and required match patterns declared in `manifest.json` (`setPermissionStatus(.grantedExplicitly, for:)`). Optional permissions and dynamic permission prompts are denied by default.
 - `WebExtensionSessionBridge` implements `WKWebExtensionControllerDelegate`, `WKWebExtensionWindow`, and `WKWebExtensionTab`, synchronizing window/tab lifecycle and tab URL/title/loading updates so `content_scripts` inject reliably.
 
 ```bash

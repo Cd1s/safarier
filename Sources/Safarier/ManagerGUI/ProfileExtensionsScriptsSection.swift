@@ -68,6 +68,8 @@ struct ProfileExtensionsScriptsSection: View {
                         .background(enabled ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12))
                         .foregroundStyle(enabled ? Color.accentColor : Color.secondary)
                         .clipShape(Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
                 Text(verbatim: "\(script.runAt.rawValue) · \(matchPreview.isEmpty ? "-" : matchPreview)")
                     .font(.caption)
@@ -122,6 +124,8 @@ struct ProfileExtensionsScriptsSection: View {
                         .background(Color.secondary.opacity(0.12))
                         .foregroundStyle(.secondary)
                         .clipShape(Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
                 Text(enabled ? L10n.text("当前环境已启用") : L10n.text("当前环境未启用"))
                     .font(.caption)

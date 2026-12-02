@@ -6,20 +6,23 @@ import SafarierWebKit
 /// 展示当前页面匹配的油猴脚本、提供按环境一键启停开关、即时热重载与刷新、导入脚本及扩展状态管理。
 @MainActor
 final class UserScriptsPopoverController: NSViewController {
-    static let popoverWidth: CGFloat = 390
+    static let popoverWidth: CGFloat = 396
 
-    private unowned let windowController: BrowserWindowController
-    private var session: BrowserSession { windowController.session }
+    private weak var windowController: BrowserWindowController?
+    private var session: BrowserSession? { windowController?.session }
     private var statusBannerText: String?
 
     private let rootStack = NSStackView()
     private let scrollView = NSScrollView()
+    private var scrollHeightConstraint: NSLayoutConstraint?
     private let listStack = NSStackView()
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let badgeLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var scriptSwitchMap: [ObjectIdentifier: SafarierUserScriptRecord] = [:]
     private var extensionSwitchMap: [ObjectIdentifier: SafarierExtensionRecord] = [:]
+    private var extensionToggleTokens: [UUID: UInt64] = [:]
+    private var extensionToggleTasks: [UUID: Task<Void, Never>] = [:]
 
     init(windowController: BrowserWindowController) {
         self.windowController = windowController
@@ -28,6 +31,12 @@ final class UserScriptsPopoverController: NSViewController {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    deinit {
+        for task in extensionToggleTasks.values {
+            task.cancel()
+        }
+    }
 
     override func loadView() {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 360))
@@ -39,29 +48,39 @@ final class UserScriptsPopoverController: NSViewController {
         rootStack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
         rootStack.translatesAutoresizingMaskIntoConstraints = false
 
+        let innerWidth = Self.popoverWidth - 28
+
         // 顶部标题栏
         let iconView = NSImageView()
         iconView.image = NSImage(systemSymbolName: "puzzlepiece.extension.fill", accessibilityDescription: L10n.text("油猴脚本与扩展"))
         iconView.symbolConfiguration = .init(pointSize: 20, weight: .semibold)
         iconView.contentTintColor = .controlAccentColor
         iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let titleLabel = NSTextField(labelWithString: L10n.text("油猴脚本与扩展"))
         titleLabel.font = .boldSystemFont(ofSize: 14)
         titleLabel.textColor = .labelColor
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         subtitleLabel.font = .systemFont(ofSize: 11)
         subtitleLabel.textColor = .secondaryLabelColor
+        subtitleLabel.maximumNumberOfLines = 1
         subtitleLabel.lineBreakMode = .byTruncatingMiddle
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let titleStack = NSStackView(views: [titleLabel, subtitleLabel])
         titleStack.orientation = .vertical
         titleStack.alignment = .leading
         titleStack.spacing = 2
+        titleStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         badgeLabel.font = .systemFont(ofSize: 11, weight: .medium)
         badgeLabel.textColor = .secondaryLabelColor
         badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -72,9 +91,9 @@ final class UserScriptsPopoverController: NSViewController {
         headerRow.spacing = 8
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         rootStack.addArrangedSubview(headerRow)
-        headerRow.widthAnchor.constraint(equalToConstant: Self.popoverWidth - 28).isActive = true
+        headerRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
-        // 列表滚动区
+        // 列表滚动区（宽度锚定到 scrollView.contentView，避免经典滚动条裁切右侧开关）
         listStack.orientation = .vertical
         listStack.alignment = .leading
         listStack.spacing = 8
@@ -88,7 +107,6 @@ final class UserScriptsPopoverController: NSViewController {
             listStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor),
             listStack.topAnchor.constraint(equalTo: docView.topAnchor),
             listStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor),
-            listStack.widthAnchor.constraint(equalToConstant: Self.popoverWidth - 28),
         ])
 
         scrollView.documentView = docView
@@ -97,18 +115,23 @@ final class UserScriptsPopoverController: NSViewController {
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         rootStack.addArrangedSubview(scrollView)
+
+        let heightConstraint = scrollView.heightAnchor.constraint(equalToConstant: 120)
+        scrollHeightConstraint = heightConstraint
         NSLayoutConstraint.activate([
-            scrollView.widthAnchor.constraint(equalToConstant: Self.popoverWidth - 28),
-            scrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 280),
+            scrollView.widthAnchor.constraint(equalToConstant: innerWidth),
+            heightConstraint,
+            docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
         ])
 
         // 状态提示栏
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
+        statusLabel.preferredMaxLayoutWidth = innerWidth
         statusLabel.isHidden = true
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         rootStack.addArrangedSubview(statusLabel)
-        statusLabel.widthAnchor.constraint(equalToConstant: Self.popoverWidth - 28).isActive = true
+        statusLabel.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
         // 底部快捷操作栏
         let importButton = NSButton(
@@ -147,7 +170,7 @@ final class UserScriptsPopoverController: NSViewController {
         footerRow.spacing = 6
         footerRow.translatesAutoresizingMaskIntoConstraints = false
         rootStack.addArrangedSubview(footerRow)
-        footerRow.widthAnchor.constraint(equalToConstant: Self.popoverWidth - 28).isActive = true
+        footerRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
         container.addSubview(rootStack)
         NSLayoutConstraint.activate([
@@ -163,6 +186,7 @@ final class UserScriptsPopoverController: NSViewController {
     }
 
     func rebuildContent() {
+        guard let windowController, let session else { return }
         let currentURL = windowController.displayURL
         let profileID = session.profile.id
         let hostText = currentURL?.host ?? L10n.text("起始页面")
@@ -178,6 +202,7 @@ final class UserScriptsPopoverController: NSViewController {
         let scripts = (try? session.workspace.userScriptRecords()) ?? []
         let extensions = (try? session.workspace.extensionRecords()) ?? []
         let loadedScriptIDs = Set(session.userScriptRuntime?.loadedScripts.map(\.id) ?? [])
+        let needsPageRefresh = currentURL != nil && windowController.committedScriptGeneration < session.userScriptReloadGeneration
 
         let sortedScripts = scripts.sorted { lhs, rhs in
             let lMatch = currentURL.map { UserScriptMatcher.matches(url: $0, metadata: lhs.metadata) } ?? false
@@ -192,13 +217,20 @@ final class UserScriptsPopoverController: NSViewController {
         let matchedEnabledCount = sortedScripts.filter { script in
             script.isEnabled(for: profileID) && (currentURL.map { UserScriptMatcher.matches(url: $0, metadata: script.metadata) } ?? false)
         }.count
-        badgeLabel.stringValue = L10n.text("当前页生效 %lld", matchedEnabledCount)
+        if matchedEnabledCount > 0 && needsPageRefresh {
+            badgeLabel.stringValue = L10n.text("当前页匹配 %lld（待刷新）", matchedEnabledCount)
+        } else {
+            badgeLabel.stringValue = L10n.text("当前页匹配 %lld", matchedEnabledCount)
+        }
 
         if sortedScripts.isEmpty {
             let emptyLabel = NSTextField(wrappingLabelWithString: L10n.text("还没有安装油猴脚本。点击下方「导入脚本…」添加 .user.js 文件。"))
             emptyLabel.font = .systemFont(ofSize: 12)
             emptyLabel.textColor = .secondaryLabelColor
+            emptyLabel.preferredMaxLayoutWidth = Self.popoverWidth - 28
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
             listStack.addArrangedSubview(emptyLabel)
+            emptyLabel.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
         } else {
             let sectionLabel = makeSectionHeader(L10n.text("油猴脚本（%lld）", sortedScripts.count))
             listStack.addArrangedSubview(sectionLabel)
@@ -206,7 +238,16 @@ final class UserScriptsPopoverController: NSViewController {
                 let isMatched = currentURL.map { UserScriptMatcher.matches(url: $0, metadata: script.metadata) } ?? false
                 let isEnabled = script.isEnabled(for: profileID)
                 let isLoaded = loadedScriptIDs.contains(script.id)
-                listStack.addArrangedSubview(makeScriptRow(script, isEnabled: isEnabled, isMatched: isMatched, isLoaded: isLoaded))
+                let row = makeScriptRow(
+                    script,
+                    profileID: profileID,
+                    isEnabled: isEnabled,
+                    isMatched: isMatched,
+                    isLoaded: isLoaded,
+                    needsPageRefresh: needsPageRefresh
+                )
+                listStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
             }
         }
 
@@ -216,7 +257,9 @@ final class UserScriptsPopoverController: NSViewController {
             for ext in extensions {
                 let isEnabled = ext.enabledProfileIDs.contains(profileID)
                 let loadState = session.extensionRuntime?.states[ext.id]
-                listStack.addArrangedSubview(makeExtensionRow(ext, isEnabled: isEnabled, loadState: loadState))
+                let row = makeExtensionRow(ext, isEnabled: isEnabled, loadState: loadState)
+                listStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
             }
         }
 
@@ -229,10 +272,7 @@ final class UserScriptsPopoverController: NSViewController {
 
         listStack.layoutSubtreeIfNeeded()
         let contentHeight = min(280, max(72, listStack.fittingSize.height + 4))
-        for constraint in scrollView.constraints where constraint.firstAttribute == .height {
-            scrollView.removeConstraint(constraint)
-        }
-        scrollView.heightAnchor.constraint(equalToConstant: contentHeight).isActive = true
+        scrollHeightConstraint?.constant = contentHeight
 
         rootStack.layoutSubtreeIfNeeded()
         let totalHeight = max(180, rootStack.fittingSize.height)
@@ -248,9 +288,11 @@ final class UserScriptsPopoverController: NSViewController {
 
     private func makeScriptRow(
         _ record: SafarierUserScriptRecord,
+        profileID: UUID,
         isEnabled: Bool,
         isMatched: Bool,
-        isLoaded: Bool
+        isLoaded: Bool,
+        needsPageRefresh: Bool
     ) -> NSView {
         let card = NSView()
         card.wantsLayer = true
@@ -262,33 +304,38 @@ final class UserScriptsPopoverController: NSViewController {
         let dot = NSImageView()
         dot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
         dot.symbolConfiguration = .init(pointSize: 8, weight: .regular)
-        if isEnabled && isMatched {
-            dot.contentTintColor = .systemGreen
-        } else if isEnabled {
-            dot.contentTintColor = .systemBlue
-        } else {
+        if !isEnabled {
             dot.contentTintColor = .tertiaryLabelColor
+        } else if !isLoaded || (isMatched && needsPageRefresh) {
+            dot.contentTintColor = .systemOrange
+        } else if isMatched {
+            dot.contentTintColor = .systemGreen
+        } else {
+            dot.contentTintColor = .systemBlue
         }
         dot.setContentHuggingPriority(.required, for: .horizontal)
+        dot.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let nameLabel = NSTextField(labelWithString: "\(record.name) v\(record.version)")
         nameLabel.font = .systemFont(ofSize: 12, weight: .medium)
         nameLabel.textColor = isEnabled ? .labelColor : .secondaryLabelColor
+        nameLabel.maximumNumberOfLines = 1
         nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         var detailParts: [String] = []
-        if isMatched {
-            detailParts.append(L10n.text("匹配当前页"))
+        detailParts.append(isMatched ? L10n.text("匹配当前页") : L10n.text("未匹配当前页"))
+        if !isEnabled {
+            detailParts.append(record.enabledForAllProfiles && record.disabledProfileIDs.contains(profileID) ? L10n.text("全局已排除") : L10n.text("未启用"))
+        } else if !isLoaded {
+            detailParts.append(L10n.text("已启用待重载"))
+        } else if isMatched && needsPageRefresh {
+            detailParts.append(L10n.text("已启用待刷新"))
         } else {
-            detailParts.append(L10n.text("未匹配当前页"))
+            detailParts.append(L10n.text("运行时已加载"))
         }
-        if record.enabledForAllProfiles {
-            detailParts.append(record.disabledProfileIDs.contains(session.profile.id) ? L10n.text("全局已排除") : L10n.text("全部环境"))
-        } else if isEnabled {
-            detailParts.append(L10n.text("当前环境"))
-        }
-        if isEnabled && !isLoaded {
-            detailParts.append(L10n.text("待重载"))
+        if record.enabledForAllProfiles && !record.disabledProfileIDs.contains(profileID) {
+            detailParts.append(L10n.text("全部环境"))
         }
         let matchPreview = (record.matches + record.includes).first ?? ""
         if !matchPreview.isEmpty {
@@ -298,18 +345,23 @@ final class UserScriptsPopoverController: NSViewController {
         let detailLabel = NSTextField(labelWithString: detailParts.joined(separator: " · "))
         detailLabel.font = .systemFont(ofSize: 10)
         detailLabel.textColor = .secondaryLabelColor
+        detailLabel.maximumNumberOfLines = 1
         detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let textStack = NSStackView(views: [nameLabel, detailLabel])
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 2
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let toggle = NSSwitch()
         toggle.controlSize = .small
         toggle.state = isEnabled ? .on : .off
         toggle.target = self
         toggle.action = #selector(scriptSwitchToggled(_:))
+        toggle.setContentHuggingPriority(.required, for: .horizontal)
+        toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
         scriptSwitchMap[ObjectIdentifier(toggle)] = record
 
         let spacer = NSView()
@@ -324,7 +376,6 @@ final class UserScriptsPopoverController: NSViewController {
 
         card.addSubview(row)
         NSLayoutConstraint.activate([
-            card.widthAnchor.constraint(equalToConstant: Self.popoverWidth - 28),
             row.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             row.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             row.topAnchor.constraint(equalTo: card.topAnchor),
@@ -348,12 +399,14 @@ final class UserScriptsPopoverController: NSViewController {
         let nameLabel = NSTextField(labelWithString: "\(record.name) v\(record.version)")
         nameLabel.font = .systemFont(ofSize: 12, weight: .medium)
         nameLabel.textColor = isEnabled ? .labelColor : .secondaryLabelColor
+        nameLabel.maximumNumberOfLines = 1
         nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let statusText: String
         switch loadState {
         case .loaded:
-            statusText = L10n.text("已加载")
+            statusText = isEnabled ? L10n.text("运行时已加载") : L10n.text("运行时已加载（配置已停用）")
         case .failed(let reason):
             statusText = L10n.text("加载失败：%@", reason)
         case .pending:
@@ -369,18 +422,23 @@ final class UserScriptsPopoverController: NSViewController {
         } else {
             detailLabel.textColor = .secondaryLabelColor
         }
+        detailLabel.maximumNumberOfLines = 1
         detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let textStack = NSStackView(views: [nameLabel, detailLabel])
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 2
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let toggle = NSSwitch()
         toggle.controlSize = .small
         toggle.state = isEnabled ? .on : .off
         toggle.target = self
         toggle.action = #selector(extensionSwitchToggled(_:))
+        toggle.setContentHuggingPriority(.required, for: .horizontal)
+        toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
         extensionSwitchMap[ObjectIdentifier(toggle)] = record
 
         let spacer = NSView()
@@ -395,7 +453,6 @@ final class UserScriptsPopoverController: NSViewController {
 
         card.addSubview(row)
         NSLayoutConstraint.activate([
-            card.widthAnchor.constraint(equalToConstant: Self.popoverWidth - 28),
             row.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             row.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             row.topAnchor.constraint(equalTo: card.topAnchor),
@@ -405,7 +462,7 @@ final class UserScriptsPopoverController: NSViewController {
     }
 
     @objc private func scriptSwitchToggled(_ sender: NSSwitch) {
-        guard let record = scriptSwitchMap[ObjectIdentifier(sender)] else { return }
+        guard let session, let record = scriptSwitchMap[ObjectIdentifier(sender)] else { return }
         let enable = sender.state == .on
         do {
             if enable {
@@ -413,7 +470,7 @@ final class UserScriptsPopoverController: NSViewController {
             } else {
                 try session.workspace.disableUserScript(record.id, for: session.profile.id)
             }
-            _ = session.userScriptRuntime?.reload()
+            _ = session.reloadUserScripts()
             session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: session.workspace.root))
             statusBannerText = enable
                 ? L10n.text("已启用「%@」并热重载，刷新网页后生效。", record.name)
@@ -425,8 +482,13 @@ final class UserScriptsPopoverController: NSViewController {
     }
 
     @objc private func extensionSwitchToggled(_ sender: NSSwitch) {
-        guard let record = extensionSwitchMap[ObjectIdentifier(sender)] else { return }
+        guard let session, let record = extensionSwitchMap[ObjectIdentifier(sender)] else { return }
         let enable = sender.state == .on
+        let token = (extensionToggleTokens[record.id] ?? 0) &+ 1
+        extensionToggleTokens[record.id] = token
+        extensionToggleTasks[record.id]?.cancel()
+        extensionToggleTasks[record.id] = nil
+
         do {
             if enable {
                 try session.workspace.enableExtension(record.id, for: session.profile.id)
@@ -435,9 +497,12 @@ final class UserScriptsPopoverController: NSViewController {
             }
             session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: session.workspace.root))
             if enable, let runtime = session.extensionRuntime {
-                Task { @MainActor [weak self] in
+                statusBannerText = L10n.text("正在加载扩展「%@」…", record.name)
+                rebuildContent()
+                extensionToggleTasks[record.id] = Task { @MainActor [weak self] in
                     let state = await runtime.load(record)
-                    guard let self else { return }
+                    guard let self, self.extensionToggleTokens[record.id] == token, !Task.isCancelled else { return }
+                    self.extensionToggleTasks[record.id] = nil
                     if case .failed(let reason) = state {
                         self.statusBannerText = L10n.text("扩展「%@」加载失败：%@", record.name, reason)
                     } else {
@@ -445,9 +510,14 @@ final class UserScriptsPopoverController: NSViewController {
                     }
                     self.rebuildContent()
                 }
-            } else if !enable, #available(macOS 15.4, *), let runtime = session.extensionRuntime as? WebExtensionRuntime {
-                runtime.unload(record)
-                statusBannerText = L10n.text("已停用扩展「%@」。", record.name)
+            } else if !enable, let runtime = session.extensionRuntime {
+                let result = runtime.unload(record)
+                switch result {
+                case .unloaded, .notLoaded:
+                    statusBannerText = L10n.text("已停用扩展「%@」。", record.name)
+                case .failed(let reason):
+                    statusBannerText = L10n.text("扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。", record.name, reason)
+                }
                 rebuildContent()
             } else {
                 statusBannerText = enable
@@ -462,11 +532,12 @@ final class UserScriptsPopoverController: NSViewController {
     }
 
     @objc private func importScriptClicked(_ sender: Any?) {
-        windowController.loadUserScript(sender)
+        windowController?.loadUserScript(sender)
     }
 
     @objc private func reloadAndRefreshClicked(_ sender: Any?) {
-        let count = session.userScriptRuntime?.reload().count ?? 0
+        guard let windowController, let session else { return }
+        let count = session.reloadUserScripts().count
         windowController.reloadPage(sender)
         statusBannerText = L10n.text("已热重载 %lld 个油猴脚本并刷新当前页面。", count)
         rebuildContent()

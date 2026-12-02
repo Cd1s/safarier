@@ -122,8 +122,11 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             grantedPermissionCounts[record.id] = permissions.count
             grantedMatchPatternCounts[record.id] = matchPatterns.count
             states[record.id] = .loaded
+            Self.log("loaded \(record.name) v\(record.version) (mv\(Int(record.manifestVersion))): granted \(permissions.count) permission(s), \(matchPatterns.count) match pattern(s), privateData=true")
         } catch {
-            states[record.id] = .failed(Self.describe(error))
+            let desc = Self.describe(error)
+            states[record.id] = .failed(desc)
+            Self.log("failed \(record.name) v\(record.version): \(desc)")
         }
     }
 
@@ -141,6 +144,13 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
 
     public func context(for id: UUID) -> WKWebExtensionContext? {
         contexts[id]
+    }
+
+    private static func log(_ message: String) {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let line = "[\(formatter.string(from: Date()))] [ext] \(message)\n"
+        FileHandle.standardError.write(Data(line.utf8))
     }
 
     private static func describe(_ error: Error) -> String {

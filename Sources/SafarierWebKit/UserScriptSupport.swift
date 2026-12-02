@@ -3,7 +3,7 @@ import Foundation
 import WebKit
 import SafarierCore
 
-/// 管理单个 Profile 会话的油猴脚本（`.user.js`）注入与 `GM_*` 原生桥接。
+/// 管理单个 Profile 会话的油猴脚本（`.user.js`）注入、`GM_*` 原生桥接与结构化日志输出。
 /// 仅在当前 Profile 存在已启用脚本时才向 `WKUserContentController` 注册脚本与消息处理器，
 /// 零脚本时保持完全零注入、零指纹面。
 @MainActor
@@ -31,15 +31,23 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
         super.init()
     }
 
-    deinit {
-        // userContentController 清理在主线程停止时由 stop() 完成。
-    }
-
     public func stop() {
         if handlerRegistered {
             userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: .page)
             handlerRegistered = false
         }
+    }
+
+    private func log(_ message: String) {
+        let ts = Self.isoTimestamp()
+        let line = "[\(ts)] [userscript] \(message)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+
+    private static func isoTimestamp() -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: Date())
     }
 
     /// 重新从磁盘加载当前 Profile 启用的油猴脚本，并刷新 `WKUserContentController`。
@@ -64,7 +72,10 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
 
         var injected: [SafarierUserScriptRecord] = []
         for record in records {
-            guard let source = try? workspace.userScriptSource(for: record.id) else { continue }
+            guard let source = try? workspace.userScriptSource(for: record.id) else {
+                log("skip unreadable script \(record.name) (\(record.id.uuidString))")
+                continue
+            }
             let initialValues = valueStore.allValues(profileID: profileID, scriptID: record.id)
             let wrapped = Self.wrapScript(record: record, source: source, initialValues: initialValues)
             let injectionTime: WKUserScriptInjectionTime = record.runAt == .documentStart ? .atDocumentStart : .atDocumentEnd
@@ -78,6 +89,8 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
             injected.append(record)
         }
         loadedScripts = injected
+        let summary = injected.map { "\($0.name)@\($0.version) (\($0.runAt.rawValue))" }.joined(separator: ", ")
+        log("loaded \(injected.count) script(s) for profile \(profileID.uuidString): \(summary)")
         return injected
     }
 
@@ -97,7 +110,25 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
             return
         }
 
+        let scriptName = payload["scriptName"] as? String ?? rawScriptID
+
         switch action {
+        case "lifecycle":
+            let event = payload["event"] as? String ?? "unknown"
+            let url = payload["url"] as? String ?? ""
+            let detail = payload["detail"] as? String ?? ""
+            if detail.isEmpty {
+                log("\(event) \(scriptName) on \(url)")
+            } else {
+                log("\(event) \(scriptName) on \(url): \(detail)")
+            }
+            replyHandler(["ok": true], nil)
+
+        case "log":
+            let text = payload["message"] as? String ?? ""
+            log("log [\(scriptName)]: \(text)")
+            replyHandler(["ok": true], nil)
+
         case "getValue":
             guard let key = payload["key"] as? String else {
                 replyHandler(nil, "Missing key")
@@ -143,14 +174,18 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
                 return
             }
             let active = payload["active"] as? Bool ?? true
+            log("openInTab [\(scriptName)]: \(rawURL) (active=\(active))")
             onOpenTab?(url, active)
             replyHandler(["ok": true], nil)
 
         case "notification":
+            let title = payload["title"] as? String ?? scriptName
+            let text = payload["text"] as? String ?? ""
+            log("notification [\(title)]: \(text)")
             replyHandler(["ok": true], nil)
 
         case "xmlhttpRequest":
-            performXMLHttpRequest(payload: payload, replyHandler: replyHandler)
+            performXMLHttpRequest(scriptName: scriptName, payload: payload, replyHandler: replyHandler)
 
         default:
             replyHandler(nil, "Unsupported GM action: \(action)")
@@ -158,6 +193,7 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
     }
 
     private func performXMLHttpRequest(
+        scriptName: String,
         payload: [String: Any],
         replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
     ) {
@@ -165,8 +201,9 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
             replyHandler(nil, "Invalid URL for GM_xmlhttpRequest")
             return
         }
+        let method = (payload["method"] as? String ?? "GET").uppercased()
         var request = URLRequest(url: url)
-        request.httpMethod = (payload["method"] as? String ?? "GET").uppercased()
+        request.httpMethod = method
         if let timeoutMs = payload["timeout"] as? Double, timeoutMs > 0 {
             request.timeoutInterval = max(1, timeoutMs / 1000.0)
         } else {
@@ -180,11 +217,17 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
         if let dataStr = payload["data"] as? String {
             request.httpBody = Data(dataStr.utf8)
         }
+        let anonymous = payload["anonymous"] as? Bool ?? false
+        if anonymous {
+            request.httpShouldHandleCookies = false
+        }
         let responseType = (payload["responseType"] as? String ?? "text").lowercased()
+        let startedAt = Date()
 
         Task {
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
+                let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                 let http = response as? HTTPURLResponse
                 let status = http?.statusCode ?? 0
                 let statusText = HTTPURLResponse.localizedString(forStatusCode: status)
@@ -208,11 +251,19 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
                     result["responseBase64"] = data.base64EncodedString()
                 }
                 await MainActor.run {
+                    self.log("xhr [\(scriptName)] \(method) \(rawURL) -> HTTP \(status) (\(elapsedMs)ms)")
                     replyHandler(result, nil)
                 }
             } catch {
+                let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                let isTimeout = (error as NSError).code == NSURLErrorTimedOut
                 await MainActor.run {
-                    replyHandler(nil, error.localizedDescription)
+                    self.log("xhr error [\(scriptName)] \(method) \(rawURL) (\(elapsedMs)ms): \(error.localizedDescription)")
+                    if isTimeout {
+                        replyHandler(nil, "TIMEOUT: \(error.localizedDescription)")
+                    } else {
+                        replyHandler(nil, error.localizedDescription)
+                    }
                 }
             }
         }
@@ -314,12 +365,27 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
 
           const __sfrStore = Object.assign(Object.create(null), \(storageJSON));
           const __sfrScriptId = __sfrMeta.id;
+          const __sfrListeners = new Map();
+          let __sfrListenerSeq = 1;
+
           function __sfrBridge(action, extra) {
             const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(Self.messageHandlerName);
             if (!handler || typeof handler.postMessage !== 'function') {
               return Promise.reject(new Error('Safarier GM bridge unavailable'));
             }
-            return handler.postMessage(Object.assign({ action, scriptId: __sfrScriptId }, extra || {}));
+            return handler.postMessage(Object.assign({
+              action,
+              scriptId: __sfrScriptId,
+              scriptName: __sfrMeta.name + '@' + __sfrMeta.version
+            }, extra || {}));
+          }
+
+          function __sfrNotifyListeners(key, oldVal, newVal) {
+            for (const entry of __sfrListeners.values()) {
+              if (entry.key === key) {
+                try { entry.cb(key, oldVal, newVal, false); } catch (_) {}
+              }
+            }
           }
 
           const unsafeWindow = window;
@@ -339,19 +405,62 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
             version: '1.6.0'
           };
 
+          function GM_log() {
+            const text = Array.from(arguments).map(a => {
+              if (typeof a === 'string') return a;
+              try { return JSON.stringify(a); } catch (_) { return String(a); }
+            }).join(' ');
+            console.log('[Safarier UserScript]', __sfrMeta.name, ...arguments);
+            __sfrBridge('log', { message: text }).catch(() => {});
+          }
           function GM_getValue(key, defaultValue) {
             return Object.prototype.hasOwnProperty.call(__sfrStore, key) ? __sfrStore[key] : defaultValue;
           }
           function GM_setValue(key, value) {
-            __sfrStore[key] = value;
-            __sfrBridge('setValue', { key: String(key), value }).catch(() => {});
+            const k = String(key);
+            const prev = __sfrStore[k];
+            __sfrStore[k] = value;
+            __sfrNotifyListeners(k, prev, value);
+            __sfrBridge('setValue', { key: k, value }).catch(() => {});
           }
           function GM_deleteValue(key) {
-            delete __sfrStore[key];
-            __sfrBridge('deleteValue', { key: String(key) }).catch(() => {});
+            const k = String(key);
+            const prev = __sfrStore[k];
+            delete __sfrStore[k];
+            __sfrNotifyListeners(k, prev, undefined);
+            __sfrBridge('deleteValue', { key: k }).catch(() => {});
           }
           function GM_listValues() {
             return Object.keys(__sfrStore);
+          }
+          function GM_getValues(keysOrDefaults) {
+            const out = {};
+            if (Array.isArray(keysOrDefaults)) {
+              for (const k of keysOrDefaults) {
+                if (Object.prototype.hasOwnProperty.call(__sfrStore, k)) out[k] = __sfrStore[k];
+              }
+            } else if (keysOrDefaults && typeof keysOrDefaults === 'object') {
+              for (const [k, def] of Object.entries(keysOrDefaults)) {
+                out[k] = Object.prototype.hasOwnProperty.call(__sfrStore, k) ? __sfrStore[k] : def;
+              }
+            }
+            return out;
+          }
+          function GM_setValues(values) {
+            if (!values || typeof values !== 'object') return;
+            for (const [k, v] of Object.entries(values)) GM_setValue(k, v);
+          }
+          function GM_deleteValues(keys) {
+            if (!Array.isArray(keys)) return;
+            for (const k of keys) GM_deleteValue(k);
+          }
+          function GM_addValueChangeListener(key, callback) {
+            const id = __sfrListenerSeq++;
+            __sfrListeners.set(id, { key: String(key), cb: callback });
+            return id;
+          }
+          function GM_removeValueChangeListener(id) {
+            __sfrListeners.delete(id);
           }
           function GM_addStyle(css) {
             const style = document.createElement('style');
@@ -381,6 +490,20 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
             const payload = typeof detailsOrText === 'string' ? { text: detailsOrText, title: title || __sfrMeta.name } : (detailsOrText || {});
             __sfrBridge('notification', payload).catch(() => {});
           }
+          function GM_getResourceText() { return ''; }
+          function GM_getResourceURL() { return ''; }
+          function GM_download(urlOrDetails, name) {
+            const d = typeof urlOrDetails === 'string' ? { url: urlOrDetails, name } : (urlOrDetails || {});
+            const a = document.createElement('a');
+            a.href = String(d.url || '');
+            if (d.name) a.download = String(d.name);
+            a.style.display = 'none';
+            (document.body || document.documentElement).appendChild(a);
+            a.click();
+            a.remove();
+            if (typeof d.onload === 'function') d.onload();
+            return { abort() {} };
+          }
           function GM_xmlhttpRequest(details) {
             const d = details || {};
             const reqPayload = {
@@ -389,9 +512,13 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
               headers: d.headers || {},
               data: typeof d.data === 'string' ? d.data : undefined,
               timeout: typeof d.timeout === 'number' ? d.timeout : 30000,
-              responseType: d.responseType || 'text'
+              responseType: d.responseType || 'text',
+              anonymous: Boolean(d.anonymous)
             };
             let aborted = false;
+            if (typeof d.onloadstart === 'function') {
+              try { d.onloadstart({ context: d.context, readyState: 1 }); } catch (_) {}
+            }
             __sfrBridge('xmlhttpRequest', reqPayload).then(res => {
               if (aborted) return;
               let response = res.responseText;
@@ -402,6 +529,11 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
                 const bytes = new Uint8Array(bin.length);
                 for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                 response = bytes.buffer;
+              } else if (reqPayload.responseType === 'blob' && res.responseBase64) {
+                const bin = atob(res.responseBase64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                response = new Blob([bytes]);
               }
               const evt = Object.assign({ context: d.context, response }, res);
               if (typeof d.onreadystatechange === 'function') d.onreadystatechange(evt);
@@ -409,14 +541,20 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
               if (typeof d.onloadend === 'function') d.onloadend(evt);
             }).catch(err => {
               if (aborted) return;
-              const evt = { context: d.context, error: String(err), status: 0, statusText: String(err), responseText: '' };
-              if (typeof d.onerror === 'function') d.onerror(evt);
+              const errStr = String(err);
+              const evt = { context: d.context, error: errStr, status: 0, statusText: errStr, responseText: '' };
+              if (errStr.includes('TIMEOUT:') && typeof d.ontimeout === 'function') {
+                d.ontimeout(evt);
+              } else if (typeof d.onerror === 'function') {
+                d.onerror(evt);
+              }
               if (typeof d.onloadend === 'function') d.onloadend(evt);
             });
             return { abort() { aborted = true; } };
           }
           const GM = {
             info: GM_info,
+            log: GM_log,
             async getValue(key, defaultValue) {
               try {
                 const res = await __sfrBridge('getValue', { key: String(key) });
@@ -430,12 +568,18 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
               }
             },
             async setValue(key, value) {
-              __sfrStore[key] = value;
-              await __sfrBridge('setValue', { key: String(key), value });
+              const k = String(key);
+              const prev = __sfrStore[k];
+              __sfrStore[k] = value;
+              __sfrNotifyListeners(k, prev, value);
+              await __sfrBridge('setValue', { key: k, value });
             },
             async deleteValue(key) {
-              delete __sfrStore[key];
-              await __sfrBridge('deleteValue', { key: String(key) });
+              const k = String(key);
+              const prev = __sfrStore[k];
+              delete __sfrStore[k];
+              __sfrNotifyListeners(k, prev, undefined);
+              await __sfrBridge('deleteValue', { key: k });
             },
             async listValues() {
               try {
@@ -445,20 +589,31 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
                 return GM_listValues();
               }
             },
+            async getValues(keysOrDefaults) { return GM_getValues(keysOrDefaults); },
+            async setValues(values) { GM_setValues(values); },
+            async deleteValues(keys) { GM_deleteValues(keys); },
+            addValueChangeListener: GM_addValueChangeListener,
+            removeValueChangeListener: GM_removeValueChangeListener,
             addStyle: GM_addStyle,
             setClipboard: GM_setClipboard,
             openInTab: GM_openInTab,
             registerMenuCommand: GM_registerMenuCommand,
             unregisterMenuCommand: GM_unregisterMenuCommand,
             notification: GM_notification,
+            getResourceText: GM_getResourceText,
+            getResourceURL: GM_getResourceURL,
+            download: GM_download,
             xmlHttpRequest: GM_xmlhttpRequest
           };
 
           function __sfrRunUserScript() {
+            __sfrBridge('lifecycle', { event: 'matched', url: __sfrHref }).catch(() => {});
             try {
         \(source)
             } catch (err) {
+              const detail = (err && err.stack) ? String(err.stack) : String(err);
               console.error('[Safarier UserScript]', __sfrMeta.name, err);
+              __sfrBridge('lifecycle', { event: 'error', url: __sfrHref, detail }).catch(() => {});
             }
           }
 

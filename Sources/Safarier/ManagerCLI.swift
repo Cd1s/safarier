@@ -82,11 +82,13 @@ enum ManagerCLI {
             case ("ext", "enable"): return try toggleExtension(workspace, try ParsedArguments(arguments.dropFirst(2)), enable: true)
             case ("ext", "disable"): return try toggleExtension(workspace, try ParsedArguments(arguments.dropFirst(2)), enable: false)
             case ("ext", "remove"): return try removeExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("ext", "logs"): return try showFeatureLogs(workspace, try ParsedArguments(arguments.dropFirst(2)), tag: "[ext]")
             case ("script", "list"): return try listUserScripts(workspace)
             case ("script", "add"): return try addUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]))
             case ("script", "enable"): return try toggleUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]), enable: true)
             case ("script", "disable"): return try toggleUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]), enable: false)
             case ("script", "remove"): return try removeUserScript(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("script", "logs"): return try showFeatureLogs(workspace, try ParsedArguments(arguments.dropFirst(2)), tag: "[userscript]")
             case ("agent", let sub): return try runAgent(workspace, subcommand: sub, arguments: Array(arguments.dropFirst(2)))
             case ("launch", _): return try launch(workspace, try ParsedArguments(arguments.dropFirst(), flags: ["--background"]), probe: false)
             case ("probe", _): return try launch(workspace, try ParsedArguments(arguments.dropFirst()), probe: true)
@@ -425,6 +427,27 @@ enum ManagerCLI {
         return 0
     }
 
+    private static func showFeatureLogs(_ workspace: SafarierWorkspace, _ args: ParsedArguments, tag: String) throws -> Int32 {
+        let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+        let limit = Int(try numericOption(args, name: "--lines", defaultValue: 50, range: 1...2000))
+        let logURL = workspace.runnerLogURL(for: profile.id)
+        guard let content = try? String(contentsOf: logURL, encoding: .utf8) else {
+            print(L10n.text("（暂无日志：%@）", logURL.path))
+            return 0
+        }
+        let matched = content
+            .components(separatedBy: .newlines)
+            .filter { $0.contains(tag) || $0.contains("[capability]") }
+        if matched.isEmpty {
+            print(L10n.text("（暂无相关日志）"))
+        } else {
+            for line in matched.suffix(limit) {
+                print(line)
+            }
+        }
+        return 0
+    }
+
     private static func launch(_ workspace: SafarierWorkspace, _ args: ParsedArguments, probe: Bool) throws -> Int32 {
         let id = try args.positionalUUID(0, name: "PROFILE_ID")
         guard let profile = try workspace.profiles.record(id: id) else { throw CLIError(L10n.text("找不到 profile %@", id.uuidString)) }
@@ -568,6 +591,12 @@ enum ManagerCLI {
             let tab = try parseTabOption(args) ?? (args.positionals.count > 1 ? Int(args.positionals[1]) : nil)
             let response = try sendAgentRequest(workspace, profile: profile, request: AgentRequest(action: .tabClose, tab: tab))
             printAgentTabs(response.tabs ?? [])
+            return 0
+        case "reload-scripts":
+            let args = try ParsedArguments(arguments)
+            let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+            let response = try sendAgentRequest(workspace, profile: profile, request: AgentRequest(action: .reloadScripts))
+            print(response.message ?? "reloaded")
             return 0
         default:
             throw CLIError(L10n.text(

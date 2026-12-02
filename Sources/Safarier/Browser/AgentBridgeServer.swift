@@ -460,6 +460,14 @@ final class AgentBridgeServer {
                     await waitUntilLoaded(created.webView)
                 }
                 return makeTabsResponse(message: "opened tab \(session.openControllers.count)")
+            case .reloadScripts:
+                let loaded = session.userScriptRuntime?.reload() ?? []
+                return AgentResponse(
+                    ok: true,
+                    profileID: session.profile.id.uuidString,
+                    profileName: session.profile.name,
+                    message: "reloaded \(loaded.count) userscript(s)"
+                )
             case .tabClose:
                 let controller = try resolveController(tab: request.tab)
                 controller.window.close()

@@ -969,3 +969,5 @@
 "已为环境「%@」停用油猴脚本 %@" = "Profile \"%@\": disabled userscript %@";
 "已删除油猴脚本 %@" = "Removed userscript %@";
 "扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。" = "Extensions & userscripts: safarier ext enable/disable NAME_OR_ID --profile PROFILE; safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID.";
+"（暂无日志：%@）" = "(No log file yet: %@)";
+"（暂无相关日志）" = "(No matching log entries)";

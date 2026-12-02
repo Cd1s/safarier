@@ -57,7 +57,7 @@ enum ManagerCLI {
     前置连接：本机 → 前置代理/节点 → 当前代理 → 网站。仅支持两跳；--upstream-proxy none 清除前置。
            自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
-    """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。")
+    """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。") + "\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE --page-world [--tab N]"
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
@@ -551,13 +551,14 @@ enum ManagerCLI {
             print(response.evalResultJSON ?? response.message ?? "ok")
             return 0
         case "eval":
-            let args = try ParsedArguments(arguments)
+            let args = try ParsedArguments(arguments, flags: ["--page-world"])
             let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
             let code = try args.positional(1, name: "JS_CODE")
+            let action: AgentCommandAction = args.flag("--page-world") ? .evalPage : .eval
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: .eval, tab: try parseTabOption(args), script: code)
+                request: AgentRequest(action: action, tab: try parseTabOption(args), script: code)
             )
             print(response.evalResultJSON ?? "null")
             return 0

@@ -35,6 +35,9 @@ safarier script remove "My Script"
 # Hot-reload userscripts into a running profile without restarting the browser
 safarier agent reload-scripts "Work"
 
+# Read a userscript's page-world state through the running browser
+safarier agent eval "Work" 'return window.__myUserScript?.version ?? null;' --page-world
+
 # Inspect structured [userscript] logs (load, match, GM_log, XHR status/latency, runtime errors)
 safarier script logs "Work" --lines 100
 ```

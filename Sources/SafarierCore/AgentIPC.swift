@@ -15,6 +15,7 @@ public enum AgentCommandAction: String, Codable, Equatable, Sendable {
     case wait
     case focus
     case eval
+    case evalPage
     case screenshot
     case tabNew
     case tabClose
@@ -434,6 +435,12 @@ public enum AgentSkillGuide {
     ```
 
     Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. DOM operations are scoped to the top document; cross-origin frame DOM remains inaccessible. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` with `--timeout-ms` (maximum 60000) for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+
+    Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
+
+    ```sh
+    "$SF" agent eval "Test Space" 'return Boolean(window.__myUserScript);' --page-world
+    ```
 
     Helpers:
 

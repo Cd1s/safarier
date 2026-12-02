@@ -367,7 +367,7 @@ final class AgentBridgeServer {
                     return AgentResponse(ok: false, error: L10n.text("click 缺少目标选择器或引用号（如 e1）"))
                 }
                 let controller = try resolveController(tab: request.tab)
-                let summary = try await runInDefaultClient(
+                let summary = try await runJavaScript(
                     script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.click(target));",
                     arguments: ["target": target],
                     webView: controller.webView
@@ -385,7 +385,7 @@ final class AgentBridgeServer {
                 }
                 let value = request.value ?? ""
                 let controller = try resolveController(tab: request.tab)
-                let summary = try await runInDefaultClient(
+                let summary = try await runJavaScript(
                     script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.fill(target, value));",
                     arguments: ["target": target, "value": value],
                     webView: controller.webView
@@ -403,7 +403,7 @@ final class AgentBridgeServer {
                 }
                 let controller = try resolveController(tab: request.tab)
                 let method = request.action == .type ? "type(target, value, delay)" : "waitFor(target, timeout)"
-                let summary = try await runInDefaultClient(
+                let summary = try await runJavaScript(
                     script: "\(Self.bootstrapJS)\nreturn JSON.stringify(await window.safarier.\(method));",
                     arguments: ["target": target, "value": request.value ?? "", "delay": request.delayMs ?? 30, "timeout": request.timeoutMs ?? 10000],
                     webView: controller.webView
@@ -419,20 +419,24 @@ final class AgentBridgeServer {
                 controller.window.makeFirstResponder(controller.webView)
                 NSApp.activate(ignoringOtherApps: true)
                 return makeTabsResponse(message: "focused environment")
-            case .eval:
+            case .eval, .evalPage:
                 guard let script = request.script, !script.isEmpty else {
                     return AgentResponse(ok: false, error: L10n.text("eval 缺少 JavaScript 代码"))
                 }
                 let controller = try resolveController(tab: request.tab)
+                let pageWorld = request.action == .evalPage
+                let bootstrap = pageWorld ? "" : Self.bootstrapJS + "\nconst safarier = window.safarier;"
                 let wrapped = """
-                \(Self.bootstrapJS)
-                const safarier = window.safarier;
+                \(bootstrap)
                 const __result = await (async () => {
                 \(script)
                 })();
                 return JSON.stringify(__result === undefined ? null : __result);
                 """
-                let jsonString = try await runInDefaultClient(script: wrapped, arguments: [:], webView: controller.webView)
+                let jsonString = try await runJavaScript(
+                    script: wrapped, arguments: [:], webView: controller.webView,
+                    contentWorld: pageWorld ? .page : nil
+                )
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
@@ -597,7 +601,7 @@ final class AgentBridgeServer {
     }
 
     private func captureSnapshot(in webView: WKWebView) async throws -> AgentSnapshotPayload {
-        let jsonString = try await runInDefaultClient(
+        let jsonString = try await runJavaScript(
             script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.snapshot());",
             arguments: [:],
             webView: webView
@@ -608,9 +612,12 @@ final class AgentBridgeServer {
         return try JSONDecoder().decode(AgentSnapshotPayload.self, from: data)
     }
 
-    private func runInDefaultClient(script: String, arguments: [String: Any], webView: WKWebView) async throws -> String {
+    private func runJavaScript(
+        script: String, arguments: [String: Any], webView: WKWebView,
+        contentWorld: WKContentWorld? = nil
+    ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
-            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { result in
+            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: contentWorld ?? .defaultClient) { result in
                 switch result {
                 case .success(let value):
                     if let string = value as? String {

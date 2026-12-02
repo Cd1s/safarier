@@ -169,9 +169,21 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     private func observe() {
         observations = [
-            webView.observe(\.url, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
-            webView.observe(\.title, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.titleChanged() } },
-            webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
+            webView.observe(\.url, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                guard let self else { return }
+                self.updateState()
+                self.session.notifyExtensionTabChanged(url: true, for: self)
+            } },
+            webView.observe(\.title, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                guard let self else { return }
+                self.titleChanged()
+                self.session.notifyExtensionTabChanged(title: true, for: self)
+            } },
+            webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                guard let self else { return }
+                self.updateState()
+                self.session.notifyExtensionTabChanged(loading: true, for: self)
+            } },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.hasOnlySecureContent, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.window.toolbar?.validateVisibleItems() } },
@@ -442,9 +454,50 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
     }
 
+    @objc func loadUserScript(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = L10n.text("加载油猴脚本")
+        panel.message = L10n.text("选择包含 ==UserScript== 元数据的 .user.js 脚本文件")
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            do {
+                let record = try self.session.workspace.importUserScript(from: url)
+                try self.session.workspace.enableUserScript(record.id, for: self.session.profile.id)
+                _ = self.session.userScriptRuntime?.reload()
+                self.presentUserScriptMessage(L10n.text("已加载油猴脚本：%@ %@（刷新网页后生效）", record.name, record.version))
+            } catch {
+                self.presentUserScriptMessage(L10n.text("油猴脚本加载失败：%@", error.localizedDescription))
+            }
+        }
+    }
+
+    @objc func manageUserScripts(_ sender: Any?) {
+        do {
+            let records = try session.workspace.userScriptRecords()
+            let text = records.isEmpty ? L10n.text("当前没有已安装油猴脚本。") : records.map { record in
+                let status = record.isEnabled(for: session.profile.id) ? L10n.text("已启用") : L10n.text("未启用")
+                return L10n.text("%@ %@ — %@", record.name, record.version, status)
+            }.joined(separator: "\n")
+            presentUserScriptMessage(text)
+        } catch {
+            presentUserScriptMessage(L10n.text("无法读取油猴脚本列表：%@", error.localizedDescription))
+        }
+    }
+
     private func presentExtensionMessage(_ text: String) {
         let alert = NSAlert()
         alert.messageText = L10n.text("Safarier 扩展")
+        alert.informativeText = text
+        alert.addButton(withTitle: L10n.text("好"))
+        alert.beginSheetModal(for: window)
+    }
+
+    private func presentUserScriptMessage(_ text: String) {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("Safarier 油猴脚本")
         alert.informativeText = text
         alert.addButton(withTitle: L10n.text("好"))
         alert.beginSheetModal(for: window)
@@ -972,6 +1025,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func windowDidBecomeKey(_ notification: Notification) {
         focusAddressIfWanted()
+        session.notifyExtensionTabActivated(self)
     }
 
     /// 只有空白的新标签 / 新窗口才把焦点放进地址栏；网页打开的视图、已经开始载入的标签不抢焦点。

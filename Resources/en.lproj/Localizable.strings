@@ -948,3 +948,24 @@
 "重命名…" = "Rename…";
 "重命名订阅" = "Rename Subscription";
 "只修改显示名称，订阅链接、已导入的节点和环境绑定保持不变。" = "Only the display name changes. The subscription link, imported nodes and profile bindings stay the same.";
+
+
+/* Userscripts & Extensions */
+"加载油猴脚本…" = "Load Userscript…";
+"管理油猴脚本…" = "Manage Userscripts…";
+"加载油猴脚本" = "Load Userscript";
+"选择包含 ==UserScript== 元数据的 .user.js 脚本文件" = "Choose a .user.js file containing ==UserScript== metadata";
+"已加载油猴脚本：%@ %@（刷新网页后生效）" = "Loaded userscript: %@ %@ (reload page to apply)";
+"油猴脚本加载失败：%@" = "Failed to load userscript: %@";
+"当前没有已安装油猴脚本。" = "No userscripts installed.";
+"无法读取油猴脚本列表：%@" = "Unable to read userscripts: %@";
+"Safarier 油猴脚本" = "Safarier Userscripts";
+"已为环境「%@」启用扩展 %@" = "Profile \"%@\": enabled extension %@";
+"已为环境「%@」停用扩展 %@" = "Profile \"%@\": disabled extension %@";
+"已安装油猴脚本 %@ %@（%@）" = "Installed userscript %@ %@ (%@)";
+"已全局启用油猴脚本 %@" = "Enabled userscript %@ globally";
+"已关闭油猴脚本 %@ 的全局启用" = "Disabled global userscript %@";
+"已为环境「%@」启用油猴脚本 %@" = "Profile \"%@\": enabled userscript %@";
+"已为环境「%@」停用油猴脚本 %@" = "Profile \"%@\": disabled userscript %@";
+"已删除油猴脚本 %@" = "Removed userscript %@";
+"扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。" = "Extensions & userscripts: safarier ext enable/disable NAME_OR_ID --profile PROFILE; safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID.";

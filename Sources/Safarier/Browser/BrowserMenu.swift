@@ -103,6 +103,9 @@ enum BrowserMenu {
             item("拷贝环境诊断摘要", #selector(BrowserActions.copyDiagnostics(_:)), "d", [.command, .option, .shift]),
             item("加载扩展…", #selector(BrowserActions.loadExtension(_:))),
             item("管理已安装扩展…", #selector(BrowserActions.manageExtensions(_:))),
+            .separator(),
+            item("加载油猴脚本…", #selector(BrowserActions.loadUserScript(_:))),
+            item("管理油猴脚本…", #selector(BrowserActions.manageUserScripts(_:))),
         ]))
 
         let windowMenu = NSMenu(title: L10n.text("窗口"))
@@ -245,6 +248,8 @@ enum BrowserMenu {
     @objc optional func copyDiagnostics(_ sender: Any?)
     @objc optional func loadExtension(_ sender: Any?)
     @objc optional func manageExtensions(_ sender: Any?)
+    @objc optional func loadUserScript(_ sender: Any?)
+    @objc optional func manageUserScripts(_ sender: Any?)
     @objc optional func cycleWindowsForward(_ sender: Any?)
     @objc optional func cycleWindowsBackward(_ sender: Any?)
     @objc optional func duplicateTab(_ sender: Any?)

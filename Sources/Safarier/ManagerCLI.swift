@@ -57,7 +57,7 @@ enum ManagerCLI {
     前置连接：本机 → 前置代理/节点 → 当前代理 → 网站。仅支持两跳；--upstream-proxy none 清除前置。
            自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
-    """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。")
+    """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。")
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
@@ -79,7 +79,14 @@ enum ManagerCLI {
             case ("device", "list"): return listDevices()
             case ("ext", "list"): return try listExtensions(workspace)
             case ("ext", "add"): return try addExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("ext", "enable"): return try toggleExtension(workspace, try ParsedArguments(arguments.dropFirst(2)), enable: true)
+            case ("ext", "disable"): return try toggleExtension(workspace, try ParsedArguments(arguments.dropFirst(2)), enable: false)
             case ("ext", "remove"): return try removeExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("script", "list"): return try listUserScripts(workspace)
+            case ("script", "add"): return try addUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]))
+            case ("script", "enable"): return try toggleUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]), enable: true)
+            case ("script", "disable"): return try toggleUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]), enable: false)
+            case ("script", "remove"): return try removeUserScript(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("agent", let sub): return try runAgent(workspace, subcommand: sub, arguments: Array(arguments.dropFirst(2)))
             case ("launch", _): return try launch(workspace, try ParsedArguments(arguments.dropFirst(), flags: ["--background"]), probe: false)
             case ("probe", _): return try launch(workspace, try ParsedArguments(arguments.dropFirst()), probe: true)
@@ -335,22 +342,86 @@ enum ManagerCLI {
         let path = try args.positional(0, name: "PATH")
         let record = try workspace.importExtension(from: URL(fileURLWithPath: path))
         if let rawProfile = args.value("--profile") {
-            guard let profileID = UUID(uuidString: rawProfile) else {
-                throw CLIError(L10n.text("--profile 不是合法 UUID：%@", rawProfile))
-            }
-            guard try workspace.profiles.record(id: profileID) != nil else {
-                throw CLIError(L10n.text("找不到 profile %@", rawProfile))
-            }
-            try workspace.enableExtension(record.id, for: profileID)
+            let profile = try resolveProfile(workspace, rawProfile)
+            try workspace.enableExtension(record.id, for: profile.id)
         }
         print(L10n.text("已安装扩展 %@ %@（%@）", record.name, record.version, record.id.uuidString))
         return 0
     }
 
+    private static func toggleExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments, enable: Bool) throws -> Int32 {
+        let identifier = try args.positional(0, name: "NAME_OR_ID")
+        let record = try workspace.resolveExtension(identifier)
+        let profile = try resolveProfile(workspace, try args.required("--profile"))
+        if enable {
+            try workspace.enableExtension(record.id, for: profile.id)
+            print(L10n.text("已为环境「%@」启用扩展 %@", profile.name, record.name))
+        } else {
+            try workspace.disableExtension(record.id, for: profile.id)
+            print(L10n.text("已为环境「%@」停用扩展 %@", profile.name, record.name))
+        }
+        return 0
+    }
+
     private static func removeExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let name = try args.positional(0, name: "NAME")
-        let record = try workspace.removeExtension(name: name)
+        let target = try workspace.resolveExtension(name)
+        let record = try workspace.removeExtension(name: target.name)
         print(L10n.text("已删除扩展 %@", record.name))
+        return 0
+    }
+
+    // MARK: - userscripts
+
+    private static func listUserScripts(_ workspace: SafarierWorkspace) throws -> Int32 {
+        let records = try workspace.userScriptRecords()
+        guard !records.isEmpty else { print(L10n.text("（空）")); return 0 }
+        printTable(["ID", "NAME", "VERSION", "RUN-AT", "SCOPE", "MATCHES"], records.map {
+            let scope = $0.enabledForAllProfiles ? "all" : "\($0.enabledProfileIDs.count)"
+            let matchPreview = ($0.matches + $0.includes).prefix(2).joined(separator: ", ")
+            return [$0.id.uuidString, $0.name, $0.version, $0.runAt.rawValue, scope, matchPreview.isEmpty ? "-" : matchPreview]
+        })
+        return 0
+    }
+
+    private static func addUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
+        let path = try args.positional(0, name: "PATH")
+        let record = try workspace.importUserScript(from: URL(fileURLWithPath: path))
+        if args.flag("--all") {
+            try workspace.setUserScriptGlobal(record.id, enabled: true)
+        } else if let rawProfile = args.value("--profile") {
+            let profile = try resolveProfile(workspace, rawProfile)
+            try workspace.enableUserScript(record.id, for: profile.id)
+        }
+        print(L10n.text("已安装油猴脚本 %@ %@（%@）", record.name, record.version, record.id.uuidString))
+        return 0
+    }
+
+    private static func toggleUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments, enable: Bool) throws -> Int32 {
+        let identifier = try args.positional(0, name: "NAME_OR_ID")
+        let record = try workspace.resolveUserScript(identifier)
+        if args.flag("--all") {
+            try workspace.setUserScriptGlobal(record.id, enabled: enable)
+            print(enable
+                  ? L10n.text("已全局启用油猴脚本 %@", record.name)
+                  : L10n.text("已关闭油猴脚本 %@ 的全局启用", record.name))
+            return 0
+        }
+        let profile = try resolveProfile(workspace, try args.required("--profile"))
+        if enable {
+            try workspace.enableUserScript(record.id, for: profile.id)
+            print(L10n.text("已为环境「%@」启用油猴脚本 %@", profile.name, record.name))
+        } else {
+            try workspace.disableUserScript(record.id, for: profile.id)
+            print(L10n.text("已为环境「%@」停用油猴脚本 %@", profile.name, record.name))
+        }
+        return 0
+    }
+
+    private static func removeUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
+        let identifier = try args.positional(0, name: "NAME_OR_ID")
+        let record = try workspace.removeUserScript(identifier)
+        print(L10n.text("已删除油猴脚本 %@", record.name))
         return 0
     }
 

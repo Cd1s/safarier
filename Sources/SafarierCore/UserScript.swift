@@ -1,0 +1,577 @@
+import Foundation
+
+/// 油猴脚本（`.user.js`）的注入时机，对应 `@run-at`。
+public enum UserScriptRunAt: String, Codable, Equatable, Sendable, CaseIterable {
+    case documentStart = "document-start"
+    case documentBody = "document-body"
+    case documentEnd = "document-end"
+    case documentIdle = "document-idle"
+
+    public static func parse(_ raw: String?) -> UserScriptRunAt {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else {
+            return .documentEnd
+        }
+        return UserScriptRunAt(rawValue: normalized) ?? .documentEnd
+    }
+}
+
+/// 从 `// ==UserScript==` ... `// ==/UserScript==` 解析出的元数据。
+public struct UserScriptMetadata: Codable, Equatable, Sendable {
+    public var name: String
+    public var namespace: String?
+    public var version: String
+    public var description: String?
+    public var matches: [String]
+    public var includes: [String]
+    public var excludes: [String]
+    public var excludeMatches: [String]
+    public var runAt: UserScriptRunAt
+    public var grants: [String]
+    public var noFrames: Bool
+    public var requires: [String]
+
+    public init(
+        name: String,
+        namespace: String? = nil,
+        version: String = "0.0.0",
+        description: String? = nil,
+        matches: [String] = [],
+        includes: [String] = [],
+        excludes: [String] = [],
+        excludeMatches: [String] = [],
+        runAt: UserScriptRunAt = .documentEnd,
+        grants: [String] = [],
+        noFrames: Bool = false,
+        requires: [String] = []
+    ) {
+        self.name = name
+        self.namespace = namespace
+        self.version = version
+        self.description = description
+        self.matches = matches
+        self.includes = includes
+        self.excludes = excludes
+        self.excludeMatches = excludeMatches
+        self.runAt = runAt
+        self.grants = grants
+        self.noFrames = noFrames
+        self.requires = requires
+    }
+}
+
+public enum UserScriptError: Error, Equatable, LocalizedError {
+    case sourceNotFound(String)
+    case invalidMetadataHeader
+    case missingName
+    case scriptNotFound(String)
+    case unreadableSource(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .sourceNotFound(let path): return "UserScript source not found: \(path)"
+        case .invalidMetadataHeader: return "Missing // ==UserScript== metadata block"
+        case .missingName: return "UserScript metadata is missing @name"
+        case .scriptNotFound(let query): return "UserScript not found: \(query)"
+        case .unreadableSource(let path): return "Unable to read UserScript source: \(path)"
+        }
+    }
+}
+
+/// 解析 Tampermonkey / Violentmonkey / Greasemonkey 风格的 `==UserScript==` 头部元数据。
+public enum UserScriptParser {
+    public static func parse(_ source: String, fallbackName: String? = nil) throws -> UserScriptMetadata {
+        let lines = source.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+
+        var inBlock = false
+        var foundBlock = false
+        var name: String?
+        var namespace: String?
+        var version: String?
+        var description: String?
+        var matches: [String] = []
+        var includes: [String] = []
+        var excludes: [String] = []
+        var excludeMatches: [String] = []
+        var runAtRaw: String?
+        var grants: [String] = []
+        var noFrames = false
+        var requires: [String] = []
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if !inBlock {
+                if trimmed == "// ==UserScript==" || trimmed.hasPrefix("// ==UserScript==") {
+                    inBlock = true
+                    foundBlock = true
+                }
+                continue
+            }
+            if trimmed == "// ==/UserScript==" || trimmed.hasPrefix("// ==/UserScript==") {
+                break
+            }
+            guard trimmed.hasPrefix("//") else { continue }
+            let body = trimmed.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            guard body.hasPrefix("@") else { continue }
+
+            let keyEnd = body.firstIndex(where: { $0.isWhitespace }) ?? body.endIndex
+            let key = String(body[body.index(after: body.startIndex)..<keyEnd]).lowercased()
+            let value = keyEnd < body.endIndex
+                ? body[keyEnd...].trimmingCharacters(in: .whitespaces)
+                : ""
+
+            switch key {
+            case "name":
+                if name == nil, !value.isEmpty { name = value }
+            case "namespace":
+                if namespace == nil, !value.isEmpty { namespace = value }
+            case "version":
+                if version == nil, !value.isEmpty { version = value }
+            case "description":
+                if description == nil, !value.isEmpty { description = value }
+            case "match":
+                if !value.isEmpty { matches.append(value) }
+            case "include":
+                if !value.isEmpty { includes.append(value) }
+            case "exclude":
+                if !value.isEmpty { excludes.append(value) }
+            case "exclude-match":
+                if !value.isEmpty { excludeMatches.append(value) }
+            case "run-at":
+                if !value.isEmpty { runAtRaw = value }
+            case "grant":
+                if !value.isEmpty { grants.append(value) }
+            case "noframes":
+                noFrames = true
+            case "require":
+                if !value.isEmpty { requires.append(value) }
+            default:
+                break
+            }
+        }
+
+        guard foundBlock else {
+            throw UserScriptError.invalidMetadataHeader
+        }
+        let resolvedName = (name ?? fallbackName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !resolvedName.isEmpty else {
+            throw UserScriptError.missingName
+        }
+
+        // 未声明任何 @match / @include 时默认匹配所有 http/https 页面，与主流油猴管理器行为一致。
+        if matches.isEmpty && includes.isEmpty {
+            matches = ["*://*/*"]
+        }
+
+        return UserScriptMetadata(
+            name: resolvedName,
+            namespace: namespace,
+            version: version ?? "0.0.0",
+            description: description,
+            matches: matches,
+            includes: includes,
+            excludes: excludes,
+            excludeMatches: excludeMatches,
+            runAt: UserScriptRunAt.parse(runAtRaw),
+            grants: grants,
+            noFrames: noFrames,
+            requires: requires
+        )
+    }
+}
+
+/// 标准 `@match` / `@include` / `@exclude` URL 匹配器（Swift 侧单元测试与诊断用）。
+public enum UserScriptMatcher {
+    public static func matches(url: URL, metadata: UserScriptMetadata) -> Bool {
+        let href = url.absoluteString
+        for pattern in metadata.excludeMatches where matchPattern(pattern, matches: url) {
+            return false
+        }
+        for pattern in metadata.excludes where globOrRegex(pattern, matches: href) {
+            return false
+        }
+        for pattern in metadata.matches where matchPattern(pattern, matches: url) {
+            return true
+        }
+        for pattern in metadata.includes where globOrRegex(pattern, matches: href) {
+            return true
+        }
+        return false
+    }
+
+    public static func matchPattern(_ pattern: String, matches url: URL) -> Bool {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "<all_urls>" || trimmed == "*" {
+            return true
+        }
+        guard let schemeRange = trimmed.range(of: "://") else {
+            return globOrRegex(trimmed, matches: url.absoluteString)
+        }
+        let patternScheme = String(trimmed[..<schemeRange.lowerBound]).lowercased()
+        let urlScheme = (url.scheme ?? "").lowercased()
+        if patternScheme == "*" {
+            guard urlScheme == "http" || urlScheme == "https" else { return false }
+        } else if patternScheme != urlScheme {
+            return false
+        }
+
+        let remainder = trimmed[schemeRange.upperBound...]
+        let slashIndex = remainder.firstIndex(of: "/") ?? remainder.endIndex
+        let patternHost = String(remainder[..<slashIndex]).lowercased()
+        let patternPath = slashIndex < remainder.endIndex ? String(remainder[slashIndex...]) : "/*"
+
+        let urlHost = (url.host ?? "").lowercased()
+        let hostWithPort: String
+        if let port = url.port {
+            hostWithPort = "\(urlHost):\(port)"
+        } else {
+            hostWithPort = urlHost
+        }
+
+        if !matchHost(patternHost, host: urlHost, hostWithPort: hostWithPort) {
+            return false
+        }
+
+        let pathAndQuery = pathWithQueryAndFragment(url)
+        return globMatch(patternPath, target: pathAndQuery)
+    }
+
+    private static func matchHost(_ patternHost: String, host: String, hostWithPort: String) -> Bool {
+        if patternHost == "*" { return true }
+        if patternHost.hasPrefix("*.") {
+            let suffix = String(patternHost.dropFirst(2))
+            return host == suffix || host.hasSuffix("." + suffix) || hostWithPort == suffix || hostWithPort.hasSuffix("." + suffix)
+        }
+        if patternHost.contains(":") {
+            return globMatch(patternHost, target: hostWithPort)
+        }
+        return globMatch(patternHost, target: host)
+    }
+
+    private static func pathWithQueryAndFragment(_ url: URL) -> String {
+        var result = url.path.isEmpty ? "/" : url.path
+        if let query = url.query {
+            result += "?\(query)"
+        }
+        if let fragment = url.fragment {
+            result += "#\(fragment)"
+        }
+        return result
+    }
+
+    public static func globOrRegex(_ pattern: String, matches target: String) -> Bool {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count >= 2, trimmed.hasPrefix("/") {
+            if let lastSlash = trimmed.lastIndex(of: "/"), lastSlash > trimmed.startIndex {
+                let body = String(trimmed[trimmed.index(after: trimmed.startIndex)..<lastSlash])
+                let flags = String(trimmed[trimmed.index(after: lastSlash)...])
+                var options: NSRegularExpression.Options = []
+                if flags.contains("i") { options.insert(.caseInsensitive) }
+                if let regex = try? NSRegularExpression(pattern: body, options: options) {
+                    let range = NSRange(target.startIndex..<target.endIndex, in: target)
+                    return regex.firstMatch(in: target, options: [], range: range) != nil
+                }
+            }
+        }
+        return globMatch(trimmed, target: target)
+    }
+
+    private static func globMatch(_ glob: String, target: String) -> Bool {
+        let escaped = NSRegularExpression.escapedPattern(for: glob)
+            .replacingOccurrences(of: "\\*", with: ".*")
+        guard let regex = try? NSRegularExpression(pattern: "^\(escaped)$", options: [.dotMatchesLineSeparators]) else {
+            return false
+        }
+        let range = NSRange(target.startIndex..<target.endIndex, in: target)
+        return regex.firstMatch(in: target, options: [], range: range) != nil
+    }
+}
+
+/// 持久化在 `userscripts.json` 中的单条油猴脚本记录。
+public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var namespace: String?
+    public var version: String
+    public var description: String?
+    public var matches: [String]
+    public var includes: [String]
+    public var excludes: [String]
+    public var excludeMatches: [String]
+    public var runAt: UserScriptRunAt
+    public var grants: [String]
+    public var noFrames: Bool
+    public var requires: [String]
+    public var enabledProfileIDs: Set<UUID>
+    public var enabledForAllProfiles: Bool
+
+    public init(
+        id: UUID = UUID(),
+        metadata: UserScriptMetadata,
+        enabledProfileIDs: Set<UUID> = [],
+        enabledForAllProfiles: Bool = false
+    ) {
+        self.id = id
+        self.name = metadata.name
+        self.namespace = metadata.namespace
+        self.version = metadata.version
+        self.description = metadata.description
+        self.matches = metadata.matches
+        self.includes = metadata.includes
+        self.excludes = metadata.excludes
+        self.excludeMatches = metadata.excludeMatches
+        self.runAt = metadata.runAt
+        self.grants = metadata.grants
+        self.noFrames = metadata.noFrames
+        self.requires = metadata.requires
+        self.enabledProfileIDs = enabledProfileIDs
+        self.enabledForAllProfiles = enabledForAllProfiles
+    }
+
+    public var metadata: UserScriptMetadata {
+        UserScriptMetadata(
+            name: name,
+            namespace: namespace,
+            version: version,
+            description: description,
+            matches: matches,
+            includes: includes,
+            excludes: excludes,
+            excludeMatches: excludeMatches,
+            runAt: runAt,
+            grants: grants,
+            noFrames: noFrames,
+            requires: requires
+        )
+    }
+
+    public func isEnabled(for profileID: UUID) -> Bool {
+        enabledForAllProfiles || enabledProfileIDs.contains(profileID)
+    }
+}
+
+/// 每个 Profile、每个油猴脚本独立的持久化 KV 存储，供 `GM_getValue` / `GM_setValue` / `GM_deleteValue` / `GM_listValues` 使用。
+public final class UserScriptValueStore: @unchecked Sendable {
+    private let baseDirectory: URL
+    private let lock = NSLock()
+
+    public init(baseDirectory: URL) {
+        self.baseDirectory = baseDirectory
+    }
+
+    private func fileURL(profileID: UUID, scriptID: UUID) -> URL {
+        baseDirectory
+            .appendingPathComponent(profileID.uuidString, isDirectory: true)
+            .appendingPathComponent("\(scriptID.uuidString).json")
+    }
+
+    public func allValues(profileID: UUID, scriptID: UUID) -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        return readLocked(profileID: profileID, scriptID: scriptID)
+    }
+
+    public func getValue(profileID: UUID, scriptID: UUID, key: String) -> Any? {
+        lock.lock()
+        defer { lock.unlock() }
+        return readLocked(profileID: profileID, scriptID: scriptID)[key]
+    }
+
+    public func setValue(_ value: Any, profileID: UUID, scriptID: UUID, key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        var dict = readLocked(profileID: profileID, scriptID: scriptID)
+        dict[key] = value
+        writeLocked(dict, profileID: profileID, scriptID: scriptID)
+    }
+
+    public func deleteValue(profileID: UUID, scriptID: UUID, key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        var dict = readLocked(profileID: profileID, scriptID: scriptID)
+        dict.removeValue(forKey: key)
+        writeLocked(dict, profileID: profileID, scriptID: scriptID)
+    }
+
+    public func listKeys(profileID: UUID, scriptID: UUID) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return Array(readLocked(profileID: profileID, scriptID: scriptID).keys).sorted()
+    }
+
+    private func readLocked(profileID: UUID, scriptID: UUID) -> [String: Any] {
+        let url = fileURL(profileID: profileID, scriptID: scriptID)
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        return object
+    }
+
+    private func writeLocked(_ dict: [String: Any], profileID: UUID, scriptID: UUID) {
+        let url = fileURL(profileID: profileID, scriptID: scriptID)
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard JSONSerialization.isValidJSONObject(dict),
+              let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) else {
+            return
+        }
+        try? data.write(to: url, options: .atomic)
+    }
+}
+
+public extension SafarierWorkspace {
+    /// 已导入的油猴脚本源码目录（`<id>.user.js`）。
+    var userScriptsDirectory: URL { root.appendingPathComponent("userscripts", isDirectory: true) }
+    var userScriptsStoreURL: URL { root.appendingPathComponent("userscripts.json") }
+    /// 油猴脚本 `GM_*` 持久化 KV 存储目录（按 Profile / Script 隔离）。
+    var userScriptStorageDirectory: URL { root.appendingPathComponent("userscript-storage", isDirectory: true) }
+
+    func userScriptFileURL(for id: UUID) -> URL {
+        userScriptsDirectory.appendingPathComponent("\(id.uuidString).user.js")
+    }
+
+    func userScriptRecords() throws -> [SafarierUserScriptRecord] {
+        try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).load()
+    }
+
+    /// 导入 `.user.js` 文件并解析 `==UserScript==` 元数据。
+    /// 若同名同 namespace 的脚本已存在且 `replaceExisting` 为 true，则原地更新代码与元数据，保留 ID 和启用状态。
+    @discardableResult
+    func importUserScript(from source: URL, replaceExisting: Bool = true) throws -> SafarierUserScriptRecord {
+        let standardized = source.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: standardized.path) else {
+            throw UserScriptError.sourceNotFound(standardized.path)
+        }
+        guard let code = try? String(contentsOf: standardized, encoding: .utf8) else {
+            throw UserScriptError.unreadableSource(standardized.path)
+        }
+        let fallbackName = standardized.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: ".user", with: "")
+        let metadata = try UserScriptParser.parse(code, fallbackName: fallbackName)
+
+        var records = try userScriptRecords()
+        try FileManager.default.createDirectory(at: userScriptsDirectory, withIntermediateDirectories: true)
+
+        if replaceExisting,
+           let existingIndex = records.firstIndex(where: {
+               $0.name.caseInsensitiveCompare(metadata.name) == .orderedSame && $0.namespace == metadata.namespace
+           }) {
+            var updated = records[existingIndex]
+            updated.name = metadata.name
+            updated.namespace = metadata.namespace
+            updated.version = metadata.version
+            updated.description = metadata.description
+            updated.matches = metadata.matches
+            updated.includes = metadata.includes
+            updated.excludes = metadata.excludes
+            updated.excludeMatches = metadata.excludeMatches
+            updated.runAt = metadata.runAt
+            updated.grants = metadata.grants
+            updated.noFrames = metadata.noFrames
+            updated.requires = metadata.requires
+            try Data(code.utf8).write(to: userScriptFileURL(for: updated.id), options: .atomic)
+            records[existingIndex] = updated
+            try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
+            return updated
+        }
+
+        let record = SafarierUserScriptRecord(metadata: metadata)
+        let destination = userScriptFileURL(for: record.id)
+        try Data(code.utf8).write(to: destination, options: .atomic)
+        records.append(record)
+        do {
+            try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        return record
+    }
+
+    func resolveUserScript(_ identifierOrName: String) throws -> SafarierUserScriptRecord {
+        let records = try userScriptRecords()
+        if let id = UUID(uuidString: identifierOrName), let match = records.first(where: { $0.id == id }) {
+            return match
+        }
+        if let exact = records.first(where: { $0.name == identifierOrName }) {
+            return exact
+        }
+        if let insensitive = records.first(where: { $0.name.caseInsensitiveCompare(identifierOrName) == .orderedSame }) {
+            return insensitive
+        }
+        throw UserScriptError.scriptNotFound(identifierOrName)
+    }
+
+    func enableUserScript(_ id: UUID, for profileID: UUID) throws {
+        var records = try userScriptRecords()
+        guard let index = records.firstIndex(where: { $0.id == id }) else {
+            throw UserScriptError.scriptNotFound(id.uuidString)
+        }
+        records[index].enabledProfileIDs.insert(profileID)
+        try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
+    }
+
+    func disableUserScript(_ id: UUID, for profileID: UUID) throws {
+        var records = try userScriptRecords()
+        guard let index = records.firstIndex(where: { $0.id == id }) else {
+            throw UserScriptError.scriptNotFound(id.uuidString)
+        }
+        records[index].enabledProfileIDs.remove(profileID)
+        try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
+    }
+
+    func setUserScriptGlobal(_ id: UUID, enabled: Bool) throws {
+        var records = try userScriptRecords()
+        guard let index = records.firstIndex(where: { $0.id == id }) else {
+            throw UserScriptError.scriptNotFound(id.uuidString)
+        }
+        records[index].enabledForAllProfiles = enabled
+        try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
+    }
+
+    func enabledUserScripts(for profileID: UUID) throws -> [SafarierUserScriptRecord] {
+        try userScriptRecords().filter { $0.isEnabled(for: profileID) }
+    }
+
+    func userScriptSource(for id: UUID) throws -> String {
+        let url = userScriptFileURL(for: id)
+        guard let source = try? String(contentsOf: url, encoding: .utf8) else {
+            throw UserScriptError.unreadableSource(url.path)
+        }
+        return source
+    }
+
+    @discardableResult
+    func removeUserScript(_ identifierOrName: String) throws -> SafarierUserScriptRecord {
+        var records = try userScriptRecords()
+        let index: Int
+        if let id = UUID(uuidString: identifierOrName), let found = records.firstIndex(where: { $0.id == id }) {
+            index = found
+        } else if let found = records.firstIndex(where: { $0.name.caseInsensitiveCompare(identifierOrName) == .orderedSame }) {
+            index = found
+        } else {
+            throw UserScriptError.scriptNotFound(identifierOrName)
+        }
+        let removed = records.remove(at: index)
+        try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
+        try? FileManager.default.removeItem(at: userScriptFileURL(for: removed.id))
+        return removed
+    }
+
+    func resolveExtension(_ identifierOrName: String) throws -> SafarierExtensionRecord {
+        let records = try extensionRecords()
+        if let id = UUID(uuidString: identifierOrName), let match = records.first(where: { $0.id == id }) {
+            return match
+        }
+        if let exact = records.first(where: { $0.name == identifierOrName }) {
+            return exact
+        }
+        if let insensitive = records.first(where: { $0.name.caseInsensitiveCompare(identifierOrName) == .orderedSame }) {
+            return insensitive
+        }
+        throw WorkspaceError.extensionNameNotFound(identifierOrName)
+    }
+}

@@ -14,6 +14,7 @@ public struct WebViewConfigurationFactory {
     public struct Output {
         public let configuration: WKWebViewConfiguration
         public let extensionRuntime: (any WebExtensionRuntimeProtocol)?
+        public let userScriptRuntime: UserScriptRuntime?
         /// Runner 在创建 WebView 之后还会补上每个 WebView 上才能设置的项（机型像素比）。
         public var report: PrivacyCapabilityReport
         /// 网页打开的弹窗建 WebView 之前调用：用这次 make 实际生效的隐私适配器（含 --spi 覆盖）在 WebKit 交来的
@@ -103,6 +104,14 @@ public struct WebViewConfigurationFactory {
         }
         report.set(extensionMount.state, for: .webExtensions)
 
+        let userScriptMount: (runtime: UserScriptRuntime?, state: CapabilityState)
+        if let extensionWorkspace {
+            userScriptMount = UserScriptSupport.attach(profile: profile, workspace: extensionWorkspace, to: configuration)
+        } else {
+            userScriptMount = (nil, .notRequested)
+        }
+        report.set(userScriptMount.state, for: .userScripts)
+
         // 开着 Safari 专有接口时照 Safari 建数据存储（无痕配置、智能防跟踪）；否则只用公开 API。
         let store: WKWebsiteDataStore
         if privacy.appliesSafariDataStoreDefaults {
@@ -178,7 +187,7 @@ public struct WebViewConfigurationFactory {
         )
         privacy.apply(to: configuration, for: profile, report: &report)
         let privacy = privacy
-        return Output(configuration: configuration, extensionRuntime: extensionMount.runtime, report: report, preparePopup: { popup in
+        return Output(configuration: configuration, extensionRuntime: extensionMount.runtime, userScriptRuntime: userScriptMount.runtime, report: report, preparePopup: { popup in
             var popupReport = PrivacyCapabilityReport()
             privacy.applyToPopup(popup, for: profile, report: &popupReport)
             return popupReport

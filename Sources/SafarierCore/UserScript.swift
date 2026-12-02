@@ -305,12 +305,14 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
     public var noFrames: Bool
     public var requires: [String]
     public var enabledProfileIDs: Set<UUID>
+    public var disabledProfileIDs: Set<UUID>
     public var enabledForAllProfiles: Bool
 
     public init(
         id: UUID = UUID(),
         metadata: UserScriptMetadata,
         enabledProfileIDs: Set<UUID> = [],
+        disabledProfileIDs: Set<UUID> = [],
         enabledForAllProfiles: Bool = false
     ) {
         self.id = id
@@ -327,7 +329,33 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
         self.noFrames = metadata.noFrames
         self.requires = metadata.requires
         self.enabledProfileIDs = enabledProfileIDs
+        self.disabledProfileIDs = disabledProfileIDs
         self.enabledForAllProfiles = enabledForAllProfiles
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, namespace, version, description, matches, includes, excludes, excludeMatches
+        case runAt, grants, noFrames, requires, enabledProfileIDs, disabledProfileIDs, enabledForAllProfiles
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        namespace = try c.decodeIfPresent(String.self, forKey: .namespace)
+        version = try c.decode(String.self, forKey: .version)
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+        matches = try c.decodeIfPresent([String].self, forKey: .matches) ?? []
+        includes = try c.decodeIfPresent([String].self, forKey: .includes) ?? []
+        excludes = try c.decodeIfPresent([String].self, forKey: .excludes) ?? []
+        excludeMatches = try c.decodeIfPresent([String].self, forKey: .excludeMatches) ?? []
+        runAt = try c.decodeIfPresent(UserScriptRunAt.self, forKey: .runAt) ?? .documentEnd
+        grants = try c.decodeIfPresent([String].self, forKey: .grants) ?? []
+        noFrames = try c.decodeIfPresent(Bool.self, forKey: .noFrames) ?? false
+        requires = try c.decodeIfPresent([String].self, forKey: .requires) ?? []
+        enabledProfileIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .enabledProfileIDs) ?? []
+        disabledProfileIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .disabledProfileIDs) ?? []
+        enabledForAllProfiles = try c.decodeIfPresent(Bool.self, forKey: .enabledForAllProfiles) ?? false
     }
 
     public var metadata: UserScriptMetadata {
@@ -348,7 +376,48 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
     }
 
     public func isEnabled(for profileID: UUID) -> Bool {
-        enabledForAllProfiles || enabledProfileIDs.contains(profileID)
+        if disabledProfileIDs.contains(profileID) { return false }
+        return enabledForAllProfiles || enabledProfileIDs.contains(profileID)
+    }
+
+    /// 校验脚本元数据中的 `@grant` 是否允许指定的原生桥接动作。
+    /// - `lifecycle` / `log` 始终放行（供运行日志和诊断使用）。
+    /// - 若显式声明 `@grant none`（且无其他 grant），拒绝所有特权原生桥接动作。
+    /// - 若未声明任何 `@grant`，保持传统兼容默认放行基础读写 API，但拒绝 `xmlhttpRequest` / `setClipboard` / `openInTab`。
+    /// - 若声明了具体 `@grant`，仅放行对应 `GM_*` 或 `GM.*` 权限。
+    public func allowsGrant(_ action: String) -> Bool {
+        if action == "lifecycle" || action == "log" { return true }
+        let normalized = Set(grants.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        let nonNone = normalized.filter { $0.lowercased() != "none" }
+        if normalized.contains(where: { $0.lowercased() == "none" }) && nonNone.isEmpty {
+            return false
+        }
+        if nonNone.isEmpty {
+            // 未写 @grant 时仅允许非敏感本地存储（兼容旧脚本），高风险动作必须显式声明 @grant
+            return ["getValue", "setValue", "deleteValue", "listValues"].contains(action)
+        }
+        let required: Set<String>
+        switch action {
+        case "getValue":
+            required = ["GM_getValue", "GM.getValue", "GM_getValues", "GM.getValues"]
+        case "setValue":
+            required = ["GM_setValue", "GM.setValue", "GM_setValues", "GM.setValues"]
+        case "deleteValue":
+            required = ["GM_deleteValue", "GM.deleteValue", "GM_deleteValues", "GM.deleteValues"]
+        case "listValues":
+            required = ["GM_listValues", "GM.listValues"]
+        case "setClipboard":
+            required = ["GM_setClipboard", "GM.setClipboard"]
+        case "openInTab":
+            required = ["GM_openInTab", "GM.openInTab"]
+        case "notification":
+            required = ["GM_notification", "GM.notification"]
+        case "xmlhttpRequest":
+            required = ["GM_xmlhttpRequest", "GM.xmlHttpRequest"]
+        default:
+            return false
+        }
+        return !nonNone.isDisjoint(with: required)
     }
 }
 
@@ -510,7 +579,10 @@ public extension SafarierWorkspace {
         guard let index = records.firstIndex(where: { $0.id == id }) else {
             throw UserScriptError.scriptNotFound(id.uuidString)
         }
-        records[index].enabledProfileIDs.insert(profileID)
+        records[index].disabledProfileIDs.remove(profileID)
+        if !records[index].enabledForAllProfiles {
+            records[index].enabledProfileIDs.insert(profileID)
+        }
         try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
     }
 
@@ -520,6 +592,9 @@ public extension SafarierWorkspace {
             throw UserScriptError.scriptNotFound(id.uuidString)
         }
         records[index].enabledProfileIDs.remove(profileID)
+        if records[index].enabledForAllProfiles {
+            records[index].disabledProfileIDs.insert(profileID)
+        }
         try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
     }
 
@@ -529,6 +604,7 @@ public extension SafarierWorkspace {
             throw UserScriptError.scriptNotFound(id.uuidString)
         }
         records[index].enabledForAllProfiles = enabled
+        records[index].disabledProfileIDs.removeAll()
         try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
     }
 

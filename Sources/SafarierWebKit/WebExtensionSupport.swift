@@ -16,7 +16,8 @@ public protocol WebExtensionRuntimeProtocol: AnyObject {
     var grantedPermissionCounts: [UUID: Int] { get }
     var grantedMatchPatternCounts: [UUID: Int] { get }
     func waitUntilSettled() async
-    func load(_ record: SafarierExtensionRecord) async
+    @discardableResult
+    func load(_ record: SafarierExtensionRecord) async -> WebExtensionLoadState
 }
 
 /// 默认权限自动放行代理：在未挂载完整 BrowserSession 窗口桥接（例如单元测试 / Probe 模式）时，
@@ -94,25 +95,24 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
 
     /// Loads a newly imported record into an already-created session and explicitly grants
     /// its requested API permissions and host/content-script match patterns so WebKit injects content_scripts.
-    public func load(_ record: SafarierExtensionRecord) async {
+    @discardableResult
+    public func load(_ record: SafarierExtensionRecord) async -> WebExtensionLoadState {
         states[record.id] = .pending
         do {
             let baseURL = workspace.extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true)
             let extensionObject = try await WKWebExtension(resourceBaseURL: baseURL)
             let context = WKWebExtensionContext(for: extensionObject)
             context.isInspectable = false
-            context.hasAccessToPrivateData = true
+            context.hasAccessToPrivateData = false
 
-            // 显式授予 manifest 中声明的全部权限与域名匹配模式（包括 content_scripts、host_permissions 与 optional_*），
-            // 否则 WebKit 默认停留在 notDetermined/unknown 并静默拦截 content_scripts 注入。
-            let permissions = extensionObject.requestedPermissions.union(extensionObject.optionalPermissions)
+            // 仅显式授予 manifest 中声明的必需权限与必需域名匹配模式，不默认授予 optional_* 或私有浏览数据访问。
+            let permissions = extensionObject.requestedPermissions
             for permission in permissions {
                 context.setPermissionStatus(.grantedExplicitly, for: permission)
             }
 
             let matchPatterns = extensionObject.allRequestedMatchPatterns
                 .union(extensionObject.requestedPermissionMatchPatterns)
-                .union(extensionObject.optionalPermissionMatchPatterns)
             for pattern in matchPatterns {
                 context.setPermissionStatus(.grantedExplicitly, for: pattern)
             }
@@ -122,11 +122,14 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             grantedPermissionCounts[record.id] = permissions.count
             grantedMatchPatternCounts[record.id] = matchPatterns.count
             states[record.id] = .loaded
-            Self.log("loaded \(record.name) v\(record.version) (mv\(Int(record.manifestVersion))): granted \(permissions.count) permission(s), \(matchPatterns.count) match pattern(s), privateData=true")
+            Self.log("loaded \(record.name) v\(record.version) (mv\(Int(record.manifestVersion))): granted \(permissions.count) required permission(s), \(matchPatterns.count) match pattern(s), privateData=false")
+            return .loaded
         } catch {
             let desc = Self.describe(error)
-            states[record.id] = .failed(desc)
+            let state: WebExtensionLoadState = .failed(desc)
+            states[record.id] = state
             Self.log("failed \(record.name) v\(record.version): \(desc)")
+            return state
         }
     }
 

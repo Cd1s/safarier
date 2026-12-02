@@ -27,6 +27,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private var observations: [NSKeyValueObservation] = []
     private var downloadsPopover: NSPopover?
     private var privacyReportPopover: NSPopover?
+    private var userScriptsPopover: NSPopover?
+    private var userScriptsPopoverController: UserScriptsPopoverController?
     /// 当前显示的是我们自己的出错页时，记下原本要打开的网址（重新载入时重试它）。
     private(set) var failedURL: URL?
     /// 主框架这次导航要去的网址（导航决策时记下，服务器重定向后更新，提交后清空）。
@@ -71,6 +73,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         static let forward = NSToolbarItem.Identifier("forward")
         static let privacyReport = NSToolbarItem.Identifier("privacyReport")
         static let address = NSToolbarItem.Identifier("address")
+        static let userScripts = NSToolbarItem.Identifier("userScripts")
         static let share = NSToolbarItem.Identifier("share")
         static let downloads = NSToolbarItem.Identifier("downloads")
         static let newTab = NSToolbarItem.Identifier("newTab")
@@ -427,11 +430,21 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             do {
                 let record = try self.session.workspace.importExtension(from: url)
                 try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
+                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
                 Task { @MainActor in
                     if let runtime = self.session.extensionRuntime {
-                        await runtime.load(record)
-                        self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
+                        let state = await runtime.load(record)
+                        self.userScriptsPopoverController?.rebuildContent()
+                        switch state {
+                        case .loaded:
+                            self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
+                        case .failed(let reason):
+                            self.presentExtensionMessage(L10n.text("扩展加载失败：%@（%@）", record.name, reason))
+                        case .pending:
+                            self.presentExtensionMessage(L10n.text("扩展正在加载：%@", record.name))
+                        }
                     } else {
+                        self.userScriptsPopoverController?.rebuildContent()
                         self.presentExtensionMessage(L10n.text("已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。", record.name))
                     }
                 }
@@ -442,16 +455,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     @objc func manageExtensions(_ sender: Any?) {
-        do {
-            let records = try session.workspace.extensionRecords()
-            let enabled = Set(try session.workspace.enabledExtensions(for: session.profile.id).map(\.id))
-            let text = records.isEmpty ? L10n.text("当前没有已安装扩展。") : records.map { record in
-                L10n.text("%@ %@ — %@", record.name, record.version, enabled.contains(record.id) ? L10n.text("已启用") : L10n.text("未启用"))
-            }.joined(separator: "\n")
-            presentExtensionMessage(text)
-        } catch {
-            presentExtensionMessage(L10n.text("无法读取扩展列表：%@", error.localizedDescription))
-        }
+        showUserScriptsPopover(sender)
     }
 
     @objc func loadUserScript(_ sender: Any?) {
@@ -467,6 +471,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
                 let record = try self.session.workspace.importUserScript(from: url)
                 try self.session.workspace.enableUserScript(record.id, for: self.session.profile.id)
                 _ = self.session.userScriptRuntime?.reload()
+                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
+                self.userScriptsPopoverController?.rebuildContent()
                 self.presentUserScriptMessage(L10n.text("已加载油猴脚本：%@ %@（刷新网页后生效）", record.name, record.version))
             } catch {
                 self.presentUserScriptMessage(L10n.text("油猴脚本加载失败：%@", error.localizedDescription))
@@ -475,16 +481,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     @objc func manageUserScripts(_ sender: Any?) {
-        do {
-            let records = try session.workspace.userScriptRecords()
-            let text = records.isEmpty ? L10n.text("当前没有已安装油猴脚本。") : records.map { record in
-                let status = record.isEnabled(for: session.profile.id) ? L10n.text("已启用") : L10n.text("未启用")
-                return L10n.text("%@ %@ — %@", record.name, record.version, status)
-            }.joined(separator: "\n")
-            presentUserScriptMessage(text)
-        } catch {
-            presentUserScriptMessage(L10n.text("无法读取油猴脚本列表：%@", error.localizedDescription))
-        }
+        showUserScriptsPopover(sender)
     }
 
     private func presentExtensionMessage(_ text: String) {
@@ -911,6 +908,28 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         privacyReportPopover = popover
     }
 
+    @objc func showUserScriptsPopover(_ sender: Any?) {
+        if let popover = userScriptsPopover, popover.isShown {
+            popover.performClose(sender)
+            userScriptsPopover = nil
+            userScriptsPopoverController = nil
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let controller = UserScriptsPopoverController(windowController: self)
+        popover.contentViewController = controller
+        if let view = sender as? NSView {
+            popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.userScripts }) {
+            popover.show(relativeTo: item)
+        } else {
+            popover.show(relativeTo: addressBar.bounds, of: addressBar, preferredEdge: .minY)
+        }
+        userScriptsPopover = popover
+        userScriptsPopoverController = controller
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(goBack(_:)): return webView.canGoBack && !arrowKeyWhileEditing(item)
@@ -960,7 +979,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace, Item.share, Item.newTab, Item.tabOverview]
+        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace, Item.userScripts, Item.share, Item.newTab, Item.tabOverview]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -989,6 +1008,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             item.label = L10n.text("地址")
             item.visibilityPriority = .high
             return item
+        case Item.userScripts:
+            return button(identifier, symbol: "puzzlepiece.extension", label: L10n.text("油猴脚本与扩展"), action: #selector(showUserScriptsPopover(_:)))
         case Item.share:
             let item = NSSharingServicePickerToolbarItem(itemIdentifier: identifier)
             item.delegate = self

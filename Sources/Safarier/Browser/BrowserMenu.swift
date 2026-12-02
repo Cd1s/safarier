@@ -250,6 +250,7 @@ enum BrowserMenu {
     @objc optional func manageExtensions(_ sender: Any?)
     @objc optional func loadUserScript(_ sender: Any?)
     @objc optional func manageUserScripts(_ sender: Any?)
+    @objc optional func showUserScriptsPopover(_ sender: Any?)
     @objc optional func cycleWindowsForward(_ sender: Any?)
     @objc optional func cycleWindowsBackward(_ sender: Any?)
     @objc optional func duplicateTab(_ sender: Any?)

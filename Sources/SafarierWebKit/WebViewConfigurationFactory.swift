@@ -104,14 +104,6 @@ public struct WebViewConfigurationFactory {
         }
         report.set(extensionMount.state, for: .webExtensions)
 
-        let userScriptMount: (runtime: UserScriptRuntime?, state: CapabilityState)
-        if let extensionWorkspace {
-            userScriptMount = UserScriptSupport.attach(profile: profile, workspace: extensionWorkspace, to: configuration)
-        } else {
-            userScriptMount = (nil, .notRequested)
-        }
-        report.set(userScriptMount.state, for: .userScripts)
-
         // 开着 Safari 专有接口时照 Safari 建数据存储（无痕配置、智能防跟踪）；否则只用公开 API。
         let store: WKWebsiteDataStore
         if privacy.appliesSafariDataStoreDefaults {
@@ -128,11 +120,15 @@ public struct WebViewConfigurationFactory {
             }
         }
 
+        var resolvedProxy: ProxySettings?
+        var resolvedProxyPassword: String?
         if let proxyID = profile.proxyID {
             guard let proxy else { throw WebViewConfigurationError.proxyNotFound(proxyID) }
             guard proxy.id == proxyID else { throw WebViewConfigurationError.proxyMismatch(expected: proxyID, got: proxy.id) }
             let password = proxy.username == nil ? nil : try credentials.password(forKey: proxy.credentialKey)
             try ProxyConfigurationBuilder.apply(proxy, password: password, to: store)
+            resolvedProxy = proxy
+            resolvedProxyPassword = password
             report.set(
                 .active(L10n.text("%@ %@:%lld（DNS/WebRTC 泄漏见 M0-3、M0-4）", proxy.kind.rawValue, proxy.host, proxy.port)),
                 for: .proxy
@@ -142,6 +138,20 @@ public struct WebViewConfigurationFactory {
             report.set(.notRequested, for: .proxy)
         }
         configuration.websiteDataStore = store
+
+        let userScriptMount: (runtime: UserScriptRuntime?, state: CapabilityState)
+        if let extensionWorkspace {
+            userScriptMount = UserScriptSupport.attach(
+                profile: profile,
+                workspace: extensionWorkspace,
+                to: configuration,
+                proxy: resolvedProxy,
+                proxyPassword: resolvedProxyPassword
+            )
+        } else {
+            userScriptMount = (nil, .notRequested)
+        }
+        report.set(userScriptMount.state, for: .userScripts)
 
         // 和 Safari 默认一致的公开设置（WKWebView 默认不同，网页查得出来）：元素全屏（document.fullscreenEnabled）、
         // 有声媒体要用户操作才自动播放（Safari「停止播放有声媒体」）、已知支持 HTTPS 的网站自动升级。

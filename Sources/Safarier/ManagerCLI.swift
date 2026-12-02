@@ -378,10 +378,15 @@ enum ManagerCLI {
     private static func listUserScripts(_ workspace: SafarierWorkspace) throws -> Int32 {
         let records = try workspace.userScriptRecords()
         guard !records.isEmpty else { print(L10n.text("（空）")); return 0 }
-        printTable(["ID", "NAME", "VERSION", "RUN-AT", "SCOPE", "MATCHES"], records.map {
-            let scope = $0.enabledForAllProfiles ? "all" : "\($0.enabledProfileIDs.count)"
-            let matchPreview = ($0.matches + $0.includes).prefix(2).joined(separator: ", ")
-            return [$0.id.uuidString, $0.name, $0.version, $0.runAt.rawValue, scope, matchPreview.isEmpty ? "-" : matchPreview]
+        printTable(["ID", "NAME", "VERSION", "RUN-AT", "SCOPE", "MATCHES"], records.map { record in
+            let scope: String
+            if record.enabledForAllProfiles {
+                scope = record.disabledProfileIDs.isEmpty ? "all" : "all (-\(record.disabledProfileIDs.count))"
+            } else {
+                scope = "\(record.enabledProfileIDs.count)"
+            }
+            let matchPreview = (record.matches + record.includes).prefix(2).joined(separator: ", ")
+            return [record.id.uuidString, record.name, record.version, record.runAt.rawValue, scope, matchPreview.isEmpty ? "-" : matchPreview]
         })
         return 0
     }

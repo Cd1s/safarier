@@ -1,4 +1,5 @@
 import AppKit
+import CFNetwork
 import Foundation
 import WebKit
 import SafarierCore
@@ -17,18 +18,59 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
     public var onOpenTab: (@MainActor (URL, Bool) -> Void)?
 
     private let valueStore: UserScriptValueStore
+    private let bridgeToken = UUID().uuidString
+    private let urlSession: URLSession
     private var handlerRegistered = false
 
     public init(
         profileID: UUID,
         workspace: SafarierWorkspace,
-        userContentController: WKUserContentController
+        userContentController: WKUserContentController,
+        proxy: ProxySettings? = nil,
+        proxyPassword: String? = nil
     ) {
         self.profileID = profileID
         self.workspace = workspace
         self.userContentController = userContentController
         self.valueStore = UserScriptValueStore(baseDirectory: workspace.userScriptStorageDirectory)
+        self.urlSession = Self.makeURLSession(proxy: proxy, password: proxyPassword)
         super.init()
+    }
+
+    private static func makeURLSession(proxy: ProxySettings?, password: String?) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        if let proxy {
+            var dict: [AnyHashable: Any] = [:]
+            switch proxy.kind {
+            case .httpConnect:
+                dict[kCFNetworkProxiesHTTPEnable] = true
+                dict[kCFNetworkProxiesHTTPProxy] = proxy.host
+                dict[kCFNetworkProxiesHTTPPort] = proxy.port
+                dict[kCFNetworkProxiesHTTPSEnable] = true
+                dict[kCFNetworkProxiesHTTPSProxy] = proxy.host
+                dict[kCFNetworkProxiesHTTPSPort] = proxy.port
+                if let username = proxy.username, !username.isEmpty {
+                    dict[kCFProxyUsernameKey] = username
+                    if let password {
+                        dict[kCFProxyPasswordKey] = password
+                    }
+                }
+            case .socks5:
+                dict[kCFNetworkProxiesSOCKSEnable] = true
+                dict[kCFNetworkProxiesSOCKSProxy] = proxy.host
+                dict[kCFNetworkProxiesSOCKSPort] = proxy.port
+                if let username = proxy.username, !username.isEmpty {
+                    dict[kCFProxyUsernameKey] = username
+                    if let password {
+                        dict[kCFProxyPasswordKey] = password
+                    }
+                }
+            }
+            config.connectionProxyDictionary = dict
+        }
+        return URLSession(configuration: config)
     }
 
     public func stop() {
@@ -36,6 +78,7 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
             userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: .page)
             handlerRegistered = false
         }
+        urlSession.invalidateAndCancel()
     }
 
     private func log(_ message: String) {
@@ -77,7 +120,7 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
                 continue
             }
             let initialValues = valueStore.allValues(profileID: profileID, scriptID: record.id)
-            let wrapped = Self.wrapScript(record: record, source: source, initialValues: initialValues)
+            let wrapped = Self.wrapScript(record: record, source: source, initialValues: initialValues, bridgeToken: bridgeToken)
             let injectionTime: WKUserScriptInjectionTime = record.runAt == .documentStart ? .atDocumentStart : .atDocumentEnd
             let userScript = WKUserScript(
                 source: wrapped,
@@ -103,14 +146,35 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
     ) {
         guard message.name == Self.messageHandlerName,
               let payload = message.body as? [String: Any],
+              let token = payload["token"] as? String,
+              token == bridgeToken,
               let action = payload["action"] as? String,
               let rawScriptID = payload["scriptId"] as? String,
               let scriptID = UUID(uuidString: rawScriptID) else {
-            replyHandler(nil, "Invalid Safarier GM bridge request")
+            replyHandler(nil, "Unauthorized Safarier GM bridge request")
             return
         }
 
-        let scriptName = payload["scriptName"] as? String ?? rawScriptID
+        guard let record = loadedScripts.first(where: { $0.id == scriptID }) else {
+            log("denied \(action) for unloaded/disabled script \(rawScriptID)")
+            replyHandler(nil, "Script is not enabled for this profile")
+            return
+        }
+
+        if let frameURL = message.frameInfo.request.url,
+           !UserScriptMatcher.matches(url: frameURL, metadata: record.metadata) {
+            log("denied \(action) for \(record.name) on unmatched origin \(frameURL.absoluteString)")
+            replyHandler(nil, "Page origin does not match script @match/@include rules")
+            return
+        }
+
+        guard record.allowsGrant(action) else {
+            log("denied \(action) for \(record.name): missing @grant")
+            replyHandler(nil, "Action '\(action)' is not permitted by script @grant declarations")
+            return
+        }
+
+        let scriptName = "\(record.name)@\(record.version)"
 
         switch action {
         case "lifecycle":
@@ -224,9 +288,10 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
         let responseType = (payload["responseType"] as? String ?? "text").lowercased()
         let startedAt = Date()
 
+        let session = self.urlSession
         Task {
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await session.data(for: request)
                 let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                 let http = response as? HTTPURLResponse
                 let status = http?.statusCode ?? 0
@@ -274,7 +339,8 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
     public static func wrapScript(
         record: SafarierUserScriptRecord,
         source: String,
-        initialValues: [String: Any]
+        initialValues: [String: Any],
+        bridgeToken: String = ""
     ) -> String {
         let metaDict: [String: Any] = [
             "id": record.id.uuidString,
@@ -365,6 +431,7 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
 
           const __sfrStore = Object.assign(Object.create(null), \(storageJSON));
           const __sfrScriptId = __sfrMeta.id;
+          const __sfrToken = \(serializeJSON(["t": bridgeToken])).t;
           const __sfrListeners = new Map();
           let __sfrListenerSeq = 1;
 
@@ -374,6 +441,7 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
               return Promise.reject(new Error('Safarier GM bridge unavailable'));
             }
             return handler.postMessage(Object.assign({
+              token: __sfrToken,
               action,
               scriptId: __sfrScriptId,
               scriptName: __sfrMeta.name + '@' + __sfrMeta.version
@@ -647,12 +715,16 @@ public enum UserScriptSupport {
     public static func attach(
         profile: Profile,
         workspace: SafarierWorkspace,
-        to configuration: WKWebViewConfiguration
+        to configuration: WKWebViewConfiguration,
+        proxy: ProxySettings? = nil,
+        proxyPassword: String? = nil
     ) -> (runtime: UserScriptRuntime?, state: CapabilityState) {
         let runtime = UserScriptRuntime(
             profileID: profile.id,
             workspace: workspace,
-            userContentController: configuration.userContentController
+            userContentController: configuration.userContentController,
+            proxy: proxy,
+            proxyPassword: proxyPassword
         )
         let loaded = runtime.reload()
         let state: CapabilityState = loaded.isEmpty

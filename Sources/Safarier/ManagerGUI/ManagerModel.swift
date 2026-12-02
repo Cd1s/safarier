@@ -93,6 +93,8 @@ final class ManagerModel: ObservableObject {
     @Published private(set) var profiles: [Profile] = []
     @Published private(set) var proxies: [ProxySettings] = []
     @Published private(set) var subscriptions: [Subscription] = []
+    @Published private(set) var userScripts: [SafarierUserScriptRecord] = []
+    @Published private(set) var extensions: [SafarierExtensionRecord] = []
     @Published private(set) var running: Set<UUID> = []
     @Published private(set) var starting: Set<UUID> = []
     /// 正在拉取的订阅。
@@ -200,6 +202,10 @@ final class ManagerModel: ObservableObject {
                 }
                 self.subscriptions = subscriptions
             }
+            let scripts = (try? workspace.userScriptRecords()) ?? []
+            if scripts != self.userScripts { self.userScripts = scripts }
+            let exts = (try? workspace.extensionRecords()) ?? []
+            if exts != self.extensions { self.extensions = exts }
         } catch {
             report(L10n.text("读取数据失败"), error)
         }
@@ -857,5 +863,113 @@ final class ManagerModel: ObservableObject {
 
     private func report(_ title: String, _ error: Error) {
         message = Message(title: title, detail: DisplayText.describe(error))
+    }
+}
+
+
+// MARK: - 扩展与油猴脚本管理
+
+extension ManagerModel {
+    func importUserScript(for profile: Profile) {
+        let panel = NSOpenPanel()
+        panel.title = L10n.text("加载油猴脚本")
+        panel.message = L10n.text("选择包含 ==UserScript== 元数据的 .user.js 脚本文件")
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let record = try workspace.importUserScript(from: url)
+            try workspace.enableUserScript(record.id, for: profile.id)
+            reload()
+            notifyRunningProfileReloadScripts(profile.id)
+        } catch {
+            report(L10n.text("油猴脚本加载失败"), error)
+        }
+    }
+
+    func setUserScriptEnabled(_ script: SafarierUserScriptRecord, enabled: Bool, for profile: Profile) {
+        do {
+            if enabled {
+                try workspace.enableUserScript(script.id, for: profile.id)
+            } else {
+                try workspace.disableUserScript(script.id, for: profile.id)
+            }
+            reload()
+            notifyRunningProfileReloadScripts(profile.id)
+        } catch {
+            report(L10n.text("更新油猴脚本状态失败"), error)
+        }
+    }
+
+    func setUserScriptGlobal(_ script: SafarierUserScriptRecord, enabled: Bool) {
+        do {
+            try workspace.setUserScriptGlobal(script.id, enabled: enabled)
+            reload()
+            for profileID in running {
+                notifyRunningProfileReloadScripts(profileID)
+            }
+        } catch {
+            report(L10n.text("更新油猴脚本状态失败"), error)
+        }
+    }
+
+    func removeUserScript(_ script: SafarierUserScriptRecord) {
+        do {
+            _ = try workspace.removeUserScript(script.id.uuidString)
+            reload()
+            for profileID in running {
+                notifyRunningProfileReloadScripts(profileID)
+            }
+        } catch {
+            report(L10n.text("删除油猴脚本失败"), error)
+        }
+    }
+
+    func importExtension(for profile: Profile) {
+        let panel = NSOpenPanel()
+        panel.title = L10n.text("加载扩展")
+        panel.message = L10n.text("选择包含 manifest.json 的扩展目录或 .appex 扩展包")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let record = try workspace.importExtension(from: url)
+            try workspace.enableExtension(record.id, for: profile.id)
+            reload()
+        } catch {
+            report(L10n.text("扩展加载失败"), error)
+        }
+    }
+
+    func setExtensionEnabled(_ ext: SafarierExtensionRecord, enabled: Bool, for profile: Profile) {
+        do {
+            if enabled {
+                try workspace.enableExtension(ext.id, for: profile.id)
+            } else {
+                try workspace.disableExtension(ext.id, for: profile.id)
+            }
+            reload()
+        } catch {
+            report(L10n.text("更新扩展状态失败"), error)
+        }
+    }
+
+    func removeExtension(_ ext: SafarierExtensionRecord) {
+        do {
+            _ = try workspace.removeExtension(name: ext.name)
+            reload()
+        } catch {
+            report(L10n.text("删除扩展失败"), error)
+        }
+    }
+
+    private func notifyRunningProfileReloadScripts(_ profileID: UUID) {
+        guard runState(profileID) == .running else { return }
+        let socketURL = workspace.agentSocketURL(for: profileID)
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = try? AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 3)
+        }
     }
 }

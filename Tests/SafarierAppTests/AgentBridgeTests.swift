@@ -385,4 +385,21 @@ final class AgentBridgeTests: XCTestCase {
         }
     }
 
+    func testSnapshotLoadsDeferredBackgroundTabAutomatically() throws {
+        let host = try XCTUnwrap(session.openControllers.first)
+        let deferredTab = session.openTab(in: host, url: nil, background: true)
+        let deferredURL = try XCTUnwrap(
+            URL(string: "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Ctitle%3EDeferred%20Ready%3C%2Ftitle%3E%3Cbutton%20id%3D%22wake%22%3EWake%3C%2Fbutton%3E")
+        )
+        deferredTab.prepareDeferredLoad(deferredURL)
+        XCTAssertEqual(deferredTab.deferredURL, deferredURL)
+        XCTAssertNil(deferredTab.webView.url, "惰性后台标签在访问前不应发起加载")
+
+        let response = try send(AgentRequest(action: .snapshot, tab: 2))
+        XCTAssertNil(deferredTab.deferredURL, "Agent 访问后应自动触发加载并清空待加载标记")
+        let snapshot = try XCTUnwrap(response.snapshot)
+        XCTAssertEqual(snapshot.title, "Deferred Ready")
+        XCTAssertTrue(snapshot.elements.contains { $0.tag == "button" && $0.label == "Wake" })
+    }
+
 }

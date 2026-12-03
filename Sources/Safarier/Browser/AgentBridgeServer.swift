@@ -353,7 +353,7 @@ final class AgentBridgeServer {
             case .open:
                 return try await handleOpen(request)
             case .snapshot:
-                let controller = try resolveController(tab: request.tab)
+                let controller = try await resolveLoadedController(tab: request.tab)
                 let snapshot = try await captureSnapshot(in: controller.webView)
                 return AgentResponse(
                     ok: true,
@@ -366,7 +366,7 @@ final class AgentBridgeServer {
                 guard let target = request.target, !target.isEmpty else {
                     return AgentResponse(ok: false, error: L10n.text("click 缺少目标选择器或引用号（如 e1）"))
                 }
-                let controller = try resolveController(tab: request.tab)
+                let controller = try await resolveLoadedController(tab: request.tab)
                 let summary = try await runInDefaultClient(
                     script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.click(target));",
                     arguments: ["target": target],
@@ -384,7 +384,7 @@ final class AgentBridgeServer {
                     return AgentResponse(ok: false, error: L10n.text("fill 缺少目标选择器或引用号（如 e1）"))
                 }
                 let value = request.value ?? ""
-                let controller = try resolveController(tab: request.tab)
+                let controller = try await resolveLoadedController(tab: request.tab)
                 let summary = try await runInDefaultClient(
                     script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.fill(target, value));",
                     arguments: ["target": target, "value": value],
@@ -401,7 +401,7 @@ final class AgentBridgeServer {
                 guard let target = request.target, !target.isEmpty else {
                     return AgentResponse(ok: false, error: "Missing target")
                 }
-                let controller = try resolveController(tab: request.tab)
+                let controller = try await resolveLoadedController(tab: request.tab)
                 let method = request.action == .type ? "type(target, value, delay)" : "waitFor(target, timeout)"
                 let summary = try await runInDefaultClient(
                     script: "\(Self.bootstrapJS)\nreturn JSON.stringify(await window.safarier.\(method));",
@@ -410,11 +410,12 @@ final class AgentBridgeServer {
                 )
                 return AgentResponse(ok: true, evalResultJSON: summary)
             case .clickXY:
-                let controller = try resolveController(tab: request.tab)
+                let controller = try await resolveLoadedController(tab: request.tab)
                 try await clickAtViewportPoint(request, in: controller.webView)
                 return AgentResponse(ok: true, message: "clicked viewport coordinates")
             case .focus:
                 let controller = try resolveController(tab: request.tab)
+                controller.loadDeferredIfNeeded()
                 controller.window.makeKeyAndOrderFront(nil)
                 controller.window.makeFirstResponder(controller.webView)
                 NSApp.activate(ignoringOtherApps: true)
@@ -423,7 +424,7 @@ final class AgentBridgeServer {
                 guard let script = request.script, !script.isEmpty else {
                     return AgentResponse(ok: false, error: L10n.text("eval 缺少 JavaScript 代码"))
                 }
-                let controller = try resolveController(tab: request.tab)
+                let controller = try await resolveLoadedController(tab: request.tab)
                 let wrapped = """
                 \(Self.bootstrapJS)
                 const safarier = window.safarier;
@@ -443,7 +444,7 @@ final class AgentBridgeServer {
                 guard let outputPath = request.outputPath, !outputPath.isEmpty else {
                     return AgentResponse(ok: false, error: L10n.text("screenshot 缺少输出路径"))
                 }
-                let controller = try resolveController(tab: request.tab)
+                let controller = try await resolveLoadedController(tab: request.tab)
                 try await takePNGScreenshot(of: controller.webView, to: URL(fileURLWithPath: outputPath))
                 return AgentResponse(
                     ok: true,
@@ -512,6 +513,15 @@ final class AgentBridgeServer {
             throw NSError(domain: "SafarierAgent", code: 404, userInfo: [NSLocalizedDescriptionKey: L10n.text("当前环境没有打开的标签页")])
         }
         return last
+    }
+
+    /// 访问页面内容前，先唤醒整窗恢复留下的惰性后台标签并等待加载完成。
+    private func resolveLoadedController(tab: Int?) async throws -> BrowserWindowController {
+        let controller = try resolveController(tab: tab)
+        if controller.loadDeferredIfNeeded() {
+            await waitUntilLoaded(controller.webView)
+        }
+        return controller
     }
 
     private func handleOpen(_ request: AgentRequest) async throws -> AgentResponse {

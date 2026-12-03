@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import SafarierCore
 
 /// 按环境隔离的浏览历史：持久环境 0600 落盘并能读回，临时环境只在内存里；去重、500 条上限、只记网页、搜索和分组。
@@ -72,6 +73,7 @@ final class BrowsingHistoryStoreTests: XCTestCase {
         XCTAssertEqual(store.entries.count, 500)
         XCTAssertEqual(store.entries.first?.title, "509")
         XCTAssertEqual(store.entries.last?.title, "10")
+        store.flush()
         XCTAssertEqual(BrowsingHistoryStore(fileURL: file).entries.count, 500)
     }
 
@@ -137,6 +139,7 @@ final class BrowsingHistoryStoreTests: XCTestCase {
         let store = BrowsingHistoryStore(fileURL: file)
         XCTAssertEqual(store.entries, [])
         store.recordVisit(url("https://a.example.invalid/"), title: "A")
+        store.flush()
         XCTAssertEqual(BrowsingHistoryStore(fileURL: file).entries.count, 1)
     }
 
@@ -145,6 +148,7 @@ final class BrowsingHistoryStoreTests: XCTestCase {
         let profile = Profile(name: "gone", mode: .persistent)
         let store = BrowsingHistoryStore.store(for: profile, in: workspace)
         store.recordVisit(url("https://a.example.invalid/"), title: "A")
+        store.flush()
         XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.historyURL(for: profile.id).path))
         workspace.removeRunnerArtifacts(for: profile.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.historyURL(for: profile.id).path))
@@ -164,5 +168,54 @@ final class BrowsingHistoryStoreTests: XCTestCase {
         XCTAssertEqual(sections[1].entries.map(\.title), ["yesterday", "lastYear"])
         XCTAssertEqual(BrowsingHistoryStore.sections(for: [entries[0]], now: now, calendar: calendar).map(\.title), ["更早"], "空组不显示")
         XCTAssertEqual(BrowsingHistoryStore.sections(for: [], now: now, calendar: calendar), [])
+    }
+
+    func testRapidVisitsAndTitleUpdatesCoalesceIntoSingleAsyncDiskWrite() throws {
+        let file = root.appendingPathComponent("history/debounced.json")
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        let store = BrowsingHistoryStore(fileURL: file, saveDebounceInterval: 0.15) { data, url in
+            try BrowsingHistoryStore.writePrivateFileAtomically(data, to: url)
+            writes.withLock { $0 += 1 }
+        }
+        let page = url("https://spa.example.invalid/app")
+
+        store.recordVisit(page, title: "加载中")
+        for step in 1...5 {
+            store.updateTitle("动态标题 \(step)", for: page)
+        }
+
+        XCTAssertEqual(store.entries.first?.title, "动态标题 5", "内存标题立即生效")
+        XCTAssertEqual(writes.withLock { $0 }, 0, "防抖窗口内不阻塞主线程同步写盘")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while writes.withLock({ $0 }) == 0 && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        store.flush()
+
+        XCTAssertEqual(writes.withLock { $0 }, 1, "连续变更合并为一次后台原子写盘")
+        XCTAssertEqual(try permissions(file), 0o600)
+        XCTAssertEqual(try permissions(file.deletingLastPathComponent()), 0o700)
+        XCTAssertEqual(BrowsingHistoryStore(fileURL: file).entries.first?.title, "动态标题 5")
+    }
+
+    func testFlushSynchronouslyPersistsPendingDebouncedChanges() throws {
+        let file = root.appendingPathComponent("history/flushed.json")
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        let store = BrowsingHistoryStore(fileURL: file, saveDebounceInterval: 5.0) { data, url in
+            try BrowsingHistoryStore.writePrivateFileAtomically(data, to: url)
+            writes.withLock { $0 += 1 }
+        }
+        let page = url("https://flush.example.invalid/")
+
+        store.recordVisit(page, title: "未到期")
+        store.updateTitle("最终标题", for: page)
+        XCTAssertEqual(writes.withLock { $0 }, 0)
+
+        store.flush()
+        XCTAssertEqual(writes.withLock { $0 }, 1)
+        XCTAssertEqual(try permissions(file), 0o600)
+        XCTAssertEqual(BrowsingHistoryStore(fileURL: file).entries.first?.title, "最终标题")
     }
 }

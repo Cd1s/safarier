@@ -86,10 +86,11 @@ final class WebExtensionSupportTests: XCTestCase {
         webView.loadHTMLString("<html><body><h1>Hello</h1></body></html>", baseURL: URL(string: "https://example.com/test"))
         await navDelegate.waitForFinish()
 
-        let value = try await webView.evaluateJavaScript(
-            "window.__sfrUserScriptRan",
+        let value = try await webView.callAsyncJavaScript(
+            "return window.__sfrUserScriptRan;",
+            arguments: [:],
             in: nil,
-            in: UserScriptRuntime.isolatedContentWorld
+            contentWorld: UserScriptRuntime.isolatedContentWorld
         ) as? String
         XCTAssertEqual(value, "WK Inject Test:v1")
         let pageBridgeExposed = try await webView.evaluateJavaScript(

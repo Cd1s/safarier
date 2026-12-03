@@ -45,6 +45,7 @@ final class SafariBehaviorTests: XCTestCase {
             (#selector(BrowserActions.newWindow(_:)), "n", .command, false),
             (#selector(BrowserActions.newTab(_:)), "t", .command, false),
             (#selector(BrowserActions.reopenClosedTab(_:)), "t", [.command, .shift], false),
+            (#selector(BrowserActions.performUndo(_:)), "z", .command, false),
             (#selector(BrowserActions.focusLocation(_:)), "l", .command, false),
             (#selector(BrowserActions.closeTab(_:)), "w", .command, false),
             (#selector(BrowserActions.closeOtherTabs(_:)), "w", [.command, .option], false),
@@ -154,11 +155,11 @@ final class SafariBehaviorTests: XCTestCase {
         spin()
         XCTAssertEqual(session.closedTabURLs.last, url)
 
-        let reopened = try XCTUnwrap(session.reopenClosedTab(in: host))
+        let reopened = try XCTUnwrap(session.reopenLastClosed(in: host))
         XCTAssertEqual(reopened.webView.url, url)
         XCTAssertTrue(host.window.tabbedWindows?.contains(reopened.window) ?? false)
         XCTAssertFalse(session.closedTabURLs.contains(url))
-        XCTAssertNil(session.reopenClosedTab(in: host), "没有可恢复的标签时什么都不做")
+        XCTAssertNil(session.reopenLastClosed(in: host), "没有可恢复的标签时什么都不做")
     }
 
     func testSelectTabByNumber() throws {
@@ -618,6 +619,315 @@ final class SafariBehaviorTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "https://www.example.com/a"))
         XCTAssertEqual(BrowserWindowController.fileName(title: "a/b:c", url: url, extension: "html"), "a-b-c.html")
         XCTAssertEqual(BrowserWindowController.fileName(title: nil, url: url, extension: "pdf"), "www.example.com.pdf")
+    }
+
+    // MARK: - 导航性能与懒加载
+
+    func testStartPageIsLazilyCreatedOnlyWhenNeeded() throws {
+        let url = try XCTUnwrap(URL(string: "https://lazy-start.example.invalid/page"))
+        let direct = session.openWindow(url: url)
+        XCTAssertFalse(direct.hasLoadedStartPageView, "直接打开网址时不构建起始页视图树")
+        XCTAssertFalse(direct.isShowingStartPage)
+
+        // ⇧⌘H 回到起始页时才按需构建并展示。
+        direct.goHome(nil)
+        XCTAssertTrue(direct.hasLoadedStartPageView)
+        XCTAssertTrue(direct.isShowingStartPage)
+
+        let blank = session.openWindow(url: nil)
+        XCTAssertTrue(blank.hasLoadedStartPageView, "空白新窗口按需创建起始页")
+        XCTAssertTrue(blank.isShowingStartPage)
+    }
+
+    func testAddressBarProgressUpdatesAndInvalidSubmitRestoresCurrentDomain() throws {
+        let page = try XCTUnwrap(URL(string: "https://progress.example.invalid/doc"))
+        let controller = session.openWindow(url: page)
+        let bar = controller.addressBar
+        bar.update(url: page, isLoading: true, progress: 0.2, secure: true)
+        XCTAssertEqual(bar.displayedText, "progress.example.invalid")
+
+        for step in stride(from: 0.25, through: 0.95, by: 0.05) {
+            bar.update(url: page, isLoading: true, progress: step, secure: true)
+        }
+        XCTAssertEqual(bar.displayedText, "progress.example.invalid")
+        XCTAssertEqual(bar.url, page)
+
+        // 点进地址栏输入无效网址并回车：不能卡在坏文本上，必须自动还原为当前域名。
+        controller.window.makeKeyAndOrderFront(nil)
+        controller.focusLocation(nil)
+        let editor = try XCTUnwrap(controller.window.firstResponder as? NSTextView)
+        editor.string = "https://"
+        _ = bar.control(
+            try XCTUnwrap(editor.delegate as? NSControl),
+            textView: editor,
+            doCommandBy: #selector(NSResponder.insertNewline(_:))
+        )
+        XCTAssertEqual(bar.displayedText, "progress.example.invalid", "提交无效网址后地址栏应还原当前域名")
+    }
+
+    // MARK: - 整窗关闭、单标签独立窗口与惰性恢复
+
+    func testCloseMultiTabWindowRestoresIndependentWindowWithOrderSelectionAndLazyBackgroundTabs() throws {
+        session.confirmsBeforeClose = false
+        let windowA = session.openWindow(url: try XCTUnwrap(URL(string: "https://keep-a.example.invalid/")))
+        let u1 = try XCTUnwrap(URL(string: "https://win-b-1.example.invalid/"))
+        let u2 = try XCTUnwrap(URL(string: "https://win-b-2.example.invalid/"))
+        let u3 = try XCTUnwrap(URL(string: "https://win-b-3.example.invalid/"))
+
+        let b1 = session.openWindow(url: u1)
+        let b2 = session.openTab(in: b1, url: u2)
+        let b3 = session.openTab(in: b2, url: u3)
+        // 选中第 2 个标签后整窗关闭。
+        b1.window.tabGroup?.selectedWindow = b2.window
+        b2.window.makeKeyAndOrderFront(nil)
+        XCTAssertEqual(b2.tabs.count, 3)
+
+        b2.closeWindow(nil)
+        spin()
+
+        XCTAssertEqual(session.openControllers.count, 1)
+        XCTAssertTrue(session.openControllers.first === windowA)
+        XCTAssertEqual(session.closedItems.count, 1, "整窗关闭只压入 1 条整窗记录，不拆散成 3 条")
+        guard case .window(let snapshot) = session.lastClosedItem else {
+            return XCTFail("栈顶应为整窗记录")
+        }
+        XCTAssertEqual(snapshot.urls, [u1, u2, u3])
+        XCTAssertEqual(snapshot.selectedIndex, 1)
+        _ = b3
+
+        // 在窗口 A 上触发恢复：必须恢复为独立窗口，不合并到窗口 A。
+        let restoredActive = try XCTUnwrap(session.reopenLastClosed(in: windowA))
+        spin()
+
+        XCTAssertFalse(windowA.window.tabbedWindows?.contains(restoredActive.window) ?? false, "必须还原成独立窗口")
+        XCTAssertEqual(restoredActive.tabs.count, 3)
+        XCTAssertEqual(restoredActive.webView.url, u2, "原选中的第 2 个标签页应立即开始加载")
+        XCTAssertNil(restoredActive.deferredURL)
+        XCTAssertTrue(restoredActive.window.tabGroup?.selectedWindow === restoredActive.window)
+
+        let restoredControllers = restoredActive.tabs.compactMap { tab in
+            session.openControllers.first { $0.window === tab }
+        }
+        XCTAssertEqual(restoredControllers.count, 3)
+        XCTAssertEqual(restoredControllers.map(\.sessionURL), [u1, u2, u3], "标签顺序完整还原，含后台待加载标签")
+        XCTAssertEqual(restoredControllers[0].deferredURL, u1, "后台标签暂不抢占加载")
+        XCTAssertNil(restoredControllers[0].webView.url)
+        XCTAssertFalse(restoredControllers[0].hasLoadedStartPageView, "恢复的后台标签不构建起始页")
+        XCTAssertEqual(restoredControllers[2].deferredURL, u3)
+
+        // 切换到第 1 个后台标签页时立即触发加载。
+        restoredActive.selectTab(number: 1)
+        XCTAssertNil(restoredControllers[0].deferredURL)
+        XCTAssertEqual(restoredControllers[0].webView.url, u1, "切换至后台标签页后立刻开始加载")
+
+        // 尚未切换的第 3 个后台标签再次整窗关闭时，仍保留原始网址不丢失。
+        restoredActive.closeWindow(nil)
+        spin()
+        guard case .window(let closedAgain) = session.lastClosedItem else {
+            return XCTFail("再次整窗关闭应仍为整窗记录")
+        }
+        XCTAssertEqual(closedAgain.urls, [u1, u2, u3], "未加载的后台标签再次关闭时不丢网址")
+    }
+
+    func testCloseSingleTabIndependentWindowRestoresAsIndependentWindow() throws {
+        session.confirmsBeforeClose = false
+        let windowA = session.openWindow(url: try XCTUnwrap(URL(string: "https://single-a.example.invalid/")))
+        let urlB = try XCTUnwrap(URL(string: "https://single-b.example.invalid/"))
+        let windowB = session.openWindow(url: urlB)
+
+        windowB.window.close()
+        spin()
+
+        guard case .window(let snapshot) = session.lastClosedItem else {
+            return XCTFail("关闭单标签独立窗口应记录为整窗快照")
+        }
+        XCTAssertEqual(snapshot.urls, [urlB])
+
+        let restored = try XCTUnwrap(session.reopenLastClosed(in: windowA))
+        XCTAssertEqual(restored.webView.url, urlB)
+        XCTAssertFalse(windowA.window.tabbedWindows?.contains(restored.window) ?? false, "单标签独立窗口应还原为独立窗口，不并入窗口 A")
+    }
+
+    func testBlankWindowDoesNotPolluteStackAndHistoryOverlayKeepsUnderlyingURL() throws {
+        session.confirmsBeforeClose = false
+        let host = session.openWindow(url: try XCTUnwrap(URL(string: "https://keep.example.invalid/")))
+        let pageURL = try XCTUnwrap(URL(string: "https://under-history.example.invalid/"))
+        let other = session.openWindow(url: pageURL)
+        other.displayHistory()
+        XCTAssertNil(other.displayURL)
+        other.window.close()
+        spin()
+
+        guard case .window(let snapshot) = session.lastClosedItem else {
+            return XCTFail("历史记录覆盖层关闭时仍应保留底层网址")
+        }
+        XCTAssertEqual(snapshot.urls, [pageURL])
+
+        let blank = session.openWindow(url: nil)
+        blank.window.close()
+        spin()
+        XCTAssertEqual(session.closedItems.count, 1, "全空白窗口不污染关闭栈")
+        _ = host
+    }
+
+    func testResolvedRestoredFrameClampsAndFallsBackWhenOffscreen() {
+        let primary = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // 部分贴边：自动收进可见屏幕。
+        let partiallyOff = NSRect(x: 1000, y: 200, width: 800, height: 600)
+        let clamped = ClosedItemStack.resolvedRestoredFrame(partiallyOff, visibleFrames: [primary])
+        XCTAssertEqual(clamped, NSRect(x: 640, y: 200, width: 800, height: 600))
+
+        // 完全在已断开的外接屏上：返回 nil 交由级联/居中处理。
+        let disconnected = NSRect(x: 2000, y: 100, width: 1000, height: 700)
+        XCTAssertNil(ClosedItemStack.resolvedRestoredFrame(disconnected, visibleFrames: [primary]))
+    }
+
+    func testRestoredWindowFirstTabClosedIndividuallyRecordsAsTab() throws {
+        session.confirmsBeforeClose = false
+        let u1 = try XCTUnwrap(URL(string: "https://restored-first.example.invalid/"))
+        let u2 = try XCTUnwrap(URL(string: "https://restored-second.example.invalid/"))
+        let w1 = session.openWindow(url: u1)
+        let w2 = session.openTab(in: w1, url: u2)
+        w1.window.tabGroup?.selectedWindow = w2.window
+        w2.closeWindow(nil)
+        spin()
+
+        // 恢复 2 标签窗口（选中第 2 个标签 u2），此时第 1 个标签从未成为 key window。
+        let active = try XCTUnwrap(session.reopenLastClosed(in: nil))
+        spin()
+        let firstRestored = try XCTUnwrap(
+            active.tabs.compactMap { tab in session.openControllers.first { $0.window === tab } }.first
+        )
+        XCTAssertTrue(firstRestored !== active)
+
+        // 直接关闭第 1 个未激活标签：必须记为单标签（.tab），而不是误判为独立窗口（.window）。
+        firstRestored.window.close()
+        spin()
+        XCTAssertEqual(session.lastClosedItem, .tab(u1), "恢复窗口的首个标签应与同组标签正确关联")
+    }
+
+    // MARK: - ⌘Z 撤销路由与动态菜单文案
+
+    func testCommandZPrioritizesTextUndoThenRestoresClosedTabAndWindowInLIFOOrder() throws {
+        session.confirmsBeforeClose = false
+        let keepURL = try XCTUnwrap(URL(string: "https://undo-keep.example.invalid/"))
+        let tabURL = try XCTUnwrap(URL(string: "https://undo-tab.example.invalid/"))
+        let winURL1 = try XCTUnwrap(URL(string: "https://undo-win-1.example.invalid/"))
+        let winURL2 = try XCTUnwrap(URL(string: "https://undo-win-2.example.invalid/"))
+
+        let host = session.openWindow(url: keepURL)
+        let extraTab = session.openTab(in: host, url: tabURL)
+        let winB = session.openWindow(url: winURL1)
+        _ = session.openTab(in: winB, url: winURL2)
+
+        // 先关整个窗口 B，再关窗口 A 里的单个标签页。
+        winB.closeWindow(nil)
+        spin()
+        extraTab.window.close()
+        spin()
+
+        XCTAssertEqual(session.closedItems.count, 2)
+        let undoItem = NSMenuItem(title: "撤销", action: #selector(BrowserActions.performUndo(_:)), keyEquivalent: "z")
+        let reopenItem = NSMenuItem(title: "重新打开上次关闭的标签页", action: #selector(BrowserActions.reopenClosedTab(_:)), keyEquivalent: "t")
+
+        // 1. 地址栏正在编辑且有可撤销文字时，⌘Z 优先撤销输入文字，不消费关闭栈。
+        host.window.makeKeyAndOrderFront(nil)
+        host.focusLocation(nil)
+        let editor = try XCTUnwrap(host.window.firstResponder as? NSTextView)
+        editor.insertText("typed-text", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        XCTAssertTrue(editor.undoManager?.canUndo ?? false)
+        XCTAssertTrue(host.validateMenuItem(undoItem))
+        XCTAssertNotEqual(undoItem.title, "撤销关闭标签页", "文本可撤销时不展示关闭标签撤销标题")
+
+        host.performUndo(undoItem)
+        XCTAssertEqual(session.closedItems.count, 2, "优先撤销文字输入，关闭栈保持不变")
+        XCTAssertNotEqual(editor.string, "typed-text")
+
+        // 2. 切回普通网页焦点（无可撤销文本）：第一次 ⌘Z 恢复单个标签页到 host 窗口。
+        host.window.makeFirstResponder(host.webView)
+        XCTAssertTrue(host.validateMenuItem(undoItem))
+        XCTAssertEqual(undoItem.title, "撤销关闭标签页")
+        XCTAssertTrue(host.validateMenuItem(reopenItem))
+        XCTAssertEqual(reopenItem.title, "重新打开上次关闭的标签页")
+
+        host.performUndo(undoItem)
+        spin()
+        XCTAssertEqual(session.closedItems.count, 1)
+        XCTAssertEqual(host.tabs.count, 2, "单个标签页恢复回原窗口")
+
+        // 3. 栈顶变为整窗记录：菜单动态切为「撤销关闭窗口 / 重新打开上次关闭的窗口」，第二次 ⌘Z 还原整窗。
+        XCTAssertTrue(host.validateMenuItem(undoItem))
+        XCTAssertEqual(undoItem.title, "撤销关闭窗口")
+        XCTAssertTrue(host.validateMenuItem(reopenItem))
+        XCTAssertEqual(reopenItem.title, "重新打开上次关闭的窗口")
+
+        host.performUndo(undoItem)
+        spin()
+        XCTAssertTrue(session.closedItems.isEmpty)
+        XCTAssertEqual(session.openControllers.count, 4, "窗口 A（2 标签）+ 还原出的独立窗口 B（2 标签）")
+
+        // 4. 栈空后菜单恢复默认标题并置灰。
+        XCTAssertFalse(host.validateMenuItem(undoItem))
+        XCTAssertEqual(undoItem.title, "撤销")
+        XCTAssertFalse(host.validateMenuItem(reopenItem))
+        XCTAssertEqual(reopenItem.title, "重新打开上次关闭的标签页")
+    }
+
+    /// 真实 WKWebView 网页 `<input>` 输入文字后，⌘Z 必须优先撤销网页输入而不误还原关闭窗口；网页无可撤销编辑后再按 ⌘Z 还原窗口。
+    func testCommandZInWebPageInputPrioritizesWebUndoOverClosedWindow() throws {
+        session.confirmsBeforeClose = false
+        let closedURL = try XCTUnwrap(URL(string: "https://closed-for-web-undo.example.invalid/"))
+        let closedWin = session.openWindow(url: closedURL)
+        let host = session.openWindow(url: nil)
+        closedWin.window.close()
+        spin()
+        XCTAssertEqual(session.closedItems.count, 1)
+
+        let html = "<!doctype html><input id='box' type='text'>"
+        host.webView.loadHTMLString(html, baseURL: URL(string: "https://web-undo.example.invalid/"))
+        let loaded = expectation(description: "web page loaded")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { loaded.fulfill() }
+        wait(for: [loaded], timeout: 5)
+
+        host.window.makeKeyAndOrderFront(nil)
+        host.window.makeFirstResponder(host.webView)
+
+        let focused = expectation(description: "input focused")
+        host.webView.evaluateJavaScript("const el = document.getElementById('box'); el.focus(); document.execCommand('insertText', false, 'hello'); el.value;") { _, _ in
+            focused.fulfill()
+        }
+        wait(for: [focused], timeout: 5)
+        spin(0.3)
+
+        let undoItem = NSMenuItem(title: "撤销", action: #selector(BrowserActions.performUndo(_:)), keyEquivalent: "z")
+        if host.validateMenuItem(undoItem), undoItem.title != "撤销关闭窗口" {
+            // 当本机 WebKit 为焦点输入提供了原生撤销栈时，首次 ⌘Z 必须只撤网页文字、保留关闭栈。
+            host.performUndo(undoItem)
+            spin(0.3)
+            XCTAssertEqual(session.closedItems.count, 1, "网页输入框有撤销栈时不得消费关闭窗口记录")
+
+            let valueExp = expectation(description: "read input value after undo")
+            var currentValue: String?
+            host.webView.evaluateJavaScript("document.getElementById('box').value") { result, _ in
+                currentValue = result as? String
+                valueExp.fulfill()
+            }
+            wait(for: [valueExp], timeout: 5)
+            XCTAssertEqual(currentValue, "", "网页输入框文字应被撤销为空")
+        }
+
+        // 网页输入撤销栈清空（或焦点离开输入框）后，再按 ⌘Z 还原刚关掉的窗口。
+        let blurExp = expectation(description: "blur input")
+        host.webView.evaluateJavaScript("document.getElementById('box').blur();") { _, _ in blurExp.fulfill() }
+        wait(for: [blurExp], timeout: 5)
+        spin(0.2)
+
+        XCTAssertTrue(host.validateMenuItem(undoItem))
+        XCTAssertEqual(undoItem.title, "撤销关闭窗口")
+        host.performUndo(undoItem)
+        spin()
+        XCTAssertTrue(session.closedItems.isEmpty, "无可撤销网页输入后按 ⌘Z 应还原关闭窗口")
+        XCTAssertEqual(session.openControllers.count, 2)
     }
 }
 

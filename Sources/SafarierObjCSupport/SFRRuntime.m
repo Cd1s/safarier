@@ -83,8 +83,54 @@ static SFRCallStatus SFRCheckSignature(NSMethodSignature * _Nullable signature, 
     return SFRCallStatusOK;
 }
 
+typedef struct {
+    Class cls;
+    SEL sel;
+    IMP imp;
+    BOOL hasReturnType;
+    BOOL hasArgumentType;
+    char returnType[16];
+    char argumentType[16];
+} SFRVerifiedMethodEntry;
+
+static os_unfair_lock sVerifiedMethodLock = OS_UNFAIR_LOCK_INIT;
+static SFRVerifiedMethodEntry sVerifiedMethods[64];
+static size_t sVerifiedMethodCount;
+static size_t sVerifiedMethodNextSlot;
+
+static BOOL SFRTypeFieldMatches(BOOL hasStored, const char *stored, const char * _Nullable expected) {
+    if (!hasStored && !expected) return YES;
+    if (!hasStored || !expected) return NO;
+    return strcmp(stored, expected) == 0;
+}
+
+static BOOL SFRTypeFitsCache(const char * _Nullable type) {
+    return !type || strlen(type) < sizeof(((SFRVerifiedMethodEntry *)0)->returnType);
+}
+
 static SFRCallStatus SFRPrepare(id target, NSString *selectorName, const char * _Nullable returnType, const char * _Nullable argumentType, SEL *selector, NSString * _Nullable * _Nullable detail) {
     SEL sel = NSSelectorFromString(selectorName);
+    Class cls = object_getClass(target);
+    Method method = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    IMP imp = method ? method_getImplementation(method) : NULL;
+    BOOL cacheableTypes = SFRTypeFitsCache(returnType) && SFRTypeFitsCache(argumentType);
+
+    // 同一类、同一 selector 且底层 IMP 未变时，复用已核验的签名结论，避免导航热路径重复分配 NSMethodSignature。
+    if (cls && imp && cacheableTypes) {
+        os_unfair_lock_lock(&sVerifiedMethodLock);
+        for (size_t i = 0; i < sVerifiedMethodCount; i++) {
+            const SFRVerifiedMethodEntry *entry = &sVerifiedMethods[i];
+            if (entry->cls == cls && entry->sel == sel && entry->imp == imp
+                && SFRTypeFieldMatches(entry->hasReturnType, entry->returnType, returnType)
+                && SFRTypeFieldMatches(entry->hasArgumentType, entry->argumentType, argumentType)) {
+                os_unfair_lock_unlock(&sVerifiedMethodLock);
+                *selector = sel;
+                return SFRCallStatusOK;
+            }
+        }
+        os_unfair_lock_unlock(&sVerifiedMethodLock);
+    }
+
     if (![target respondsToSelector:sel]) {
         SFRSetDetail(detail, @"engineMethod 不可用");
         return SFRCallStatusMissingSelector;
@@ -92,6 +138,35 @@ static SFRCallStatus SFRPrepare(id target, NSString *selectorName, const char * 
     SFRCallStatus status = SFRCheckSignature([target methodSignatureForSelector:sel], returnType, argumentType, detail);
     if (status == SFRCallStatusOK) {
         *selector = sel;
+        if (cls && imp && cacheableTypes) {
+            os_unfair_lock_lock(&sVerifiedMethodLock);
+            // 若该类/selector 曾被替换过 IMP，优先原地更新旧槽位，避免重复占满缓存。
+            size_t slot = SIZE_MAX;
+            for (size_t i = 0; i < sVerifiedMethodCount; i++) {
+                const SFRVerifiedMethodEntry *entry = &sVerifiedMethods[i];
+                if (entry->cls == cls && entry->sel == sel
+                    && SFRTypeFieldMatches(entry->hasReturnType, entry->returnType, returnType)
+                    && SFRTypeFieldMatches(entry->hasArgumentType, entry->argumentType, argumentType)) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot == SIZE_MAX) {
+                size_t capacity = sizeof(sVerifiedMethods) / sizeof(sVerifiedMethods[0]);
+                slot = sVerifiedMethodCount < capacity ? sVerifiedMethodCount++ : sVerifiedMethodNextSlot;
+                sVerifiedMethodNextSlot = (slot + 1) % capacity;
+            }
+            SFRVerifiedMethodEntry entry = {0};
+            entry.cls = cls;
+            entry.sel = sel;
+            entry.imp = imp;
+            entry.hasReturnType = returnType != NULL;
+            entry.hasArgumentType = argumentType != NULL;
+            if (returnType) strlcpy(entry.returnType, returnType, sizeof(entry.returnType));
+            if (argumentType) strlcpy(entry.argumentType, argumentType, sizeof(entry.argumentType));
+            sVerifiedMethods[slot] = entry;
+            os_unfair_lock_unlock(&sVerifiedMethodLock);
+        }
     }
     return status;
 }

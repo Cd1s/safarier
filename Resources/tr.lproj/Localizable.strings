@@ -442,6 +442,8 @@
 "摄像头" = "kamera";
 "摄像头和麦克风" = "kamera ve mikrofon";
 "撤销" = "Geri Al";
+"撤销关闭标签页" = "Sekmeyi Kapatmayı Geri Al";
+"撤销关闭窗口" = "Pencereyi Kapatmayı Geri Al";
 "收起 ⌃" = "Daha Az Göster ⌃";
 "放大" = "Yakınlaştır";
 "放大文本" = "Metni Büyüt";
@@ -777,6 +779,7 @@
 "重新启动 Runner 失败（errno %d）" = "Runner yeniden başlatılamadı (errno %d)";
 "重新打开上次会话的所有标签页" = "Son Oturumdaki Tüm Sekmeleri Yeniden Aç";
 "重新打开上次关闭的标签页" = "Son Kapatılan Sekmeyi Yeniden Aç";
+"重新打开上次关闭的窗口" = "Son Kapatılan Pencereyi Yeniden Aç";
 "重新读取数据" = "Verileri Yeniden Yükle";
 "重新载入此页面" = "Bu sayfayı yeniden yükle";
 "重新载入页面" = "Sayfayı Yeniden Yükle";

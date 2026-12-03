@@ -40,9 +40,15 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 默认关闭：普通浏览时不向系统登记可远程检查的调试目标。「开发 → 允许检查网页元素」打开，
     /// ⌥⌘I / ⌥⌘C 打开检查器时也会自动打开（之后新开的窗口、网页弹窗都跟着这个值）。网页读不到它。
     private(set) var inspectable = false
-    /// 最近关闭的标签的网址（最新的在最后），⇧⌘T 依次恢复。
-    private(set) var closedTabURLs: [URL] = []
-    static let closedTabLimit = 20
+    /// 最近关闭的窗口或标签栈，⌘Z / ⇧⌘T 按后进先出顺序恢复。
+    private var closedHistory = ClosedItemStack()
+    /// 正在整窗批量关闭中的标签控制器，防止 windowWillClose 拆散重复记入关闭栈。
+    private var closingWindowBatch: Set<ObjectIdentifier> = []
+    var closedItems: [ClosedItem] { closedHistory.items }
+    /// 兼容视图：按关闭顺序展开的可恢复网址列表（供诊断与既有测试使用）。
+    var closedTabURLs: [URL] { closedHistory.allURLs }
+    var lastClosedItem: ClosedItem? { closedHistory.last }
+    static let closedTabLimit = ClosedItemStack.defaultLimit
     /// 本环境的浏览历史：持久环境落盘（history/<PROFILE_ID>.json），临时环境只在内存里。
     let history: BrowsingHistoryStore
     /// 「关闭窗口前询问」等浏览器偏好（测试换成独立的 suite）。
@@ -150,9 +156,27 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 仅供启动阶段批量挂入后续页签，不修改当前选中页签或窗口层级。
     private func appendStartupTab(after host: BrowserWindowController, url: URL?) -> BrowserWindowController {
         let controller = makeController(configuration: nil, contentSize: host.window.contentLayoutRect.size)
-        host.window.addTabbedWindow(controller.window, ordered: .above)
+        attachTab(controller, after: host)
         show(controller, url: url, popup: false, background: true)
         return controller
+    }
+
+    /// 把 `child` 挂进 `parent` 所在窗口并统一同步同组全部成员的标签组记忆。
+    private func attachTab(_ child: BrowserWindowController, after parent: BrowserWindowController) {
+        parent.window.addTabbedWindow(child.window, ordered: .above)
+        syncTabGroupMembers(for: parent.window)
+    }
+
+    /// 仅对真正包含多个标签的窗口把同组所有成员同步到同一 tabGroup 引用，不对单标签窗口提前触碰 tabGroup。
+    func syncTabGroupMembers(for window: NSWindow) {
+        if let tabbed = window.tabbedWindows, tabbed.count > 1, let group = window.tabGroup {
+            let ids = Set(tabbed.map(ObjectIdentifier.init))
+            for controller in controllers where ids.contains(ObjectIdentifier(controller.window)) {
+                controller.updateKnownTabGroup(group)
+            }
+        } else {
+            controllers.first { $0.window === window }?.updateKnownTabGroup(nil)
+        }
     }
 
     /// 新窗口。`configuration` 来自网页的 window.open（必须用它，opener 关系才在）；`contentSize` 是弹窗要求的尺寸。
@@ -184,7 +208,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     func openTab(in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false) -> BrowserWindowController {
         guard let host else { return openWindow(url: url, configuration: popupConfiguration, background: background) }
         let controller = makeController(configuration: popupConfiguration, contentSize: host.window.contentLayoutRect.size)
-        host.window.addTabbedWindow(controller.window, ordered: .above)
+        attachTab(controller, after: host)
         // 显式设选中的标签：后台打开时留在原标签，前台打开时切到新标签。
         host.window.tabGroup?.selectedWindow = background ? host.window : controller.window
         if background {
@@ -315,23 +339,115 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         controllers.removeAll { $0 === controller }
     }
 
-    // MARK: - 最近关闭的标签
+    // MARK: - 最近关闭的窗口与标签
 
-    /// 标签关闭时记下它的网址（起始页、about: 不记），最多留 `closedTabLimit` 个。
+    /// 单个标签关闭时记下它的网址（起始页、about: 不记）。
     func recordClosedTab(_ url: URL?) {
-        guard let url, let scheme = url.scheme?.lowercased(), scheme != "about" else { return }
-        closedTabURLs.append(url)
-        if closedTabURLs.count > Self.closedTabLimit { closedTabURLs.removeFirst(closedTabURLs.count - Self.closedTabLimit) }
+        closedHistory.pushTab(url)
     }
 
-    /// ⇧⌘T：在 `host` 所在窗口（没有就是当前窗口，再没有就新建窗口）恢复最近关闭的标签。
-    @discardableResult
-    func reopenClosedTab(in host: BrowserWindowController?) -> BrowserWindowController? {
-        guard let url = closedTabURLs.popLast() else { return nil }
-        if let host = host ?? keyController ?? frontmostController {
-            return openTab(in: host, url: url)
+    /// 整窗批量关闭：原子打包记录 1 条整窗快照并屏蔽子标签在 windowWillClose 中拆散重复记录。
+    func closeWindowGroup(_ group: [BrowserWindowController], hostWindow: NSWindow, savingSession: Bool) {
+        if savingSession { saveLastSession(openTabURLs) }
+        let selectedWindow = hostWindow.tabGroup?.selectedWindow ?? hostWindow
+        let activeIndex = group.firstIndex { $0.window === selectedWindow } ?? 0
+        if let snapshot = ClosedItemStack.makeWindowSnapshot(
+            urls: group.map(\.closableURL),
+            selectedIndex: activeIndex,
+            frame: hostWindow.frame
+        ) {
+            closedHistory.pushWindow(snapshot)
         }
-        return openWindow(url: url)
+        let batchIDs = group.map(ObjectIdentifier.init)
+        closingWindowBatch.formUnion(batchIDs)
+        defer { closingWindowBatch.subtract(batchIDs) }
+        for controller in group where controller.window !== hostWindow {
+            controller.window.close()
+        }
+        hostWindow.close()
+    }
+
+    /// 单个控制器即将关闭时统一由会话判定记为「单标签」还是「单标签独立窗口」。
+    func recordClosingController(_ controller: BrowserWindowController) {
+        guard closingWindowBatch.remove(ObjectIdentifier(controller)) == nil,
+              let url = controller.closableURL else { return }
+        let knownGroup = controller.knownTabGroup
+        let currentGroup: NSWindowTabGroup? = (controller.window.tabbedWindows?.count ?? 0) > 1 ? controller.window.tabGroup : nil
+        let hasSiblingInSameWindow: Bool
+        if knownGroup != nil || currentGroup != nil {
+            hasSiblingInSameWindow = controllers.contains { other in
+                guard other !== controller else { return false }
+                guard other.knownTabGroup != nil || (other.window.tabbedWindows?.count ?? 0) > 1 else { return false }
+                let otherGroup = other.window.tabGroup
+                if let currentGroup, otherGroup === currentGroup { return true }
+                if let knownGroup, otherGroup === knownGroup { return true }
+                return false
+            }
+        } else {
+            hasSiblingInSameWindow = false
+        }
+        if hasSiblingInSameWindow {
+            closedHistory.pushTab(url)
+        } else {
+            closedHistory.pushWindow(ClosedWindow(urls: [url], selectedIndex: 0, frame: controller.window.frame))
+        }
+    }
+
+    /// ⌘Z / ⇧⌘T：按栈顶类型恢复最近关闭的独立窗口或标签页。
+    @discardableResult
+    func reopenLastClosed(in host: BrowserWindowController?) -> BrowserWindowController? {
+        guard let item = closedHistory.popLast() else { return nil }
+        switch item {
+        case .tab(let url):
+            if let host = host ?? keyController ?? frontmostController {
+                return openTab(in: host, url: url)
+            }
+            return openWindow(url: url)
+        case .window(let closedWindow):
+            return restoreClosedWindow(closedWindow)
+        }
+    }
+
+    /// 恢复整个独立窗口：优先立即加载关闭前选中的前台标签，其余后台标签采用惰性延迟加载。
+    private func restoreClosedWindow(_ closedWindow: ClosedWindow) -> BrowserWindowController? {
+        guard !closedWindow.urls.isEmpty else { return nil }
+        let anchor = (keyController ?? frontmostController)?.window
+        let restoredFrame = ClosedItemStack.resolvedRestoredFrame(closedWindow.frame, visibleFrames: NSScreen.screens.map(\.visibleFrame))
+        let first = makeController(configuration: nil, contentSize: newWindowContentSize())
+        if let restoredFrame {
+            first.window.setFrame(restoredFrame, display: false)
+        } else if let anchor {
+            first.window.setFrameTopLeftPoint(anchor.cascadeTopLeft(from: NSPoint(x: anchor.frame.minX, y: anchor.frame.maxY)))
+        } else {
+            first.window.center()
+        }
+
+        // 先临时禁止自动合并为标签，确保恢复出的是独立窗口。
+        first.window.tabbingMode = .disallowed
+        first.window.orderBack(nil)
+        first.window.tabbingMode = .automatic
+
+        var restored: [BrowserWindowController] = [first]
+        var tail = first
+        for _ in closedWindow.urls.dropFirst() {
+            let next = makeController(configuration: nil, contentSize: first.window.contentLayoutRect.size)
+            attachTab(next, after: tail)
+            restored.append(next)
+            tail = next
+        }
+
+        let selectedIndex = min(max(0, closedWindow.selectedIndex), restored.count - 1)
+        for (index, controller) in restored.enumerated() where index != selectedIndex {
+            controller.prepareDeferredLoad(closedWindow.urls[index])
+        }
+
+        let active = restored[selectedIndex]
+        if restored.count > 1 {
+            first.window.tabGroup?.selectedWindow = active.window
+        }
+        active.window.makeKeyAndOrderFront(nil)
+        active.load(closedWindow.urls[selectedIndex])
+        return active
     }
 
     // MARK: - 历史记录与上次会话
@@ -352,6 +468,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     func saveLastSession(_ urls: [URL]) {
         guard !isPrivate else { return }
         history.setLastSessionTabURLs(urls)
+        history.flush()
     }
 
     /// 在 `host` 所在窗口（没有就是当前窗口，再没有就新建窗口）恢复上次会话的标签。
@@ -508,7 +625,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             openWindow(url: nil)
         }
     }
-    @objc func reopenClosedTab(_ sender: Any?) { reopenClosedTab(in: nil) }
+    @objc func reopenClosedTab(_ sender: Any?) { reopenLastClosed(in: nil) }
+    @objc func performUndo(_ sender: Any?) { reopenLastClosed(in: nil) }
     @objc func restoreLastSession(_ sender: Any?) { restoreLastSession(in: nil) }
     /// 没有浏览窗口时：⌘Y 新开一个窗口显示历史记录，最近访问在新窗口里打开。
     @objc func showHistory(_ sender: Any?) {
@@ -640,7 +758,11 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             item.state = inspectable ? .on : .off
             return true
         case #selector(reopenClosedTab(_:)):
-            return !closedTabURLs.isEmpty
+            item.title = ClosedItem.reopenMenuTitle(for: lastClosedItem)
+            return lastClosedItem != nil
+        case #selector(performUndo(_:)):
+            item.title = ClosedItem.undoMenuTitle(for: lastClosedItem)
+            return lastClosedItem != nil
         case #selector(restoreLastSession(_:)):
             return !history.lastSessionTabURLs.isEmpty
         case #selector(clearHistory(_:)):
@@ -702,6 +824,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     func applicationWillTerminate(_ notification: Notification) {
         // ⌘Q 时窗口都还开着：记下全部标签。关掉最后一个窗口时已经在关窗口那里记过了。
         if !controllers.isEmpty { saveLastSession(openTabURLs) }
+        history.flush()
         stopAgentBridge()
         RunnerMain.stopSingbox()
     }

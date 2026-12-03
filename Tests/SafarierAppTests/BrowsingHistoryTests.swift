@@ -102,6 +102,7 @@ final class BrowsingHistoryTests: XCTestCase {
         XCTAssertEqual(session.history.entries.first?.title, "第一篇文章")
         let file = environment.workspace.historyURL(for: session.profile.id)
         XCTAssertEqual(session.history.fileURL, file)
+        session.history.flush()
         XCTAssertEqual(BrowsingHistoryStore(fileURL: file).entries.map(\.url), [page], "持久环境的历史写进 history/<PROFILE_ID>.json")
 
         // 本机服务接入后立即断开，稳定触发真实的导航失败，不依赖 DNS 或外部网络超时。
@@ -116,6 +117,7 @@ final class BrowsingHistoryTests: XCTestCase {
                 && !controller.webView.isLoading && !controller.isLoadingErrorPage
         })
         TestBrowserEnvironment.spin(0.3)
+        session.history.flush()
         XCTAssertEqual(session.history.entries.map(\.url), [page])
         XCTAssertEqual(BrowsingHistoryStore(fileURL: file).entries.map(\.url), [page], "出错页也不能写入磁盘历史")
     }
@@ -345,5 +347,18 @@ final class BrowsingHistoryTests: XCTestCase {
         TestBrowserEnvironment.load(tab, url: a, title: "A")
         privateSession.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         XCTAssertEqual(privateSession.history.lastSessionTabURLs, [], "临时环境不留上次会话")
+    }
+
+    func testApplicationWillTerminateFlushesPendingHistoryBeforeExit() throws {
+        let session = try environment.makeSession(mode: .persistent)
+        let page = url("https://exit-flush.example.invalid/")
+        session.history.recordVisit(page, title: "刚打开的页面")
+        session.history.updateTitle("退出前更新的标题", for: page)
+
+        session.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        let file = environment.workspace.historyURL(for: session.profile.id)
+        let reloaded = BrowsingHistoryStore(fileURL: file)
+        XCTAssertEqual(reloaded.entries.first?.url, page)
+        XCTAssertEqual(reloaded.entries.first?.title, "退出前更新的标题", "退出前必须同步刷盘，避免防抖未到期丢历史")
     }
 }

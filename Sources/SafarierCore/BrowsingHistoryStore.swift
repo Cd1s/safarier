@@ -44,22 +44,42 @@ public final class BrowsingHistoryStore {
     public static let didChangeNotification = Notification.Name("SafarierBrowsingHistoryStoreDidChange")
     public static let limit = 500
 
-    private struct Document: Codable {
+    private struct Document: Codable, Sendable {
         var version: Int
         var entries: [BrowsingHistoryEntry]
         var lastSessionTabURLs: [URL]
     }
 
     private static let currentVersion = 1
+    public nonisolated static let defaultSaveDebounceInterval: TimeInterval = 0.25
 
     /// nil：只在内存里（临时环境）。
     public let fileURL: URL?
+    /// 热路径写入（访问网页、标题更新）的后台落盘防抖间隔。
+    public let saveDebounceInterval: TimeInterval
     /// 最新的在前。
     public private(set) var entries: [BrowsingHistoryEntry] = []
     public private(set) var lastSessionTabURLs: [URL] = []
 
-    public init(fileURL: URL?) {
+    private let ioQueue = DispatchQueue(label: "safarier.history.io", qos: .utility)
+    private let writeFile: @Sendable (Data, URL) throws -> Void
+    private var pendingSaveWorkItem: DispatchWorkItem?
+    private var hasPendingSave = false
+
+    public convenience init(fileURL: URL?, saveDebounceInterval: TimeInterval = BrowsingHistoryStore.defaultSaveDebounceInterval) {
+        self.init(fileURL: fileURL, saveDebounceInterval: saveDebounceInterval) { data, url in
+            try Self.writePrivateFileAtomically(data, to: url)
+        }
+    }
+
+    init(
+        fileURL: URL?,
+        saveDebounceInterval: TimeInterval = BrowsingHistoryStore.defaultSaveDebounceInterval,
+        writeFile: @escaping @Sendable (Data, URL) throws -> Void
+    ) {
         self.fileURL = fileURL
+        self.saveDebounceInterval = max(0, saveDebounceInterval)
+        self.writeFile = writeFile
         guard let fileURL, let data = try? Data(contentsOf: fileURL) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .deferredToDate
@@ -94,7 +114,7 @@ public final class BrowsingHistoryStore {
         )
         entries.insert(entry, at: 0)
         if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
-        changed()
+        changed(immediate: false)
     }
 
     /// 网页载入完之后才改标题（单页应用）：更新这个网址的记录。
@@ -103,13 +123,13 @@ public final class BrowsingHistoryStore {
         guard !clean.isEmpty, let index = entries.firstIndex(where: { $0.url.absoluteString == url.absoluteString }),
               entries[index].title != clean else { return }
         entries[index].title = clean
-        changed()
+        changed(immediate: false)
     }
 
     public func remove(_ id: UUID) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries.remove(at: index)
-        changed()
+        changed(immediate: true)
     }
 
     /// 清除历史记录：浏览记录和上次会话的标签一起清掉。
@@ -117,15 +137,18 @@ public final class BrowsingHistoryStore {
         guard !entries.isEmpty || !lastSessionTabURLs.isEmpty else { return }
         entries = []
         lastSessionTabURLs = []
-        changed()
+        changed(immediate: true)
     }
 
     /// 环境关闭时开着的标签（按标签顺序）。
     public func setLastSessionTabURLs(_ urls: [URL]) {
         let recordable = urls.filter(Self.isRecordable)
-        guard recordable != lastSessionTabURLs else { return }
+        guard recordable != lastSessionTabURLs else {
+            flush()
+            return
+        }
         lastSessionTabURLs = recordable
-        changed()
+        changed(immediate: true)
     }
 
     // MARK: - 查询
@@ -155,32 +178,95 @@ public final class BrowsingHistoryStore {
 
     // MARK: - 存盘
 
-    private func changed() {
-        save()
+    /// 立即把所有挂起或排队中的历史变更同步落盘（环境退出、保存上次会话、测试读取磁盘前调用）。
+    public func flush() {
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        guard let fileURL else {
+            hasPendingSave = false
+            return
+        }
+        if hasPendingSave {
+            dispatchPersist(to: fileURL, sync: true)
+        } else {
+            // 串行屏障：确保此前已经派发到后台队列的异步写入全部落盘完成。
+            ioQueue.sync {}
+        }
+    }
+
+    private func changed(immediate: Bool) {
+        if fileURL != nil {
+            hasPendingSave = true
+            if immediate {
+                flush()
+            } else {
+                scheduleSave()
+            }
+        }
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
-    /// 先写同目录下的 0600 临时文件再改名，文件在任何时刻都不会是别人可读的。
-    private func save() {
-        guard let fileURL else { return }
+    private func scheduleSave() {
+        pendingSaveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.enqueueAsyncSave()
+        }
+        pendingSaveWorkItem = work
+        if saveDebounceInterval <= 0 {
+            DispatchQueue.main.async(execute: work)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + saveDebounceInterval, execute: work)
+        }
+    }
+
+    private func enqueueAsyncSave() {
+        pendingSaveWorkItem = nil
+        guard hasPendingSave, let fileURL else { return }
+        dispatchPersist(to: fileURL, sync: false)
+    }
+
+    private func dispatchPersist(to fileURL: URL, sync: Bool) {
+        hasPendingSave = false
+        let snapshot = Document(version: Self.currentVersion, entries: entries, lastSessionTabURLs: lastSessionTabURLs)
+        let writeFile = writeFile
+        let task: @Sendable () -> Void = {
+            Self.writeDocument(snapshot, to: fileURL, using: writeFile)
+        }
+        if sync {
+            ioQueue.sync(execute: task)
+        } else {
+            ioQueue.async(execute: task)
+        }
+    }
+
+    private nonisolated static func writeDocument(
+        _ document: Document,
+        to fileURL: URL,
+        using writeFile: @Sendable (Data, URL) throws -> Void
+    ) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .deferredToDate
         encoder.outputFormatting = [.sortedKeys]
         do {
-            let data = try encoder.encode(Document(version: Self.currentVersion, entries: entries, lastSessionTabURLs: lastSessionTabURLs))
-            let directory = fileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let temporary = directory.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
-            guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporary.path])
-            }
-            guard rename(temporary.path, fileURL.path) == 0 else {
-                let code = errno
-                try? FileManager.default.removeItem(at: temporary)
-                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-            }
+            let data = try encoder.encode(document)
+            try writeFile(data, fileURL)
         } catch {
             FileHandle.standardError.write(Data("[history] 保存历史记录失败：\(error)\n".utf8))
+        }
+    }
+
+    /// 先写同目录下的 0600 临时文件再改名，文件在任何时刻都不会是别人可读的。
+    nonisolated static func writePrivateFileAtomically(_ data: Data, to fileURL: URL) throws {
+        let directory = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let temporary = directory.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
+        guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporary.path])
+        }
+        guard rename(temporary.path, fileURL.path) == 0 else {
+            let code = errno
+            try? FileManager.default.removeItem(at: temporary)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
     }
 }

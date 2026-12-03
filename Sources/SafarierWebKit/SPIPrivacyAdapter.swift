@@ -246,22 +246,33 @@ public struct SPIPrivacyAdapter: PrivacyProtectionAdapter {
     public var appliesSafariDataStoreDefaults: Bool { features.contains(.safariAPIs) }
 
     /// 4 参数导航决策回调交来的单次导航 WKWebpagePreferences（WebKit 从 defaultWebpagePreferences 复制来，平时已经带着）：
-    /// 像 Safari 的导航代理一样，开着高级隐私保护时在每次导航上确保四位都在。每次导航都走，已经齐了就不写、不记；
-    /// 写入后回读不一致或调用失败才记一条诊断（同样的内容只记一次）。
+    /// 像 Safari 的导航代理一样，开着高级隐私保护时在每次导航上确保四位都在。每次导航都走，已经齐了就不写、不记、
+    /// 也不构造无用的本地化诊断字符串；缺失或失败时直接复用本次读取结果完成补写与诊断，不重复读取。
     public func alignNavigationPreferences(_ preferences: WKWebpagePreferences) {
-        navigationPreferencesState(preferences)
+        guard features.contains(.fingerprintingProtections) else { return }
+        let read = SPIRuntimeBridge.getUInt(symbols.networkPolicyGetter, on: preferences)
+        if case .success(let current) = read,
+           current & Self.fingerprintingPolicyMask == Self.fingerprintingPolicyMask {
+            return
+        }
+        _ = completeNavigationPreferencesState(preferences, initialRead: read)
     }
 
     @discardableResult
     func navigationPreferencesState(_ preferences: NSObject) -> CapabilityState {
         guard features.contains(.fingerprintingProtections) else { return .notRequested }
+        let read = SPIRuntimeBridge.getUInt(symbols.networkPolicyGetter, on: preferences)
+        return completeNavigationPreferencesState(preferences, initialRead: read)
+    }
+
+    private func completeNavigationPreferencesState(_ preferences: NSObject, initialRead: Result<UInt, SPICallFailure>) -> CapabilityState {
         func failed(_ text: String, unsupported: Bool) -> CapabilityState {
             let message = L10n.text("afp.navigation：%@", text)
             if !diagnostics.entries.contains(message) { diagnostics.record(message) }
             return unsupported ? .unavailable(text) : .degraded(text)
         }
         let current: UInt
-        switch SPIRuntimeBridge.getUInt(symbols.networkPolicyGetter, on: preferences) {
+        switch initialRead {
         case .success(let value): current = value
         case .failure(let failure): return failed(L10n.text("单次导航读不到高级隐私保护位：%@", String(describing: failure)), unsupported: failure.isUnsupported)
         }

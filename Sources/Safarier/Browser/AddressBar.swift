@@ -11,14 +11,31 @@ final class AddressBar: NSView, NSTextFieldDelegate {
     /// 按 Esc 取消编辑之后调用（标签控制器把焦点还给网页）。
     var onCancel: (() -> Void)?
 
+    private enum Icons {
+        static let search = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: L10n.text("搜索"))
+        static let secure = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: L10n.text("安全连接"))
+        static let insecure = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: L10n.text("不安全"))
+        static let stop = NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.text("停止载入此页面"))
+        static let reload = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: L10n.text("重新载入此页面"))
+    }
+
+    private struct RenderedState: Equatable {
+        var url: URL?
+        var isLoading: Bool
+        var secure: Bool
+    }
+
     private let field = AddressTextField()
     private let securityIcon = NSImageView()
     private let reloadButton = NSButton()
     private let progress = ProgressLine()
     private let isPrivate: Bool
 
-    private(set) var url: URL?
-    private var isLoading = false
+    private var renderedState: RenderedState?
+
+    var url: URL? { renderedState?.url }
+    private var isLoading: Bool { renderedState?.isLoading ?? false }
+    var displayedText: String { field.stringValue }
 
     init(isPrivate: Bool) {
         self.isPrivate = isPrivate
@@ -45,11 +62,19 @@ final class AddressBar: NSView, NSTextFieldDelegate {
         field.cell?.isScrollable = true
         field.cell?.usesSingleLineMode = true
         field.delegate = self
-        field.placeholderString = L10n.text("搜索或输入网站名称")
+        field.textColor = isPrivate ? .white : .labelColor
+        field.alignment = .center
+        if isPrivate {
+            field.placeholderAttributedString = NSAttributedString(
+                string: L10n.text("搜索或输入网站名称"),
+                attributes: [.foregroundColor: NSColor(white: 1, alpha: 0.45), .font: field.font ?? .systemFont(ofSize: 13)]
+            )
+        } else {
+            field.placeholderString = L10n.text("搜索或输入网站名称")
+        }
         field.editingText = { [weak self] in self?.url?.absoluteString ?? "" }
         field.onPasteAndGo = { [weak self] text in
-            self?.window?.makeFirstResponder(nil)
-            self?.onSubmit?(text)
+            self?.submit(text)
         }
 
         reloadButton.isBordered = false
@@ -101,17 +126,32 @@ final class AddressBar: NSView, NSTextFieldDelegate {
     // MARK: - 状态
 
     func update(url: URL?, isLoading: Bool, progress value: Double, secure: Bool) {
-        self.url = url
-        self.isLoading = isLoading
+        updateProgress(value, isLoading: isLoading)
+        let next = RenderedState(url: url, isLoading: isLoading, secure: secure)
+        guard next != renderedState else { return }
+        let previous = renderedState
+        renderedState = next
+
+        if previous == nil || previous?.url != url || previous?.secure != secure {
+            let icon = Self.securityImage(for: url, secure: secure)
+            if securityIcon.image !== icon { securityIcon.image = icon }
+            let hidden = icon == nil
+            if securityIcon.isHidden != hidden { securityIcon.isHidden = hidden }
+        }
+        if (previous == nil || previous?.url != url), !field.isEditing {
+            refresh()
+        }
+        if previous == nil || previous?.isLoading != isLoading {
+            reloadButton.image = isLoading ? Icons.stop : Icons.reload
+            reloadButton.toolTip = isLoading ? L10n.text("停止载入此页面") : L10n.text("重新载入此页面")
+        }
+        let hideReload = url == nil && !isLoading
+        if reloadButton.isHidden != hideReload { reloadButton.isHidden = hideReload }
+    }
+
+    /// 仅更新加载进度条，不触碰图标、按钮和文本框。
+    func updateProgress(_ value: Double, isLoading: Bool) {
         progress.value = isLoading ? max(0.1, value) : 0
-        securityIcon.image = Self.securityImage(for: url, secure: secure)
-        securityIcon.isHidden = securityIcon.image == nil
-        if !field.isEditing { refresh() }
-        let symbol = isLoading ? "xmark" : "arrow.clockwise"
-        let description = isLoading ? L10n.text("停止载入此页面") : L10n.text("重新载入此页面")
-        reloadButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
-        reloadButton.toolTip = description
-        reloadButton.isHidden = url == nil && !isLoading
     }
 
     func focus() {
@@ -119,31 +159,31 @@ final class AddressBar: NSView, NSTextFieldDelegate {
     }
 
     private static func securityImage(for url: URL?, secure: Bool) -> NSImage? {
-        guard let scheme = url?.scheme?.lowercased() else { return NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: L10n.text("搜索")) }
+        guard let scheme = url?.scheme?.lowercased() else { return Icons.search }
         switch scheme {
-        case "https" where secure: return NSImage(systemSymbolName: "lock.fill", accessibilityDescription: L10n.text("安全连接"))
-        case "http", "https": return NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: L10n.text("不安全"))
+        case "https" where secure: return Icons.secure
+        case "http", "https": return Icons.insecure
         default: return nil
         }
     }
 
     /// 不编辑时只显示域名（去掉 www.），和 Safari 默认设置一样。
     private func refresh() {
-        let color: NSColor = isPrivate ? .white : .labelColor
-        field.textColor = color
-        field.alignment = .center
+        if field.alignment != .center { field.alignment = .center }
+        let nextText: String
         if let url, let host = url.host {
-            field.stringValue = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            nextText = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         } else {
-            field.stringValue = url?.absoluteString ?? ""
+            nextText = url?.absoluteString ?? ""
         }
-        if isPrivate {
-            field.placeholderAttributedString = NSAttributedString(
-                string: L10n.text("搜索或输入网站名称"),
-                attributes: [.foregroundColor: NSColor(white: 1, alpha: 0.45), .font: field.font ?? .systemFont(ofSize: 13)]
-            )
-        }
-        field.toolTip = url?.absoluteString
+        if field.stringValue != nextText { field.stringValue = nextText }
+        let nextTip = url?.absoluteString
+        if field.toolTip != nextTip { field.toolTip = nextTip }
+    }
+
+    private func submit(_ text: String) {
+        window?.makeFirstResponder(nil)
+        onSubmit?(text)
     }
 
     @objc private func reloadOrStop() {
@@ -155,9 +195,7 @@ final class AddressBar: NSView, NSTextFieldDelegate {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
-            let text = field.stringValue
-            window?.makeFirstResponder(nil)
-            onSubmit?(text)
+            submit(field.stringValue)
             return true
         case #selector(NSResponder.cancelOperation(_:)):
             window?.makeFirstResponder(nil)
@@ -235,16 +273,56 @@ final class AddressTextField: NSTextField {
     }
 }
 
-/// 地址栏底部的蓝色进度线。
+/// 地址栏底部的蓝色进度线：使用独立 CALayer 更新宽度，避免高频进度上报反复走 CPU draw(_:)。
 final class ProgressLine: NSView {
-    var value: Double = 0 {
-        didSet { needsDisplay = true }
+    private let fillLayer = CALayer()
+    private var _value: Double = 0
+
+    var value: Double {
+        get { _value }
+        set {
+            let clamped = max(0, min(1, newValue))
+            if abs(clamped - _value) < 0.005 && clamped != 0 && clamped != 1 { return }
+            guard clamped != _value else { return }
+            _value = clamped
+            updateFillLayer()
+        }
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard value > 0 else { return }
-        NSColor.controlAccentColor.setFill()
-        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: bounds.width * min(1, value), height: bounds.height), xRadius: 1, yRadius: 1).fill()
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        fillLayer.cornerRadius = 1
+        fillLayer.isHidden = true
+        layer?.addSublayer(fillLayer)
+        updateFillColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        updateFillLayer()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateFillColor()
+    }
+
+    private func updateFillColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            fillLayer.backgroundColor = NSColor.controlAccentColor.cgColor
+        }
+    }
+
+    private func updateFillLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fillLayer.isHidden = value <= 0
+        fillLayer.frame = NSRect(x: 0, y: 0, width: bounds.width * value, height: bounds.height)
+        CATransaction.commit()
     }
 }
 

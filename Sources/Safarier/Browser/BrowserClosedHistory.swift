@@ -130,7 +130,7 @@ struct ClosedItemStack: Equatable {
     }
 }
 
-/// 沿窗口响应链探测当前焦点的原生文本撤销动作（地址栏、查找栏的 NSTextView.undoManager 及网页 WKContentView 的 undo:）。
+/// 沿窗口响应链探测当前焦点的原生文本撤销动作（地址栏、查找栏的 NSTextView.undoManager 及网页内容视图的原生文本撤销 `undo:`）。
 @MainActor
 enum BrowserUndoRouter {
     @MainActor

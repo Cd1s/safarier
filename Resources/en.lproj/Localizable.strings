@@ -1035,3 +1035,18 @@
 "运行时已加载（配置已停用）" = "Loaded (disabled in config)";
 "正在加载扩展「%@」…" = "Loading extension “%@”…";
 "扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。" = "Disabled extension “%@” in config, but runtime unload failed: %@ (restart profile to apply).";
+
+"扩展「%@」请求额外权限" = "Extension “%@” Requests Additional Permissions";
+"拒绝" = "Deny";
+"扩展" = "Extension";
+"请求 API 权限：%@" = "Requested API permissions: %@";
+"请求访问网站：%@" = "Requested website access: %@";
+"指定网址" = "Specified URLs";
+"请求匹配网站范围：%@" = "Requested match patterns: %@";
+"--all 和 --profile 不能同时使用" = "--all and --profile cannot be used together";
+"--lines 必须是 1 到 2000 之间的整数" = "--lines must be an integer between 1 and 2000";
+"允许无痕访问" = "Private browsing allowed";
+"禁止在临时无痕环境运行" = "Disallow in Ephemeral/Private Profiles";
+"允许在临时无痕环境运行" = "Allow in Ephemeral/Private Profiles";
+"更多扩展操作" = "More extension actions";
+"已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and extensions, and refreshed the page.";

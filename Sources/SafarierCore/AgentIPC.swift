@@ -20,6 +20,7 @@ public enum AgentCommandAction: String, Codable, Equatable, Sendable {
     case tabNew
     case tabClose
     case reloadScripts
+    case reloadExtensions
 }
 
 public struct AgentRequest: Codable, Equatable, Sendable {

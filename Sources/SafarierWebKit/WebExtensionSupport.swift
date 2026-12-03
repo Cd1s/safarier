@@ -26,6 +26,9 @@ public protocol WebExtensionRuntimeProtocol: AnyObject {
     func load(_ record: SafarierExtensionRecord) async -> WebExtensionLoadState
     @discardableResult
     func unload(_ record: SafarierExtensionRecord) -> WebExtensionUnloadResult
+    @discardableResult
+    func reloadAll() async -> [UUID: WebExtensionLoadState]
+    func setInspectable(_ enabled: Bool)
 }
 
 /// 默认权限代理：仅信任扩展加载阶段由 manifest 显式授予的必需权限，运行时动态请求的额外/可选权限默认拒绝。
@@ -75,6 +78,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
     private let profileID: UUID
     private var contexts: [UUID: WKWebExtensionContext] = [:]
     private var operationGenerations: [UUID: UInt64] = [:]
+    private var inspectable = false
     private var loadTask: Task<Void, Never>?
     private let defaultDelegate = DefaultWebExtensionControllerDelegate()
 
@@ -119,8 +123,8 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
                 return states[record.id] ?? .pending
             }
             let context = WKWebExtensionContext(for: extensionObject)
-            context.isInspectable = false
-            context.hasAccessToPrivateData = false
+            context.isInspectable = inspectable
+            context.hasAccessToPrivateData = record.allowInPrivateBrowsing
 
             // 仅显式授予 manifest 中声明的必需权限与必需域名匹配模式，不默认授予 optional_* 或私有浏览数据访问。
             let permissions = extensionObject.requestedPermissions
@@ -139,7 +143,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             grantedPermissionCounts[record.id] = permissions.count
             grantedMatchPatternCounts[record.id] = matchPatterns.count
             states[record.id] = .loaded
-            Self.log("loaded \(record.name) v\(record.version) (mv\(Int(record.manifestVersion))): granted \(permissions.count) required permission(s), \(matchPatterns.count) match pattern(s), privateData=false")
+            Self.log("loaded \(record.name) v\(record.version) (mv\(Int(record.manifestVersion))): granted \(permissions.count) required permission(s), \(matchPatterns.count) match pattern(s), privateData=\(record.allowInPrivateBrowsing)")
             return .loaded
         } catch {
             guard operationGenerations[record.id] == gen else {
@@ -178,6 +182,36 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
         }
     }
 
+    public func setInspectable(_ enabled: Bool) {
+        inspectable = enabled
+        for context in contexts.values {
+            context.isInspectable = enabled
+        }
+    }
+
+    @discardableResult
+    public func reloadAll() async -> [UUID: WebExtensionLoadState] {
+        let currentIDs = Array(contexts.keys)
+        let records = (try? workspace.enabledExtensions(for: profileID)) ?? []
+        let allRecords = (try? workspace.extensionRecords()) ?? []
+        let byID = Dictionary(uniqueKeysWithValues: allRecords.map { ($0.id, $0) })
+        for id in currentIDs {
+            if let rec = byID[id] {
+                _ = unload(rec)
+            } else if let ctx = contexts[id] {
+                try? controller.unload(ctx)
+                contexts.removeValue(forKey: id)
+                states.removeValue(forKey: id)
+            }
+        }
+        var result: [UUID: WebExtensionLoadState] = [:]
+        for record in records {
+            result[record.id] = await load(record)
+        }
+        Self.log("reloaded \(records.count) extension(s) for profile \(profileID.uuidString)")
+        return result
+    }
+
     public func context(for id: UUID) -> WKWebExtensionContext? {
         contexts[id]
     }
@@ -191,7 +225,11 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
 
     private static func describe(_ error: Error) -> String {
         let nsError = error as NSError
-        return "error \(nsError.domain) code \(nsError.code)"
+        let detail = nsError.localizedDescription
+        if detail.isEmpty {
+            return "error \(nsError.domain) code \(nsError.code)"
+        }
+        return "error \(nsError.domain) code \(nsError.code): \(detail)"
     }
 }
 

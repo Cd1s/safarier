@@ -127,7 +127,10 @@ struct ProfileExtensionsScriptsSection: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(1)
                 }
-                Text(enabled ? L10n.text("当前环境已启用") : L10n.text("当前环境未启用"))
+                Text(
+                    (enabled ? L10n.text("当前环境已启用") : L10n.text("当前环境未启用"))
+                        + (ext.allowInPrivateBrowsing ? " · " + L10n.text("允许无痕访问") : "")
+                )
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -140,14 +143,21 @@ struct ProfileExtensionsScriptsSection: View {
             .toggleStyle(.switch)
             .controlSize(.small)
 
-            Button(role: .destructive) {
-                model.removeExtension(ext)
+            Menu {
+                Button(ext.allowInPrivateBrowsing ? L10n.text("禁止在临时无痕环境运行") : L10n.text("允许在临时无痕环境运行")) {
+                    model.setExtensionPrivateBrowsing(ext, allowed: !ext.allowInPrivateBrowsing)
+                }
+                Divider()
+                Button(L10n.text("卸载扩展"), role: .destructive) {
+                    model.removeExtension(ext)
+                }
             } label: {
-                Image(systemName: "trash")
+                Image(systemName: "ellipsis.circle")
                     .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderless)
-            .help("卸载扩展")
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("更多扩展操作")
         }
         .padding(.vertical, 2)
     }

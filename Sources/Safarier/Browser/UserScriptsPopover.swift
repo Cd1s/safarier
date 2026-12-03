@@ -538,9 +538,18 @@ final class UserScriptsPopoverController: NSViewController {
     @objc private func reloadAndRefreshClicked(_ sender: Any?) {
         guard let windowController, let session else { return }
         let count = session.reloadUserScripts().count
-        windowController.reloadPage(sender)
-        statusBannerText = L10n.text("已热重载 %lld 个油猴脚本并刷新当前页面。", count)
-        rebuildContent()
+        if let extRuntime = session.extensionRuntime {
+            Task { @MainActor [weak self, weak windowController] in
+                _ = await extRuntime.reloadAll()
+                windowController?.reloadPage(sender)
+                self?.statusBannerText = L10n.text("已热重载 %lld 个油猴脚本与扩展并刷新当前页面。", count)
+                self?.rebuildContent()
+            }
+        } else {
+            windowController.reloadPage(sender)
+            statusBannerText = L10n.text("已热重载 %lld 个油猴脚本并刷新当前页面。", count)
+            rebuildContent()
+        }
     }
 
     @objc private func openManagerClicked(_ sender: Any?) {

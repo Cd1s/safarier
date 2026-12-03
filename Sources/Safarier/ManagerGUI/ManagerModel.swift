@@ -958,6 +958,16 @@ extension ManagerModel {
         }
     }
 
+    func setExtensionPrivateBrowsing(_ ext: SafarierExtensionRecord, allowed: Bool) {
+        do {
+            try workspace.setExtensionPrivateBrowsing(ext.id, allowed: allowed)
+            reload()
+            ProfilesSyncNotification.post(scope: ProfilesSyncNotification.workspaceScope(for: workspace.root))
+        } catch {
+            report(L10n.text("更新扩展状态失败"), error)
+        }
+    }
+
     func removeExtension(_ ext: SafarierExtensionRecord) {
         do {
             _ = try workspace.removeExtension(id: ext.id)

@@ -472,6 +472,16 @@ final class AgentBridgeServer {
                     profileName: session.profile.name,
                     message: "reloaded \(loaded.count) userscript(s)"
                 )
+            case .reloadExtensions:
+                let states = await session.extensionRuntime?.reloadAll() ?? [:]
+                session.refreshOpenUserScriptsPopovers()
+                let loadedCount = states.values.filter { $0 == .loaded }.count
+                return AgentResponse(
+                    ok: true,
+                    profileID: session.profile.id.uuidString,
+                    profileName: session.profile.name,
+                    message: "reloaded \(loadedCount)/\(states.count) extension(s)"
+                )
             case .tabClose:
                 let controller = try resolveController(tab: request.tab)
                 controller.window.close()

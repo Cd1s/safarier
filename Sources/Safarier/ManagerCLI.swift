@@ -78,7 +78,7 @@ enum ManagerCLI {
             case ("sub", "nodes"): return try listNodes(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("device", "list"): return listDevices()
             case ("ext", "list"): return try listExtensions(workspace)
-            case ("ext", "add"): return try addExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("ext", "add"): return try addExtension(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--replace"]))
             case ("ext", "enable"): return try toggleExtension(workspace, try ParsedArguments(arguments.dropFirst(2)), enable: true)
             case ("ext", "disable"): return try toggleExtension(workspace, try ParsedArguments(arguments.dropFirst(2)), enable: false)
             case ("ext", "remove"): return try removeExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
@@ -342,7 +342,7 @@ enum ManagerCLI {
 
     private static func addExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let path = try args.positional(0, name: "PATH")
-        let record = try workspace.importExtension(from: URL(fileURLWithPath: path))
+        let record = try workspace.importExtension(from: URL(fileURLWithPath: path), replaceExisting: args.flag("--replace"))
         if let rawProfile = args.value("--profile") {
             let profile = try resolveProfile(workspace, rawProfile)
             try workspace.enableExtension(record.id, for: profile.id)
@@ -392,6 +392,9 @@ enum ManagerCLI {
     }
 
     private static func addUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
+        if args.flag("--all") && args.value("--profile") != nil {
+            throw CLIError(L10n.text("--all 和 --profile 不能同时使用"))
+        }
         let path = try args.positional(0, name: "PATH")
         let record = try workspace.importUserScript(from: URL(fileURLWithPath: path))
         if args.flag("--all") {
@@ -405,6 +408,9 @@ enum ManagerCLI {
     }
 
     private static func toggleUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments, enable: Bool) throws -> Int32 {
+        if args.flag("--all") && args.value("--profile") != nil {
+            throw CLIError(L10n.text("--all 和 --profile 不能同时使用"))
+        }
         let identifier = try args.positional(0, name: "NAME_OR_ID")
         let record = try workspace.resolveUserScript(identifier)
         if args.flag("--all") {
@@ -434,7 +440,15 @@ enum ManagerCLI {
 
     private static func showFeatureLogs(_ workspace: SafarierWorkspace, _ args: ParsedArguments, tag: String) throws -> Int32 {
         let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
-        let limit = Int(try numericOption(args, name: "--lines", defaultValue: 50, range: 1...2000))
+        let limit: Int
+        if let rawLines = args.value("--lines") {
+            guard let parsed = Int(rawLines), (1...2000).contains(parsed) else {
+                throw CLIError(L10n.text("--lines 必须是 1 到 2000 之间的整数"))
+            }
+            limit = parsed
+        } else {
+            limit = 50
+        }
         let logURL = workspace.runnerLogURL(for: profile.id)
         guard let content = try? String(contentsOf: logURL, encoding: .utf8) else {
             print(L10n.text("（暂无日志：%@）", logURL.path))
@@ -603,6 +617,16 @@ enum ManagerCLI {
             let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
             let response = try sendAgentRequest(workspace, profile: profile, request: AgentRequest(action: .reloadScripts))
             print(response.message ?? "reloaded")
+            return 0
+        case "reload-extensions":
+            let args = try ParsedArguments(arguments)
+            let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+            let response = try sendAgentRequest(
+                workspace,
+                profile: profile,
+                request: AgentRequest(action: .reloadExtensions)
+            )
+            print(response.message ?? "reloaded extensions")
             return 0
         default:
             throw CLIError(L10n.text(

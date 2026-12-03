@@ -319,6 +319,29 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         completionHandler(adapter, nil)
     }
 
+    private func confirmDynamicPermission(
+        extensionName: String,
+        detail: String,
+        in tab: (any WKWebExtensionTab)?,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        let hostWindow = (tab as? WebExtensionTabAdapter)?.controller?.window
+            ?? session.frontmostController?.window
+        guard let hostWindow, hostWindow.isVisible else {
+            completion(false)
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = L10n.text("扩展「%@」请求额外权限", extensionName)
+        alert.informativeText = detail
+        alert.addButton(withTitle: L10n.text("拒绝"))
+        alert.addButton(withTitle: L10n.text("允许"))
+        alert.beginSheetModal(for: hostWindow) { response in
+            completion(response == .alertSecondButtonReturn)
+        }
+    }
+
     func webExtensionController(
         _ controller: WKWebExtensionController,
         promptForPermissions permissions: Set<WKWebExtension.Permission>,
@@ -326,7 +349,16 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<WKWebExtension.Permission>, Date?) -> Void
     ) {
-        completionHandler([], nil)
+        guard !permissions.isEmpty else { completionHandler([], nil); return }
+        let name = extensionContext.webExtension.displayName ?? extensionContext.webExtension.displayShortName ?? L10n.text("扩展")
+        let list = permissions.map(\.rawValue).sorted().joined(separator: ", ")
+        confirmDynamicPermission(
+            extensionName: name,
+            detail: L10n.text("请求 API 权限：%@", list),
+            in: tab
+        ) { allowed in
+            completionHandler(allowed ? permissions : [], nil)
+        }
     }
 
     func webExtensionController(
@@ -336,7 +368,16 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<URL>, Date?) -> Void
     ) {
-        completionHandler([], nil)
+        guard !urls.isEmpty else { completionHandler([], nil); return }
+        let name = extensionContext.webExtension.displayName ?? extensionContext.webExtension.displayShortName ?? L10n.text("扩展")
+        let hosts = Set(urls.compactMap(\.host)).sorted().prefix(5).joined(separator: ", ")
+        confirmDynamicPermission(
+            extensionName: name,
+            detail: L10n.text("请求访问网站：%@", hosts.isEmpty ? L10n.text("指定网址") : hosts),
+            in: tab
+        ) { allowed in
+            completionHandler(allowed ? urls : [], nil)
+        }
     }
 
     func webExtensionController(
@@ -346,6 +387,15 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<WKWebExtension.MatchPattern>, Date?) -> Void
     ) {
-        completionHandler([], nil)
+        guard !matchPatterns.isEmpty else { completionHandler([], nil); return }
+        let name = extensionContext.webExtension.displayName ?? extensionContext.webExtension.displayShortName ?? L10n.text("扩展")
+        let patterns = matchPatterns.map(\.string).sorted().prefix(5).joined(separator: ", ")
+        confirmDynamicPermission(
+            extensionName: name,
+            detail: L10n.text("请求匹配网站范围：%@", patterns),
+            in: tab
+        ) { allowed in
+            completionHandler(allowed ? matchPatterns : [], nil)
+        }
     }
 }

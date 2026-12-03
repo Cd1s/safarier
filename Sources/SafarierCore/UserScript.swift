@@ -636,13 +636,9 @@ public extension SafarierWorkspace {
 
     @discardableResult
     func removeUserScript(_ identifierOrName: String) throws -> SafarierUserScriptRecord {
+        let target = try resolveUserScript(identifierOrName)
         var records = try userScriptRecords()
-        let index: Int
-        if let id = UUID(uuidString: identifierOrName), let found = records.firstIndex(where: { $0.id == id }) {
-            index = found
-        } else if let found = records.firstIndex(where: { $0.name.caseInsensitiveCompare(identifierOrName) == .orderedSame }) {
-            index = found
-        } else {
+        guard let index = records.firstIndex(where: { $0.id == target.id }) else {
             throw UserScriptError.scriptNotFound(identifierOrName)
         }
         let removed = records.remove(at: index)

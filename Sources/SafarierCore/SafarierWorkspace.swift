@@ -33,7 +33,7 @@ public struct SafarierWorkspace: Sendable {
     /// Imports an unpacked extension directory or an app-extension bundle's Resources directory.
     /// The copied resource is addressed by a generated ID; the source path is never persisted.
     @discardableResult
-    public func importExtension(from source: URL) throws -> SafarierExtensionRecord {
+    public func importExtension(from source: URL, replaceExisting: Bool = false) throws -> SafarierExtensionRecord {
         let resourceRoot = try Self.extensionResourceRoot(source)
         let manifestURL = resourceRoot.appendingPathComponent("manifest.json")
         let data = try Data(contentsOf: manifestURL)
@@ -48,8 +48,19 @@ public struct SafarierWorkspace: Sendable {
         }
         var records = try extensionRecords()
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if records.contains(where: { $0.name == name && $0.version == rawVersion }) {
-            throw WorkspaceError.extensionAlreadyInstalled(name)
+        if let existingIndex = records.firstIndex(where: { $0.name == name && $0.version == rawVersion }) {
+            guard replaceExisting else {
+                throw WorkspaceError.extensionAlreadyInstalled(name)
+            }
+            let existing = records[existingIndex]
+            let destination = extensionsDirectory.appendingPathComponent(existing.id.uuidString, isDirectory: true)
+            let staging = extensionsDirectory.appendingPathComponent("\(existing.id.uuidString).staging", isDirectory: true)
+            try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: staging)
+            try FileManager.default.copyItem(at: resourceRoot, to: staging)
+            _ = try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: staging, to: destination)
+            return existing
         }
         let id = UUID()
         let destination = extensionsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
@@ -77,6 +88,13 @@ public struct SafarierWorkspace: Sendable {
         var records = try extensionRecords()
         guard let index = records.firstIndex(where: { $0.id == id }) else { throw WorkspaceError.extensionNotFound(id) }
         records[index].enabledProfileIDs.remove(profileID)
+        try JSONDocumentStore<SafarierExtensionRecord>(fileURL: extensionsStoreURL).save(records)
+    }
+
+    public func setExtensionPrivateBrowsing(_ id: UUID, allowed: Bool) throws {
+        var records = try extensionRecords()
+        guard let index = records.firstIndex(where: { $0.id == id }) else { throw WorkspaceError.extensionNotFound(id) }
+        records[index].allowInPrivateBrowsing = allowed
         try JSONDocumentStore<SafarierExtensionRecord>(fileURL: extensionsStoreURL).save(records)
     }
 
@@ -249,12 +267,36 @@ public struct SafarierExtensionRecord: Codable, Equatable, Identifiable, Sendabl
     public let version: String
     public let manifestVersion: Double
     public var enabledProfileIDs: Set<UUID>
+    /// 是否允许该扩展访问临时无痕（ephemeral）环境的数据，默认关闭（与 Safari 默认安全策略一致）。
+    public var allowInPrivateBrowsing: Bool
 
-    public init(id: UUID = UUID(), name: String, version: String, manifestVersion: Double, enabledProfileIDs: Set<UUID> = []) {
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        version: String,
+        manifestVersion: Double,
+        enabledProfileIDs: Set<UUID> = [],
+        allowInPrivateBrowsing: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.version = version
         self.manifestVersion = manifestVersion
         self.enabledProfileIDs = enabledProfileIDs
+        self.allowInPrivateBrowsing = allowInPrivateBrowsing
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, version, manifestVersion, enabledProfileIDs, allowInPrivateBrowsing
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        version = try c.decode(String.self, forKey: .version)
+        manifestVersion = try c.decode(Double.self, forKey: .manifestVersion)
+        enabledProfileIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .enabledProfileIDs) ?? []
+        allowInPrivateBrowsing = try c.decodeIfPresent(Bool.self, forKey: .allowInPrivateBrowsing) ?? false
     }
 }

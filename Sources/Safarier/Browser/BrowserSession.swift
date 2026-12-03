@@ -14,6 +14,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     let outboundDescription: String
     let configuration: WKWebViewConfiguration
     let extensionRuntime: (any WebExtensionRuntimeProtocol)?
+    let userScriptRuntime: UserScriptRuntime?
+    private var webExtensionBridge: AnyObject?
     let device: MacDeviceModel?
     let isPrivate: Bool
     let accent: NSColor
@@ -54,6 +56,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     var onProfilesDidChange: (String) -> Void = { scope in
         ProfilesSyncNotification.post(scope: scope)
     }
+    /// 当前会话脚本热重载代数，用来判断已打开的页面是否在最近一次热重载之后才提交导航。
+    private(set) var userScriptReloadGeneration: UInt64 = 0
+    private var profilesSyncObserver: NSObjectProtocol?
 
     /// 和管理器里环境头像一样的配色（按 id 固定），方便认出窗口属于哪个环境。
     private static let palette: [NSColor] = [.systemBlue, .systemPurple, .systemPink, .systemOrange, .systemTeal, .systemGreen, .systemIndigo, .systemMint, .systemBrown]
@@ -75,6 +80,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.outboundDescription = outboundDescription
         self.configuration = output.configuration
         self.extensionRuntime = output.extensionRuntime
+        self.userScriptRuntime = output.userScriptRuntime
         self.report = output.report
         self.preparePopup = output.preparePopup
         self.prepareNavigationPreferences = output.prepareNavigationPreferences
@@ -99,6 +105,54 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.startPageDetails = details
         super.init()
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
+        self.userScriptRuntime?.onOpenTab = { [weak self] url, active in
+            guard let self else { return }
+            self.openTab(in: self.frontmostController, url: url, background: !active)
+        }
+        if #available(macOS 15.4, *), let runtime = self.extensionRuntime as? WebExtensionRuntime {
+            self.webExtensionBridge = WebExtensionSessionBridge(session: self, controller: runtime.controller)
+        }
+        startObservingProfilesSync()
+    }
+
+    deinit {
+        if let profilesSyncObserver {
+            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
+        }
+    }
+
+    func startObservingProfilesSync() {
+        stopObservingProfilesSync()
+        profilesSyncObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ProfilesSyncNotification.notificationName,
+            object: ProfilesSyncNotification.workspaceScope(for: workspace.root),
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshOpenUserScriptsPopovers()
+            }
+        }
+    }
+
+    func stopObservingProfilesSync() {
+        if let profilesSyncObserver {
+            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
+            self.profilesSyncObserver = nil
+        }
+    }
+
+    @discardableResult
+    func reloadUserScripts() -> [SafarierUserScriptRecord] {
+        let loaded = userScriptRuntime?.reload() ?? []
+        userScriptReloadGeneration &+= 1
+        refreshOpenUserScriptsPopovers()
+        return loaded
+    }
+
+    func refreshOpenUserScriptsPopovers() {
+        for controller in controllers {
+            controller.refreshUserScriptsPopoverIfShown()
+        }
     }
 
     // MARK: - 窗口与标签
@@ -223,6 +277,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             for line in report.lines() { print("[capability] \(line)") }
         }
         controllers.append(controller)
+        if #available(macOS 15.4, *), let bridge = webExtensionBridge as? WebExtensionSessionBridge {
+            bridge.registerController(controller)
+        }
         if !downloads.items.isEmpty { controller.downloadsChanged() }
         return controller
     }
@@ -312,7 +369,22 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     var openControllers: [BrowserWindowController] { controllers }
 
     func controllerClosed(_ controller: BrowserWindowController) {
+        if #available(macOS 15.4, *), let bridge = webExtensionBridge as? WebExtensionSessionBridge {
+            bridge.unregisterController(controller)
+        }
         controllers.removeAll { $0 === controller }
+    }
+
+    func notifyExtensionTabActivated(_ controller: BrowserWindowController) {
+        if #available(macOS 15.4, *), let bridge = webExtensionBridge as? WebExtensionSessionBridge {
+            bridge.notifyTabActivated(controller)
+        }
+    }
+
+    func notifyExtensionTabChanged(url: Bool = false, title: Bool = false, loading: Bool = false, for controller: BrowserWindowController) {
+        if #available(macOS 15.4, *), let bridge = webExtensionBridge as? WebExtensionSessionBridge {
+            bridge.notifyTabPropertiesChanged(url: url, title: title, loading: loading, for: controller)
+        }
     }
 
     // MARK: - 最近关闭的标签
@@ -702,6 +774,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     func applicationWillTerminate(_ notification: Notification) {
         // ⌘Q 时窗口都还开着：记下全部标签。关掉最后一个窗口时已经在关窗口那里记过了。
         if !controllers.isEmpty { saveLastSession(openTabURLs) }
+        userScriptRuntime?.stop()
         stopAgentBridge()
         RunnerMain.stopSingbox()
     }

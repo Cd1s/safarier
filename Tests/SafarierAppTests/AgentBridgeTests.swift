@@ -188,6 +188,18 @@ final class AgentBridgeTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
+    func testEvalPageReadsPageGlobalsWithoutInstallingAgentHelpers() throws {
+        _ = try loadFixture("<script>window.__exampleUserScript = { version: '1.9.2' };</script>")
+        let script = """
+        return [window.__exampleUserScript?.version ?? null, typeof safarier];
+        """
+        let isolated = try send(AgentRequest(action: .eval, script: script))
+        XCTAssertEqual(isolated.evalResultJSON, #"[null,"object"]"#)
+
+        let page = try send(AgentRequest(action: .evalPage, script: script))
+        XCTAssertEqual(page.evalResultJSON, #"["1.9.2","undefined"]"#)
+    }
+
     func testControlledFormNativeSetterEditableAndCancellation() throws {
         _ = try loadFixture("""
         <input id="controlled"><textarea id="area"></textarea><select id="choice"><option>a</option><option>b</option></select>

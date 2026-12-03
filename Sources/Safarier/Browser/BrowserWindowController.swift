@@ -7,7 +7,7 @@ import SafarierWebKit
 /// 标签概览都是系统现成的；只有一个标签时不显示标签栏，和 Safari 的「分离」布局一样。
 @MainActor
 final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSToolbarItemValidation,
-    NSMenuItemValidation, NSSharingServicePickerToolbarItemDelegate, WKNavigationDelegate, WKUIDelegate, BrowserActions {
+    NSMenuItemValidation, NSSharingServicePickerToolbarItemDelegate, NSPopoverDelegate, WKNavigationDelegate, WKUIDelegate, BrowserActions {
     /// 统一工具栏（标题栏 + 工具栏）的高度。真 Safari 单标签窗口实测 outerHeight − innerHeight = 52。
     static let chromeHeight: CGFloat = 52
     /// Safari 的缩放档位。
@@ -27,6 +27,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private var observations: [NSKeyValueObservation] = []
     private var downloadsPopover: NSPopover?
     private var privacyReportPopover: NSPopover?
+    private var userScriptsPopover: NSPopover?
+    private var userScriptsPopoverController: UserScriptsPopoverController?
+    private var lastPopoverURL: URL?
+    private(set) var committedScriptGeneration: UInt64 = 0
     /// 当前显示的是我们自己的出错页时，记下原本要打开的网址（重新载入时重试它）。
     private(set) var failedURL: URL?
     /// 主框架这次导航要去的网址（导航决策时记下，服务器重定向后更新，提交后清空）。
@@ -71,6 +75,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         static let forward = NSToolbarItem.Identifier("forward")
         static let privacyReport = NSToolbarItem.Identifier("privacyReport")
         static let address = NSToolbarItem.Identifier("address")
+        static let userScripts = NSToolbarItem.Identifier("userScripts")
         static let share = NSToolbarItem.Identifier("share")
         static let downloads = NSToolbarItem.Identifier("downloads")
         static let newTab = NSToolbarItem.Identifier("newTab")
@@ -89,6 +94,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             backing: .buffered,
             defer: false
         )
+        self.committedScriptGeneration = session.userScriptReloadGeneration
         super.init()
         buildWindow(contentSize: contentSize)
         observe()
@@ -169,9 +175,21 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     private func observe() {
         observations = [
-            webView.observe(\.url, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
-            webView.observe(\.title, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.titleChanged() } },
-            webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
+            webView.observe(\.url, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                guard let self else { return }
+                self.updateState()
+                self.session.notifyExtensionTabChanged(url: true, for: self)
+            } },
+            webView.observe(\.title, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                guard let self else { return }
+                self.titleChanged()
+                self.session.notifyExtensionTabChanged(title: true, for: self)
+            } },
+            webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                guard let self else { return }
+                self.updateState()
+                self.session.notifyExtensionTabChanged(loading: true, for: self)
+            } },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.hasOnlySecureContent, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.window.toolbar?.validateVisibleItems() } },
@@ -207,6 +225,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         startPage.isHidden = showingHistory || isPopup || inspectorDismissedStartPage || url != nil || (webView.isLoading && !showingHome)
         addressBar.update(url: url, isLoading: webView.isLoading && !showingHome, progress: webView.estimatedProgress, secure: webView.hasOnlySecureContent)
         updateTitle()
+        if userScriptsPopover?.isShown == true, lastPopoverURL != url {
+            refreshUserScriptsPopoverIfShown()
+        }
+    }
+
+    func refreshUserScriptsPopoverIfShown() {
+        guard let popover = userScriptsPopover, popover.isShown else { return }
+        lastPopoverURL = displayURL
+        userScriptsPopoverController?.rebuildContent()
     }
 
     /// 标签上显示网页标题；没有标题时显示域名，和 Safari 一样。
@@ -415,11 +442,22 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             do {
                 let record = try self.session.workspace.importExtension(from: url)
                 try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
-                Task { @MainActor in
+                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
                     if let runtime = self.session.extensionRuntime {
-                        await runtime.load(record)
-                        self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
+                        let state = await runtime.load(record)
+                        self.userScriptsPopoverController?.rebuildContent()
+                        switch state {
+                        case .loaded:
+                            self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
+                        case .failed(let reason):
+                            self.presentExtensionMessage(L10n.text("扩展加载失败：%@（%@）", record.name, reason))
+                        case .pending:
+                            self.presentExtensionMessage(L10n.text("扩展正在加载：%@", record.name))
+                        }
                     } else {
+                        self.userScriptsPopoverController?.rebuildContent()
                         self.presentExtensionMessage(L10n.text("已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。", record.name))
                     }
                 }
@@ -430,21 +468,45 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     @objc func manageExtensions(_ sender: Any?) {
-        do {
-            let records = try session.workspace.extensionRecords()
-            let enabled = Set(try session.workspace.enabledExtensions(for: session.profile.id).map(\.id))
-            let text = records.isEmpty ? L10n.text("当前没有已安装扩展。") : records.map { record in
-                L10n.text("%@ %@ — %@", record.name, record.version, enabled.contains(record.id) ? L10n.text("已启用") : L10n.text("未启用"))
-            }.joined(separator: "\n")
-            presentExtensionMessage(text)
-        } catch {
-            presentExtensionMessage(L10n.text("无法读取扩展列表：%@", error.localizedDescription))
+        showUserScriptsPopover(sender)
+    }
+
+    @objc func loadUserScript(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = L10n.text("加载油猴脚本")
+        panel.message = L10n.text("选择包含 ==UserScript== 元数据的 .user.js 脚本文件")
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            do {
+                let record = try self.session.workspace.importUserScript(from: url)
+                try self.session.workspace.enableUserScript(record.id, for: self.session.profile.id)
+                _ = self.session.reloadUserScripts()
+                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
+                self.presentUserScriptMessage(L10n.text("已加载油猴脚本：%@ %@（刷新网页后生效）", record.name, record.version))
+            } catch {
+                self.presentUserScriptMessage(L10n.text("油猴脚本加载失败：%@", error.localizedDescription))
+            }
         }
+    }
+
+    @objc func manageUserScripts(_ sender: Any?) {
+        showUserScriptsPopover(sender)
     }
 
     private func presentExtensionMessage(_ text: String) {
         let alert = NSAlert()
         alert.messageText = L10n.text("Safarier 扩展")
+        alert.informativeText = text
+        alert.addButton(withTitle: L10n.text("好"))
+        alert.beginSheetModal(for: window)
+    }
+
+    private func presentUserScriptMessage(_ text: String) {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("Safarier 油猴脚本")
         alert.informativeText = text
         alert.addButton(withTitle: L10n.text("好"))
         alert.beginSheetModal(for: window)
@@ -858,6 +920,38 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         privacyReportPopover = popover
     }
 
+    @objc func showUserScriptsPopover(_ sender: Any?) {
+        if let popover = userScriptsPopover, popover.isShown {
+            popover.performClose(sender)
+            userScriptsPopover = nil
+            userScriptsPopoverController = nil
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        let controller = UserScriptsPopoverController(windowController: self)
+        popover.contentViewController = controller
+        lastPopoverURL = displayURL
+        if let view = sender as? NSView {
+            popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.userScripts }) {
+            popover.show(relativeTo: item)
+        } else {
+            popover.show(relativeTo: addressBar.bounds, of: addressBar, preferredEdge: .minY)
+        }
+        userScriptsPopover = popover
+        userScriptsPopoverController = controller
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if (notification.object as? NSPopover) === userScriptsPopover {
+            userScriptsPopover = nil
+            userScriptsPopoverController = nil
+            lastPopoverURL = nil
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(goBack(_:)): return webView.canGoBack && !arrowKeyWhileEditing(item)
@@ -907,7 +1001,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace, Item.share, Item.newTab, Item.tabOverview]
+        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace, Item.userScripts, Item.share, Item.newTab, Item.tabOverview]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -936,6 +1030,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             item.label = L10n.text("地址")
             item.visibilityPriority = .high
             return item
+        case Item.userScripts:
+            return button(identifier, symbol: "puzzlepiece.extension", label: L10n.text("油猴脚本与扩展"), action: #selector(showUserScriptsPopover(_:)))
         case Item.share:
             let item = NSSharingServicePickerToolbarItem(itemIdentifier: identifier)
             item.delegate = self
@@ -972,6 +1068,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func windowDidBecomeKey(_ notification: Notification) {
         focusAddressIfWanted()
+        session.notifyExtensionTabActivated(self)
     }
 
     /// 只有空白的新标签 / 新窗口才把焦点放进地址栏；网页打开的视图、已经开始载入的标签不抢焦点。
@@ -1018,6 +1115,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func windowWillClose(_ notification: Notification) {
+        userScriptsPopover?.close()
+        userScriptsPopover = nil
+        userScriptsPopoverController = nil
+        lastPopoverURL = nil
         addStartupTabSheet?.dismiss(result: nil)
         addStartupTabSheet = nil
         dismissStartupTabToast()
@@ -1259,8 +1360,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
         committedURL = webView.url
+        committedScriptGeneration = session.userScriptReloadGeneration
         pendingNavigationURL = nil
         isLoadingErrorPage = false
+        refreshUserScriptsPopoverIfShown()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

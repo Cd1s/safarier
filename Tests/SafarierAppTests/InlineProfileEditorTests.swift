@@ -138,6 +138,24 @@ final class InlineProfileEditorTests: XCTestCase {
         XCTAssertEqual(model.selection, .profile(profile.id))
     }
 
+    func testSwitchingExistingProfileToDirectResetsFollowProxyRegion() {
+        let proxyID = UUID()
+        let original = Profile(name: "Bound", mode: .persistent, proxyID: proxyID,
+                               followProxyLanguages: true, followProxyTimeZone: true)
+        var values = ProfileEditorValues(original: original)
+        values.outboundKind = .direct
+        XCTAssertThrowsError(try values.profile(original: original), "切到直连后仍跟随代理会被拒绝")
+        values.resetFollowProxyRegion()
+        XCTAssertEqual(values.languageSource, .system)
+        XCTAssertEqual(values.timeZoneSource, .system)
+        XCTAssertNoThrow(try values.profile(original: original))
+
+        var custom = ProfileEditorValues(original: original)
+        custom.languageSource = .custom
+        custom.resetFollowProxyRegion()
+        XCTAssertEqual(custom.languageSource, .custom, "自定义的不动")
+    }
+
     func testInlineEditPreservesChainedProxyAndConnectionPath() async throws {
         let entry = ProxySettings(name: "Entry", kind: .socks5, host: "192.0.2.1", port: 1080)
         let exit = ProxySettings(name: "Exit", kind: .httpConnect, host: "192.0.2.2", port: 8080, upstream: .proxy(entry.id))

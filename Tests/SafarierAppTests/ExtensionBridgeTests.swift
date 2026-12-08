@@ -1,0 +1,487 @@
+import XCTest
+import AppKit
+import Network
+import WebKit
+import SafarierCore
+import SafarierWebKit
+@testable import Safarier
+
+/// 扩展看到的标签和窗口要跟浏览器一致，扩展的操作也不能打乱用户当前的标签。
+@MainActor
+final class ExtensionBridgeTests: XCTestCase {
+    private var root: URL!
+    private var session: BrowserSession?
+
+    override func setUp() async throws {
+        _ = NSApplication.shared
+        // Short path: the Agent socket lives under the workspace and Unix socket paths are limited in length.
+        root = URL(fileURLWithPath: "/tmp/safarier-ext-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    }
+
+    override func tearDown() async throws {
+        session?.stopAgentBridge()
+        for controller in session?.openControllers ?? [] { controller.window.close() }
+        session = nil
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func spin(until condition: () -> Bool, timeout: TimeInterval = 5) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    }
+
+    @available(macOS 15.4, *)
+    private func makeSession(background: String? = nil, settle: Bool = true, hostPermissions: Bool = false) async throws -> (BrowserSession, WebExtensionBridge, WKWebExtensionContext?, SafarierWorkspace, Profile) {
+        let workspace = SafarierWorkspace(root: root.appendingPathComponent("store", isDirectory: true))
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let hosts = hostPermissions ? #","host_permissions":["http://127.0.0.1/*"]"# : ""
+        let manifest = background == nil
+            ? #"{"manifest_version":3,"name":"Tabs","version":"1","permissions":["tabs"]\#(hosts)}"#
+            : #"{"manifest_version":3,"name":"Tabs","version":"1","permissions":["tabs"]\#(hosts),"background":{"service_worker":"background.js"}}"#
+        try Data(manifest.utf8).write(to: source.appendingPathComponent("manifest.json"))
+        if let background { try Data(background.utf8).write(to: source.appendingPathComponent("background.js")) }
+        let profile = Profile(name: "tabs", mode: .ephemeral)
+        try workspace.profiles.insert(profile)
+        let record = try workspace.importExtension(from: source)
+        try workspace.enableExtension(record.id, for: profile.id, consentedTo: try workspace.extensionPermissions(for: record))
+        let choice = SafarierWebKitInfo.userAgentSafariVersion(loadedWebKit: "20621.3.11.11.3", installedSafari: "27.0", safariStagedWebKit: "20625.1.29.18.28")
+        let factory = WebViewConfigurationFactory(credentials: InMemoryCredentialStore(), userAgentVersion: choice, extensionWorkspace: workspace)
+        let output = try factory.make(profile: profile, proxy: nil, processLanguages: [])
+        let runtime = try XCTUnwrap(output.extensionRuntime as? WebExtensionRuntime)
+        if settle { await runtime.waitUntilSettled() }
+        let session = BrowserSession(profile: profile, output: output, outboundDescription: "直连", diagnostics: SPIDiagnostics(), workspace: workspace)
+        self.session = session
+        let bridge = try XCTUnwrap(session.extensionHooks as? WebExtensionBridge)
+        return (session, bridge, runtime.contexts[record.id], workspace, profile)
+    }
+
+    /// The extension itself calls `tabs.create({windowId, active: false})` while the window's second tab is selected:
+    /// the new tab joins that window and the user stays on the selected tab.
+    func testExtensionBackgroundTabKeepsTheSelectedTab() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let script = """
+        const api = globalThis.browser ?? globalThis.chrome;
+        let done = false;
+        setInterval(async () => {
+          if (done) return;
+          for (const w of await api.windows.getAll({ populate: true })) {
+            if (w.tabs && w.tabs.length === 2 && w.tabs[1].active) {
+              done = true;
+              await api.tabs.create({ windowId: w.id, active: false, url: 'about:blank' });
+            }
+          }
+        }, 100);
+        """
+        let (session, _, _, _, _) = try await makeSession(background: script)
+        let first = session.openWindow(url: nil, background: true)
+        let second = session.openTab(in: first, url: nil)
+        XCTAssertTrue(first.window.tabGroup?.selectedWindow === second.window)
+        spin(until: { session.openControllers.count == 3 })
+        XCTAssertEqual(session.openControllers.count, 3, "the extension did not open its tab")
+        XCTAssertEqual(first.window.tabGroup?.windows.count, 3, "the new tab joins the extension's window")
+        XCTAssertTrue(first.window.tabGroup?.selectedWindow === second.window, "the user's selected tab must not change")
+    }
+
+    /// Closing a tab is reported as a removal only; the tabs after it shift but did not move.
+    func testClosingATabReportsNoMoves() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, bridge, _, _, _) = try await makeSession()
+        var moves: [(BrowserWindowController, Int)] = []
+        bridge.onTabMoved = { moves.append(($0, $1)) }
+        let a = session.openWindow(url: nil, background: true)
+        let b = session.openTab(in: a, url: nil)
+        let c = session.openTab(in: a, url: nil)
+        a.window.close()
+        bridge.tabActivated(b)
+        bridge.tabActivated(c)
+        spin(until: { false }, timeout: 1.3)
+        XCTAssertTrue(moves.isEmpty, "unexpected moves: \(moves.map(\.1))")
+    }
+
+    /// Dragging a tab into another window, without the window becoming key: the periodic check reports the move
+    /// and closes the emptied window for the extension.
+    func testMovingTabIntoAnotherWindowUpdatesExtensionWindows() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, bridge, context, _, _) = try await makeSession()
+        let context_ = try XCTUnwrap(context)
+        var moves: [(BrowserWindowController, Int)] = []
+        bridge.onTabMoved = { moves.append(($0, $1)) }
+        let left = session.openWindow(url: nil, background: true)
+        let right = session.openWindow(url: nil, background: true)
+        XCTAssertEqual(context_.openWindows.count, 2)
+
+        left.window.addTabbedWindow(right.window, ordered: .above)
+        spin(until: { context_.openWindows.count == 1 }, timeout: 3)
+        XCTAssertEqual(context_.openWindows.count, 1, "the window that lost its only tab is closed for the extension")
+        XCTAssertEqual(moves.count, 1)
+        XCTAssertTrue(moves.first?.0 === right)
+        XCTAssertEqual(moves.first?.1, 0)
+        let merged = try XCTUnwrap(context_.openWindows.first)
+        XCTAssertEqual(merged.tabs?(for: context_).count, 2)
+        XCTAssertTrue((bridge.tab(for: right).window(for: context_) as AnyObject?) === (merged as AnyObject))
+    }
+
+    /// Background script that keeps its own copy of every window's tab order purely from tab events, the way a real
+    /// extension does, and reports each event plus (every 150 ms) that copy next to the actual order from `tabs.query`.
+    private static func eventScript(port: UInt16) -> String {
+        """
+        const api = globalThis.browser ?? globalThis.chrome;
+        let chain = Promise.resolve();
+        const report = (e) => { chain = chain.then(() => fetch('http://127.0.0.1:\(port)/e?d=' + encodeURIComponent(JSON.stringify(e))).catch(() => {})); };
+        const urls = new Map();
+        const replay = new Map();
+        const list = (w) => { if (!replay.has(w)) replay.set(w, []); return replay.get(w); };
+        const name = (id) => (urls.get(id) || '').split('/').pop();
+        const drop = (w, id) => { const l = list(w); const i = l.indexOf(id); if (i >= 0) l.splice(i, 1); };
+        api.tabs.onCreated.addListener((t) => { urls.set(t.id, t.url); list(t.windowId).splice(t.index, 0, t.id); });
+        api.tabs.onUpdated.addListener((id, change, t) => { if (t.url) urls.set(id, t.url); });
+        api.tabs.onRemoved.addListener((id, info) => { drop(info.windowId, id); report({ type: 'removed', tab: name(id), window: info.windowId }); });
+        api.tabs.onMoved.addListener((id, info) => {
+          if (list(info.windowId)[info.fromIndex] !== id) report({ type: 'mismatch', tab: name(id), from: info.fromIndex });
+          drop(info.windowId, id); list(info.windowId).splice(info.toIndex, 0, id);
+          report({ type: 'moved', tab: name(id), from: info.fromIndex, to: info.toIndex, window: info.windowId });
+        });
+        api.tabs.onDetached.addListener((id, info) => { drop(info.oldWindowId, id); report({ type: 'detached', tab: name(id), window: info.oldWindowId, position: info.oldPosition }); });
+        api.tabs.onAttached.addListener((id, info) => { list(info.newWindowId).splice(info.newPosition, 0, id); report({ type: 'attached', tab: name(id), window: info.newWindowId, position: info.newPosition }); });
+        api.windows.onCreated.addListener((w) => report({ type: 'windowCreated', window: w.id }));
+        api.windows.onRemoved.addListener((w) => { replay.delete(w); report({ type: 'windowRemoved', window: w }); });
+        setInterval(async () => {
+          const actual = {}, replayed = {};
+          for (const t of await api.tabs.query({})) { urls.set(t.id, t.url); (actual[t.windowId] ||= [])[t.index] = name(t.id); }
+          for (const [w, ids] of replay) if (ids.length) replayed[w] = ids.map(name);
+          report({ type: 'state', actual, replayed });
+        }, 150);
+        """
+    }
+
+    /// Opens `names` as tabs of one window (first name first) at URLs the extension may read.
+    private func openTabs(_ names: [String], port: UInt16, in session: BrowserSession) -> [String: BrowserWindowController] {
+        var tabs: [String: BrowserWindowController] = [:]
+        var previous: BrowserWindowController?
+        for name in names {
+            let url = URL(string: "http://127.0.0.1:\(port)/\(name)")
+            let opened = previous.map { session.openTab(in: $0, url: url, background: true) } ?? session.openWindow(url: url, background: true)
+            tabs[name] = opened
+            previous = opened
+        }
+        spin(until: { tabs.values.allSatisfy { $0.webView.url != nil } })
+        return tabs
+    }
+
+    private func order(of tabs: [String: BrowserWindowController], in window: NSWindow) -> [String] {
+        (window.tabGroup?.windows ?? [window]).compactMap { w in tabs.first { $0.value.window === w }?.key }
+    }
+
+    /// Waits until the extension's own replay of tab events matches `expected` (actual order per window) and
+    /// returns the events received since `recorder` was last reset.
+    @discardableResult
+    private func settle(_ recorder: EventRecorder, expected: [[String]]) throws -> [[String: Any]] {
+        func matches(_ state: [String: Any]) -> Bool {
+            guard let actual = state["actual"] as? [String: [String]], let replayed = state["replayed"] as? [String: [String]] else { return false }
+            return Set(actual.values) == Set(expected) && actual == replayed
+        }
+        spin(until: { recorder.events.last { $0["type"] as? String == "state" }.map(matches) ?? false }, timeout: 8)
+        let last = try XCTUnwrap(recorder.events.last { $0["type"] as? String == "state" })
+        XCTAssertTrue(matches(last), "extension replay does not match the browser: \(last)")
+        return recorder.events.filter { $0["type"] as? String != "state" }
+    }
+
+    /// The move algorithm: an adjacent swap is reported for whichever tab was dragged, inserting or closing tabs is
+    /// never a move, and for every reordering of four tabs (with any dragged tab or none) replaying the reported
+    /// moves in order, as an extension does, gives the new order.
+    func testMovesNameTheDraggedTabAndReplayExactly() throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let ids = (0..<5).map { _ in NSObject() }
+        let a = ObjectIdentifier(ids[0]), b = ObjectIdentifier(ids[1]), c = ObjectIdentifier(ids[2]), d = ObjectIdentifier(ids[3])
+        let x = ObjectIdentifier(ids[4])
+        func summary(_ moves: [(tab: ObjectIdentifier, from: Int, to: Int)]) -> [String] {
+            moves.map { "\($0.tab == a ? "A" : $0.tab == b ? "B" : $0.tab == c ? "C" : "D") \($0.from)→\($0.to)" }
+        }
+        XCTAssertEqual(summary(WebExtensionBridge.moves(from: [a, b, c], to: [b, a, c], preferring: a)), ["A 0→1"])
+        XCTAssertEqual(summary(WebExtensionBridge.moves(from: [a, b, c], to: [b, a, c], preferring: b)), ["B 1→0"])
+        XCTAssertTrue(WebExtensionBridge.moves(from: [a, b, c], to: [b, c], preferring: nil).isEmpty, "closing A is not a move")
+        XCTAssertTrue(WebExtensionBridge.moves(from: [a, b, c], to: [a, x, b, c], preferring: x).isEmpty, "opening X is not a move")
+
+        func permutations(_ items: [ObjectIdentifier]) -> [[ObjectIdentifier]] {
+            items.count <= 1 ? [items] : items.indices.flatMap { i -> [[ObjectIdentifier]] in
+                var rest = items
+                let head = rest.remove(at: i)
+                return permutations(rest).map { [head] + $0 }
+            }
+        }
+        let old = [a, b, c, d]
+        for new in permutations(old) {
+            for mover in [nil, a, b, c, d] {
+                var replayed = old
+                for move in WebExtensionBridge.moves(from: old, to: new, preferring: mover) {
+                    XCTAssertEqual(replayed[move.from], move.tab)
+                    replayed.remove(at: move.from)
+                    replayed.insert(move.tab, at: move.to)
+                }
+                XCTAssertEqual(replayed, new)
+            }
+        }
+    }
+
+    /// A drag that only one tab can explain (A to the end) reaches the extension as exactly that move, and the
+    /// extension's replay matches the browser.
+    func testSingleDragReachesTheExtension() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, _, _, _) = try await makeSession(background: Self.eventScript(port: port), hostPermissions: true)
+        let tabs = openTabs(["A", "B", "C"], port: port, in: session)
+        try settle(recorder, expected: [["A", "B", "C"]])
+        recorder.reset()
+        tabs["B"]!.window.addTabbedWindow(tabs["A"]!.window, ordered: .above)
+        let order = order(of: tabs, in: tabs["B"]!.window)
+        XCTAssertEqual(order, ["B", "C", "A"])
+        let events = try settle(recorder, expected: [order])
+        XCTAssertEqual(events.map(Self.describe), ["moved A 0→2"])
+    }
+
+    /// Two drags in separate event-loop turns are reported step by step and replay to the real order.
+    func testSuccessiveDragsReplayToTheRealOrder() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, _, _, _) = try await makeSession(background: Self.eventScript(port: port), hostPermissions: true)
+        let tabs = openTabs(["A", "B", "C", "D"], port: port, in: session)
+        try settle(recorder, expected: [["A", "B", "C", "D"]])
+        recorder.reset()
+        // Each step is checked on its own: the extension's replay of that step's events must match the browser.
+        var reported = 0
+        for (anchor, dragged) in [("D", "A"), ("A", "B"), ("C", "D")] {
+            let before = order(of: tabs, in: tabs["A"]!.window)
+            tabs[anchor]!.window.addTabbedWindow(tabs[dragged]!.window, ordered: .above)
+            let after = order(of: tabs, in: tabs["A"]!.window)
+            let events = try settle(recorder, expected: [after])
+            let moves = events.filter { $0["type"] as? String == "moved" }
+            if before != after { XCTAssertFalse(moves.isEmpty, "\(before) → \(after) was not reported") }
+            reported += moves.count
+            recorder.reset()
+        }
+        XCTAssertGreaterThan(reported, 0)
+    }
+
+    /// Merging a window into another and splitting the tab out again: detach/attach with the right windows and
+    /// positions, a window removed and a window created, and no tab in the other window reported as moved.
+    func testMergeAndSplitReportDetachAndAttach() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, _, _, _) = try await makeSession(background: Self.eventScript(port: port), hostPermissions: true)
+        var tabs = openTabs(["A", "B"], port: port, in: session)
+        let other = openTabs(["D"], port: port, in: session)
+        tabs.merge(other) { $1 }
+        try settle(recorder, expected: [["A", "B"], ["D"]])
+        let windowIDs = try XCTUnwrap(recorder.events.last { $0["type"] as? String == "state" }?["actual"] as? [String: [String]])
+        let left = try XCTUnwrap(windowIDs.first { $0.value == ["A", "B"] }?.key)
+        let right = try XCTUnwrap(windowIDs.first { $0.value == ["D"] }?.key)
+        recorder.reset()
+
+        tabs["B"]!.window.addTabbedWindow(tabs["D"]!.window, ordered: .above)       // merge D after B
+        let merged = try settle(recorder, expected: [["A", "B", "D"]])
+        XCTAssertEqual(merged.map(Self.describe), ["detached D \(right)@0", "attached D \(left)@2", "windowRemoved \(right)"])
+
+        recorder.reset()
+        tabs["D"]!.window.moveTabToNewWindow(nil)                                     // split D out again
+        let split = try settle(recorder, expected: [["A", "B"], ["D"]])
+        let created = try XCTUnwrap(split.first { $0["type"] as? String == "windowCreated" }?["window"] as? Int)
+        XCTAssertEqual(split.map(Self.describe), ["windowCreated \(created)", "detached D \(left)@2", "attached D \(created)@0"])
+    }
+
+    private static func describe(_ event: [String: Any]) -> String {
+        let type = event["type"] as? String ?? "?"
+        let window = event["window"].map { "\($0)" } ?? "?"
+        switch type {
+        case "detached", "attached": return "\(type) \(event["tab"] ?? "?") \(window)@\(event["position"] ?? "?")"
+        case "moved": return "moved \(event["tab"] ?? "?") \(event["from"] ?? "?")→\(event["to"] ?? "?")"
+        case "removed": return "removed \(event["tab"] ?? "?") \(window)"
+        default: return "\(type) \(window)"
+        }
+    }
+
+    /// Window identity: a tab dragged from a two-tab window into a one-tab window moves while both windows keep their
+    /// identity; splitting keeps the original for one side; merging keeps one of the two.
+    func testWindowMatchingKeepsBothWindowsAcrossADrag() throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let ids = (0..<3).map { _ in NSObject() }
+        let a = ObjectIdentifier(ids[0]), b = ObjectIdentifier(ids[1]), c = ObjectIdentifier(ids[2])
+        let before = [a: 1, b: 1, c: 2]
+        XCTAssertEqual(WebExtensionBridge.matchWindows([[a], [c, b]], previous: before), [0: 1, 1: 2])
+        XCTAssertEqual(WebExtensionBridge.matchWindows([[c, b], [a]], previous: before), [0: 2, 1: 1])
+        // Split [A,B]: the tab that stayed keeps the window, by native continuity or because B was the one moved.
+        XCTAssertEqual(WebExtensionBridge.matchWindows([[a], [b]], previous: [a: 1, b: 1], continuity: [0: 1]), [0: 1])
+        XCTAssertEqual(WebExtensionBridge.matchWindows([[a], [b]], previous: [a: 1, b: 1], mover: b), [0: 1])
+        XCTAssertEqual(WebExtensionBridge.matchWindows([[b], [a]], previous: [a: 1, b: 1], mover: b), [1: 1])
+        XCTAssertEqual(WebExtensionBridge.matchWindows([[a, c]], previous: [a: 1, c: 2]).count, 1)
+
+        // Eight groups: W1=[A,B,C], W2=[D] become [A] and [D,B,C], six other windows unchanged. Both W1 and W2 survive.
+        let more = (0..<7).map { _ in NSObject() }
+        let d = ObjectIdentifier(more[0])
+        let others = more.dropFirst().map(ObjectIdentifier.init)
+        var previous: [ObjectIdentifier: Int] = [a: 1, b: 1, c: 1, d: 2]
+        for (offset, other) in others.enumerated() { previous[other] = 10 + offset }
+        let groups = [[d, b, c], [a]] + others.map { [$0] }
+        let matched = WebExtensionBridge.matchWindows(groups, previous: previous)
+        XCTAssertEqual(matched[0], 2, "[D,B,C] keeps W2")
+        XCTAssertEqual(matched[1], 1, "[A] keeps W1")
+        for index in 2..<groups.count { XCTAssertEqual(matched[index], 10 + index - 2) }
+    }
+
+    /// A drag from a two-tab window into a one-tab window, and closing the only tab of a window, as the extension
+    /// sees them: the dragged tab detaches and attaches, the closed tab is removed from its own window, and no window
+    /// is created or removed by mistake.
+    func testDragBetweenWindowsAndClosingAWindowKeepWindowIDs() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, _, _, _) = try await makeSession(background: Self.eventScript(port: port), hostPermissions: true)
+        var tabs = openTabs(["A", "B"], port: port, in: session)
+        tabs.merge(openTabs(["C"], port: port, in: session)) { $1 }
+        try settle(recorder, expected: [["A", "B"], ["C"]])
+        let ids = try XCTUnwrap(recorder.events.last { $0["type"] as? String == "state" }?["actual"] as? [String: [String]])
+        let first = try XCTUnwrap(ids.first { $0.value == ["A", "B"] }?.key)
+        let second = try XCTUnwrap(ids.first { $0.value == ["C"] }?.key)
+        recorder.reset()
+
+        tabs["C"]!.window.addTabbedWindow(tabs["B"]!.window, ordered: .above)       // drag B into C's window
+        let dragged = try settle(recorder, expected: [["A"], ["C", "B"]])
+        XCTAssertEqual(dragged.map(Self.describe), ["detached B \(first)@1", "attached B \(second)@1"])
+
+        recorder.reset()
+        tabs["A"]!.window.close()                                                       // the first window's only tab
+        let closed = try settle(recorder, expected: [["C", "B"]])
+        XCTAssertEqual(closed.map(Self.describe), ["removed A \(first)", "windowRemoved \(first)"])
+    }
+
+    /// Several reorders in one event-loop turn are reported in one pass as several moves; the extension checks that
+    /// every `fromIndex` names the tab it moves and its replay still matches the browser.
+    func testCoalescedReordersCarryValidFromIndexes() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, bridge, _, _, _) = try await makeSession(background: Self.eventScript(port: port), hostPermissions: true)
+        let tabs = openTabs(["A", "B", "C", "D"], port: port, in: session)
+        try settle(recorder, expected: [["A", "B", "C", "D"]])
+        recorder.reset()
+        var batches: [Int] = []
+        bridge.onTabMoved = { _, _ in batches.append(bridge.reconcileBatch) }
+        // No run-loop turn in between: both changes reach the extension from one reconcile.
+        tabs["D"]!.window.addTabbedWindow(tabs["A"]!.window, ordered: .above)
+        tabs["A"]!.window.addTabbedWindow(tabs["B"]!.window, ordered: .above)
+        let final = order(of: tabs, in: tabs["C"]!.window)
+        let id = { (name: String) in ObjectIdentifier(tabs[name]!) }
+        XCTAssertGreaterThanOrEqual(WebExtensionBridge.moves(from: ["A", "B", "C", "D"].map(id), to: final.map(id), preferring: nil).count, 2,
+                                    "the final order \(final) must need at least two moves")
+        let events = try settle(recorder, expected: [final])
+        XCTAssertFalse(events.contains { $0["type"] as? String == "mismatch" }, "a fromIndex did not name its tab: \(events)")
+        XCTAssertGreaterThanOrEqual(events.filter { $0["type"] as? String == "moved" }.count, 2)
+        XCTAssertGreaterThanOrEqual(batches.count, 2)
+        XCTAssertEqual(Set(batches).count, 1, "all moves came from one reconcile: \(batches)")
+    }
+
+    /// Moving the selected second tab of a two-tab window to a new window: the tab that stayed keeps the window ID,
+    /// only the moved tab detaches and attaches to the new window.
+    func testSplitKeepsTheWindowForTheTabThatStayed() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, _, _, _) = try await makeSession(background: Self.eventScript(port: port), hostPermissions: true)
+        let tabs = openTabs(["A", "B"], port: port, in: session)
+        try settle(recorder, expected: [["A", "B"]])
+        let original = try XCTUnwrap((recorder.events.last { $0["type"] as? String == "state" }?["actual"] as? [String: [String]])?.keys.first)
+        recorder.reset()
+        tabs["B"]!.window.tabGroup?.selectedWindow = tabs["B"]!.window
+        tabs["B"]!.window.moveTabToNewWindow(nil)
+        let events = try settle(recorder, expected: [["A"], ["B"]])
+        let created = try XCTUnwrap(events.first { $0["type"] as? String == "windowCreated" }?["window"] as? Int)
+        XCTAssertEqual(events.map(Self.describe), ["windowCreated \(created)", "detached B \(original)@1", "attached B \(created)@0"])
+    }
+
+    /// The first `status` an Agent receives already lists the startup tabs, in order, with the first one selected.
+    func testAgentSeesStartupTabsOnFirstStatus() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, _, _, workspace, profile) = try await makeSession(settle: false)
+        let urls = [URL(string: "about:blank#one")!, URL(string: "about:blank#two")!, URL(string: "about:blank#three")!]
+        session.start(urls: urls, background: true)
+        // Poll from a background thread, as the CLI does, so the main actor stays free to finish the startup.
+        let socket = workspace.agentSocketURL(for: profile.id)
+        let status = try await Task.detached { try AgentIPCClient.waitUntilReady(socketURL: socket, timeout: 10) }.value
+        let tabs = try XCTUnwrap(status.tabs)
+        XCTAssertEqual(tabs.map(\.url), urls.map(\.absoluteString), "the first successful status lists every startup tab in order")
+        XCTAssertEqual(tabs.map(\.isActive), [true, false, false], "the first configured tab is selected")
+        XCTAssertEqual(tabs.filter(\.isActive).count, 1)
+    }
+}
+
+/// Records `GET /e?d=<json>` reports from an extension on 127.0.0.1.
+private final class EventRecorder: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "EventRecorder")
+    private var recorded: [[String: Any]] = []
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    var events: [[String: Any]] { queue.sync { recorded } }
+    func reset() { queue.sync { recorded = [] } }
+    func stop() { listener.cancel() }
+
+    func start() async throws -> UInt16 {
+        listener.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
+        return try await withCheckedThrowingContinuation { continuation in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error):
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func waitForEvents(timeout: TimeInterval, until done: @escaping ([[String: Any]]) -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if done(events) { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTFail("events not received in time: \(events)")
+    }
+
+    private func serve(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, _, _ in
+            guard let self, let data, let head = String(data: data, encoding: .utf8),
+                  let target = head.split(separator: " ").dropFirst().first else {
+                connection.cancel()
+                return
+            }
+            // Reports carry `d=<json>`; anything else is a tab loading its page.
+            if let item = URLComponents(string: "http://local" + target)?.queryItems?.first(where: { $0.name == "d" })?.value,
+               let event = try? JSONSerialization.jsonObject(with: Data(item.utf8)) as? [String: Any] {
+                self.recorded.append(event)
+            }
+            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+}

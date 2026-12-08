@@ -95,13 +95,6 @@ public struct WebViewConfigurationFactory {
         report.set(.unverified(PrivacyCapabilityReport.webAuthenticationBoundary), for: .webAuthentication)
         report.set(.notRequested, for: .legacyDOMEvents)
         let configuration = WKWebViewConfiguration()
-        let extensionMount: (runtime: (any WebExtensionRuntimeProtocol)?, state: CapabilityState)
-        if let extensionWorkspace {
-            extensionMount = WebExtensionSupport.attach(profile: profile, workspace: extensionWorkspace, to: configuration)
-        } else {
-            extensionMount = (nil, .notRequested)
-        }
-        report.set(extensionMount.state, for: .webExtensions)
 
         // 开着 Safari 专有接口时照 Safari 建数据存储（无痕配置、智能防跟踪）；否则只用公开 API。
         let store: WKWebsiteDataStore
@@ -177,6 +170,14 @@ public struct WebViewConfigurationFactory {
             for: .displayCapabilities
         )
         privacy.apply(to: configuration, for: profile, report: &report)
+        // 最后挂扩展：扩展的后台页、弹出面板照这份配置建 WebView，要带上上面的数据存储、代理、进程池和页面设置。
+        let extensionMount: (runtime: (any WebExtensionRuntimeProtocol)?, state: CapabilityState)
+        if let extensionWorkspace {
+            extensionMount = WebExtensionSupport.attach(profile: profile, workspace: extensionWorkspace, to: configuration)
+        } else {
+            extensionMount = (nil, .notRequested)
+        }
+        report.set(extensionMount.state, for: .webExtensions)
         let privacy = privacy
         return Output(configuration: configuration, extensionRuntime: extensionMount.runtime, report: report, preparePopup: { popup in
             var popupReport = PrivacyCapabilityReport()

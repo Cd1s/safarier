@@ -25,6 +25,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// webView 的父视图；停靠的网页检查器也放在这里。
     let pageArea = NSView()
     private var observations: [NSKeyValueObservation] = []
+    /// 扩展按钮：弹出面板和扩展菜单的锚点。
+    private(set) weak var extensionsButton: NSButton?
     private var downloadsPopover: NSPopover?
     private var privacyReportPopover: NSPopover?
     /// 当前显示的是我们自己的出错页时，记下原本要打开的网址（重新载入时重试它）。
@@ -75,6 +77,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         static let downloads = NSToolbarItem.Identifier("downloads")
         static let newTab = NSToolbarItem.Identifier("newTab")
         static let tabOverview = NSToolbarItem.Identifier("tabOverview")
+        static let extensions = NSToolbarItem.Identifier("extensions")
     }
 
     init(session: BrowserSession, webView: BrowserWebView, contentSize: NSSize, isPopup: Bool = false) {
@@ -169,9 +172,18 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     private func observe() {
         observations = [
-            webView.observe(\.url, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
-            webView.observe(\.title, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.titleChanged() } },
-            webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
+            webView.observe(\.url, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                self?.updateState()
+                self?.notifyExtensions(url: true)
+            } },
+            webView.observe(\.title, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                self?.titleChanged()
+                self?.notifyExtensions(title: true)
+            } },
+            webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
+                self?.updateState()
+                self?.notifyExtensions(loading: true)
+            } },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.hasOnlySecureContent, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.window.toolbar?.validateVisibleItems() } },
@@ -414,31 +426,105 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             guard let self, response == .OK, let url = panel.url else { return }
             do {
                 let record = try self.session.workspace.importExtension(from: url)
-                try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
-                Task { @MainActor in
-                    if let runtime = self.session.extensionRuntime {
-                        await runtime.load(record)
-                        self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
-                    } else {
-                        self.presentExtensionMessage(L10n.text("已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。", record.name))
-                    }
-                }
+                // 等打开面板的表单完全收起再弹确认框。
+                DispatchQueue.main.async { self.confirmEnabling([record]) }
             } catch {
-                self.presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
+                self.presentExtensionMessage(L10n.text("扩展加载失败：%@", DisplayText.describe(error)))
             }
         }
     }
 
+    /// 本环境启用哪些已安装的扩展。停用立即生效；启用要先确认权限。
     @objc func manageExtensions(_ sender: Any?) {
+        let records: [SafarierExtensionRecord]
+        let enabled: Set<UUID>
         do {
-            let records = try session.workspace.extensionRecords()
-            let enabled = Set(try session.workspace.enabledExtensions(for: session.profile.id).map(\.id))
-            let text = records.isEmpty ? L10n.text("当前没有已安装扩展。") : records.map { record in
-                L10n.text("%@ %@ — %@", record.name, record.version, enabled.contains(record.id) ? L10n.text("已启用") : L10n.text("未启用"))
-            }.joined(separator: "\n")
-            presentExtensionMessage(text)
+            records = try session.workspace.extensionRecords()
+            enabled = Set(try session.workspace.enabledExtensions(for: session.profile.id).map(\.id))
         } catch {
-            presentExtensionMessage(L10n.text("无法读取扩展列表：%@", error.localizedDescription))
+            presentExtensionMessage(L10n.text("无法读取扩展列表：%@", DisplayText.describe(error)))
+            return
+        }
+        guard !records.isEmpty else {
+            presentExtensionMessage(L10n.text("当前没有已安装扩展。"))
+            return
+        }
+        let list = NSStackView()
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 6
+        let boxes = records.map { record -> NSButton in
+            let box = NSButton(checkboxWithTitle: "\(record.name) \(record.version)", target: nil, action: nil)
+            box.state = enabled.contains(record.id) ? .on : .off
+            list.addArrangedSubview(box)
+            return box
+        }
+        list.frame = NSRect(origin: .zero, size: list.fittingSize)
+        let alert = NSAlert()
+        alert.messageText = L10n.text("「%@」启用的扩展", session.profile.name)
+        alert.informativeText = L10n.text("扩展数据只保存在这个环境里，其他环境看不到。")
+        alert.accessoryView = list
+        alert.addButton(withTitle: L10n.text("完成"))
+        alert.addButton(withTitle: L10n.text("取消"))
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+            var toEnable: [SafarierExtensionRecord] = []
+            for (record, box) in zip(records, boxes) {
+                let wanted = box.state == .on
+                if wanted, !enabled.contains(record.id) { toEnable.append(record) }
+                if !wanted, enabled.contains(record.id) { self.disable(record) }
+            }
+            DispatchQueue.main.async { self.confirmEnabling(toEnable) }
+        }
+    }
+
+    private func disable(_ record: SafarierExtensionRecord) {
+        do {
+            try session.workspace.disableExtension(record.id, for: session.profile.id)
+            session.extensionRuntime?.unload(record)
+        } catch {
+            presentExtensionMessage(L10n.text("停用「%@」失败：%@", record.name, DisplayText.describe(error)))
+        }
+    }
+
+    /// 逐个列出权限请用户确认，确认的在本环境启用。会话已经挂着扩展时立即载入，否则下次启动这个环境时生效。
+    private func confirmEnabling(_ records: [SafarierExtensionRecord], needsRestart: [String] = []) {
+        guard let record = records.first else {
+            if !needsRestart.isEmpty {
+                presentExtensionMessage(L10n.text("已在这个环境启用「%@」，重新启动这个环境后生效。", needsRestart.joined(separator: L10n.text("、"))))
+            }
+            return
+        }
+        let rest = Array(records.dropFirst())
+        let summary = (try? session.workspace.extensionPermissions(for: record)) ?? ExtensionPermissionSummary(permissions: [], hosts: [], optional: [])
+        let alert = NSAlert()
+        alert.messageText = L10n.text("在「%@」启用「%@」？", session.profile.name, record.name)
+        alert.informativeText = (ExtensionConsentText.lines(summary, ephemeral: session.isPrivate) + [L10n.text("扩展数据只保存在这个环境里。")]).joined(separator: "\n")
+        alert.addButton(withTitle: L10n.text("启用"))
+        alert.addButton(withTitle: L10n.text("取消"))
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            guard response == .alertFirstButtonReturn else {
+                DispatchQueue.main.async { self.confirmEnabling(rest, needsRestart: needsRestart) }
+                return
+            }
+            do {
+                try self.session.workspace.enableExtension(record.id, for: self.session.profile.id, consentedTo: summary)
+            } catch {
+                self.presentExtensionMessage(L10n.text("启用「%@」失败：%@", record.name, DisplayText.describe(error)))
+                return
+            }
+            guard let runtime = self.session.extensionRuntime else {
+                DispatchQueue.main.async { self.confirmEnabling(rest, needsRestart: needsRestart + [record.name]) }
+                return
+            }
+            Task { @MainActor in
+                await runtime.load(record)
+                if case .failed(let reason) = runtime.states[record.id] {
+                    self.presentExtensionMessage(L10n.text("「%@」没有完全载入：%@", record.name, reason))
+                }
+                self.confirmEnabling(rest, needsRestart: needsRestart)
+            }
         }
     }
 
@@ -810,6 +896,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     @objc private func showTabOverview(_ sender: Any?) { window.toggleTabOverview(sender) }
 
+    @objc private func showExtensions(_ sender: Any?) { session.extensionHooks?.showExtensions(for: self) }
+
     /// ⌥⌘L：显示 / 收起下载列表。
     @objc func toggleDownloads(_ sender: Any?) {
         if let popover = downloadsPopover, popover.isShown {
@@ -907,7 +995,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace, Item.share, Item.newTab, Item.tabOverview]
+        // 扩展按钮只在本环境启用了扩展时出现。
+        let extensions = session.extensionHooks == nil ? [] : [Item.extensions]
+        return [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace]
+            + extensions + [Item.share, Item.newTab, Item.tabOverview]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -948,6 +1039,19 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             return button(identifier, symbol: "plus", label: L10n.text("新建标签页"), action: #selector(newTab(_:)))
         case Item.tabOverview:
             return button(identifier, symbol: "square.on.square", label: L10n.text("显示所有标签页"), action: #selector(showTabOverview(_:)))
+        case Item.extensions:
+            // 用真实的按钮视图，弹出面板才能明确贴在按钮下方。
+            let label = L10n.text("扩展")
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            let button = NSButton(image: NSImage(systemSymbolName: "puzzlepiece.extension", accessibilityDescription: label) ?? NSImage(),
+                                  target: self, action: #selector(showExtensions(_:)))
+            button.bezelStyle = .toolbar
+            button.setAccessibilityLabel(label)
+            item.view = button
+            item.label = label
+            item.toolTip = label
+            extensionsButton = button
+            return item
         default:
             return nil
         }
@@ -972,6 +1076,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func windowDidBecomeKey(_ notification: Notification) {
         focusAddressIfWanted()
+        session.extensionHooks?.tabActivated(self)
+    }
+
+    private func notifyExtensions(url: Bool = false, title: Bool = false, loading: Bool = false) {
+        session.extensionHooks?.tabChanged(self, url: url, title: title, loading: loading)
     }
 
     /// 只有空白的新标签 / 新窗口才把焦点放进地址栏；网页打开的视图、已经开始载入的标签不抢焦点。

@@ -234,6 +234,7 @@ struct ProfileEditorView: View {
                 }
 
                 if inline, let original {
+                    ProfileExtensionsSection(model: model, profile: original)
                     ProfileMetadataSections(model: model, profile: original)
                 }
 

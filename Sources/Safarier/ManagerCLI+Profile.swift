@@ -242,6 +242,9 @@ extension ManagerCLI {
         }
     }
 
+    /// 测试用：复制环境时，写完扩展关联、发布环境之前调用（注入后续步骤的故障）。
+    nonisolated(unsafe) static var afterCloneLinksWritten: (() -> Void)?
+
     /// 复制环境：设置全部照抄、换新 ID；不复制网站数据。
     static func cloneProfile(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let id = try args.positionalUUID(0, name: "PROFILE_ID")
@@ -249,7 +252,15 @@ extension ManagerCLI {
         let existing = Set(try workspace.profiles.all().map(\.name))
         let name = args.value("--name") ?? Profile.duplicateName(for: source.name, existing: existing)
         let copy = source.duplicated(name: name)
-        try workspace.profiles.insert(copy)
+        // 先给新 ID 写好扩展关联再发布环境：任一步失败都不会出现设置没复制全的环境（指向不存在环境的关联不起作用）。
+        try workspace.copyExtensionEnablement(from: source.id, to: copy.id)
+        afterCloneLinksWritten?()
+        do {
+            try workspace.profiles.insert(copy)
+        } catch {
+            try? workspace.forgetExtensions(for: copy.id)
+            throw error
+        }
         print(copy.id.uuidString)
         print(L10n.text(
             "已复制「%@」为「%@」（%@，SPI %@，不含网站数据）",
@@ -276,6 +287,8 @@ extension ManagerCLI {
         }
         try workspace.profiles.delete(id: id)
         workspace.removeRunnerArtifacts(for: id)
+        // 环境已经删掉：清理扩展里的启用记录失败也不影响结果，遗留的 ID 不会再匹配任何环境。
+        try? workspace.forgetExtensions(for: id)
         if purge {
             print(L10n.text("已删除 %@，并清除了它的网站数据", profile.name))
         } else {

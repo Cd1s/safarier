@@ -14,6 +14,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     let outboundDescription: String
     let configuration: WKWebViewConfiguration
     let extensionRuntime: (any WebExtensionRuntimeProtocol)?
+    /// 本环境启用了扩展时，把标签和窗口交给扩展（macOS 15.4 起）。
+    private(set) var extensionHooks: (any BrowserExtensionHooks)?
     let device: MacDeviceModel?
     let isPrivate: Bool
     let accent: NSColor
@@ -37,6 +39,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private var reportPrinted = false
     private var didFinishLaunching = false
     private var pendingStartup: (urls: [URL], background: Bool)?
+    /// 启动页签要等扩展载入完成再打开（最多等 `extensionStartupTimeout` 秒），见 `start(urls:background:)`。
+    private var waitedForExtensions = false
+    static let extensionStartupTimeout: Double = 5
     /// 默认关闭：普通浏览时不向系统登记可远程检查的调试目标。「开发 → 允许检查网页元素」打开，
     /// ⌥⌘I / ⌥⌘C 打开检查器时也会自动打开（之后新开的窗口、网页弹窗都跟着这个值）。网页读不到它。
     private(set) var inspectable = false
@@ -99,6 +104,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.startPageDetails = details
         super.init()
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
+        if #available(macOS 15.4, *), let runtime = output.extensionRuntime as? WebExtensionRuntime {
+            extensionHooks = WebExtensionBridge(session: self, runtime: runtime)
+        }
     }
 
     // MARK: - 窗口与标签
@@ -123,7 +131,15 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 启动页签共用一个窗口，全部挂好后再统一选中第一项并决定前后台显示，避免中途切页和窗口闪烁。
     func start(urls: [URL], background: Bool = false) {
-        _ = try? startAgentBridge()
+        // 扩展的后台脚本还没注册好监听器时，起始页里的内容脚本发出的消息会丢失：等扩展载入，最多等这么久。
+        // Agent socket 也等到这之后：它一应答，Agent 就会把环境当作已经打开了启动页签。
+        if let runtime = extensionRuntime, !waitedForExtensions {
+            waitedForExtensions = true
+            Self.runOnce(after: { await runtime.waitUntilSettled() }, timeout: Self.extensionStartupTimeout) { [weak self] in
+                self?.start(urls: urls, background: background)
+            }
+            return
+        }
         let first = openWindow(url: urls.first, background: true)
         first.window.center()
         var anchor = first
@@ -135,6 +151,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             NSApp.activate(ignoringOtherApps: true)
             first.window.makeKeyAndOrderFront(nil)
         }
+        // 启动页签建好、选好之后再接受 Agent：它一应答，Agent 就会把环境当作已经打开。
+        _ = try? startAgentBridge()
     }
 
     /// Runner 入口在 `app.run()` 之前调这里：等 `applicationDidFinishLaunching` 完成再建窗并激活，
@@ -203,6 +221,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 网页打开的视图（window.open、target=_blank、右键「在新标签页 / 新窗口中打开」）由 WebKit 自己载入：
     /// 不显示起始页，也不把焦点交给地址栏（否则地址栏停在空白编辑状态，后台标签切过去时还会被抢焦点）。
     private func show(_ controller: BrowserWindowController, url: URL?, popup: Bool, background: Bool) {
+        // 标签已经放进窗口组，扩展看到的窗口归属才对。
+        extensionHooks?.tabOpened(controller)
         guard popup else { return controller.load(url) }
         controller.updateState()
         if !background { controller.window.makeFirstResponder(controller.webView) }
@@ -236,6 +256,33 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         webView.isInspectable = inspectable
         WebViewSPI.setDeveloperExtrasEnabled(inspectable, on: webView.configuration.preferences)
         return webView
+    }
+
+    /// `ready` 完成或超时，先到的一方执行一次 `action`。两边各是独立任务：`ready` 一直不返回也不会挡住超时。
+    static func runOnce(after ready: @escaping @MainActor () async -> Void, timeout: Double, _ action: @escaping @MainActor () -> Void) {
+        final class Once { var fired = false }
+        let once = Once()
+        let fire: @MainActor () -> Void = {
+            guard !once.fired else { return }
+            once.fired = true
+            action()
+        }
+        Task { @MainActor in
+            await ready()
+            fire()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            fire()
+        }
+    }
+
+    /// 扩展的弹出面板由 WebKit 建，建好后补上和标签页一样的像素比。返回是否模拟了机型。
+    @discardableResult
+    func applyDeviceSimulation(to webView: WKWebView) -> Bool {
+        guard let deviceSimulation else { return false }
+        _ = deviceSimulation.apply(to: webView)
+        return true
     }
 
     /// 4 参数导航决策回调放行前调用，见 `WebViewConfigurationFactory.Output.prepareNavigationPreferences`。
@@ -313,6 +360,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     func controllerClosed(_ controller: BrowserWindowController) {
         controllers.removeAll { $0 === controller }
+        extensionHooks?.tabClosed(controller)
     }
 
     // MARK: - 最近关闭的标签

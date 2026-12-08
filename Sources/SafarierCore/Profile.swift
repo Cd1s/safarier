@@ -86,6 +86,9 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var localNetworkInterface: LocalNetworkInterfacePin?
     /// `MacDeviceModel.id`；nil 表示跟随系统。
     public var deviceModel: String?
+    /// 允许公网网页和扩展访问本机、局域网地址。默认 false：由 `LocalNetworkGuard` 拦截，防止端口扫描和局域网探测；
+    /// 直接打开的本地网页（路由器后台、本机开发服务器）不受影响。
+    public var allowsLocalNetworkAccess: Bool
 
     /// 环境的唯一有效出站方式；统一封装底层互斥字段，磁盘 JSON 结构保持完全兼容。
     public enum Outbound: Equatable, Sendable {
@@ -179,7 +182,8 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         bypassSystemProxy: Bool = false,
         localNetworkInterface: LocalNetworkInterfacePin? = nil,
         hideApplePayCardStatus: Bool = true,
-        startupTabs: [StartupTab]? = nil
+        startupTabs: [StartupTab]? = nil,
+        allowsLocalNetworkAccess: Bool = false
     ) {
         let hasProxy = proxyID != nil || subscriptionID != nil || !(customOutboundJSON?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         self.id = id
@@ -201,13 +205,14 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         self.customOutboundJSON = customOutboundJSON
         self.bypassSystemProxy = bypassSystemProxy
         self.localNetworkInterface = localNetworkInterface
+        self.allowsLocalNetworkAccess = allowsLocalNetworkAccess
     }
 
     /// 旧版 JSON 只有 id/name/mode/createdAt（及可选 proxyID），新增字段（含 spi）缺失时使用默认值。
     private enum CodingKeys: String, CodingKey {
         case id, name, mode, proxyID, createdAt, languages, timeZoneIdentifier, startURL, notes, spi
         case subscriptionID, nodeName, deviceModel, followProxyLanguages, followProxyTimeZone
-        case customOutboundJSON, bypassSystemProxy, localNetworkInterface, hideApplePayCardStatus, startupTabs
+        case customOutboundJSON, bypassSystemProxy, localNetworkInterface, hideApplePayCardStatus, startupTabs, allowsLocalNetworkAccess
     }
 
     public init(from decoder: Decoder) throws {
@@ -238,6 +243,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         deviceModel = try container.decodeIfPresent(String.self, forKey: .deviceModel)
         followProxyLanguages = try container.decodeIfPresent(Bool.self, forKey: .followProxyLanguages) ?? false
         followProxyTimeZone = try container.decodeIfPresent(Bool.self, forKey: .followProxyTimeZone) ?? false
+        allowsLocalNetworkAccess = try container.decodeIfPresent(Bool.self, forKey: .allowsLocalNetworkAccess) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -263,6 +269,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         try container.encodeIfPresent(customOutboundJSON, forKey: .customOutboundJSON)
         try container.encode(bypassSystemProxy, forKey: .bypassSystemProxy)
         try container.encodeIfPresent(localNetworkInterface, forKey: .localNetworkInterface)
+        try container.encode(allowsLocalNetworkAccess, forKey: .allowsLocalNetworkAccess)
     }
 
     // MARK: - 复制环境
@@ -294,7 +301,8 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
             customOutboundJSON: customOutboundJSON, bypassSystemProxy: bypassSystemProxy,
             localNetworkInterface: localNetworkInterface,
             hideApplePayCardStatus: hideApplePayCardStatus,
-            startupTabs: startupTabs.map { StartupTab(url: $0.url, isEnabled: $0.isEnabled) }
+            startupTabs: startupTabs.map { StartupTab(url: $0.url, isEnabled: $0.isEnabled) },
+            allowsLocalNetworkAccess: allowsLocalNetworkAccess
         )
     }
 

@@ -513,7 +513,7 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         // 以目标窗口当前选中的标签为锚点：后台打开时 openTab 会把锚点保持为选中，不能是别的标签。
         let host = (configuration.window as? ExtensionWindow)?.selectedBrowser ?? activeTab?.browser
         guard let session else { return completionHandler(nil, Self.sessionClosed) }
-        let opened = session.openTab(in: host, url: configuration.url, background: !configuration.shouldBeActive)
+        let opened = session.openTab(in: host, url: configuration.url, background: !configuration.shouldBeActive, initiator: .content(source: nil))
         completionHandler(tab(for: opened), nil)
     }
 
@@ -532,8 +532,8 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
             return
         }
         let urls = configuration.tabURLs
-        let first = session.openWindow(url: urls.first, background: !configuration.shouldBeFocused)
-        for url in urls.dropFirst() { session.openTab(in: first, url: url, background: true) }
+        let first = session.openWindow(url: urls.first, background: !configuration.shouldBeFocused, initiator: .content(source: nil))
+        for url in urls.dropFirst() { session.openTab(in: first, url: url, background: true, initiator: .content(source: nil)) }
         completionHandler(window(for: first), nil)
     }
 
@@ -681,12 +681,17 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     }
 
     func loadURL(_ url: URL, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        browser?.load(url)
+        guard let browser else { return completionHandler(nil) }
+        guard browser.load(url, initiator: .content(source: nil)) else {
+            return completionHandler(NSError(domain: "SafarierWebExtensions", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Local network addresses are blocked in this environment.",
+            ]))
+        }
         completionHandler(nil)
     }
 
     func reload(fromOrigin: Bool, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        if fromOrigin { browser?.webView.reloadFromOrigin() } else { browser?.webView.reload() }
+        browser?.reload(fromOrigin: fromOrigin, initiator: .content(source: browser?.webView.url))
         completionHandler(nil)
     }
 

@@ -33,7 +33,7 @@ Each environment is a separate extension identity:
 | `webkit-extension://` base URL | Random on every launch, like Safari, so pages cannot detect an extension by a fixed URL |
 | `tabs` / `windows` | Only the tabs and windows of the same environment. A request for a private window is refused in persistent environments instead of opening a window that shares their cookies. |
 
-Extensions never write to a shared, app-wide data store. Their network requests follow the same rules as the environment's pages: internet requests go through its proxy or node, with no fallback to a direct connection when the proxy is unreachable. As with pages, requests to loopback and private network addresses (for example `127.0.0.1` or `192.168.x.x`) are not sent through the proxy.
+Extensions never write to a shared, app-wide data store. Their network requests follow the same rules as the environment's pages: internet requests go through its proxy or node, with no fallback to a direct connection when the proxy is unreachable. Requests to this Mac and the local network (for example `127.0.0.1` or `192.168.x.x`) are blocked, as they are for pages, unless the environment allows local network access. See [Local Network Blocking](local-network.md).
 
 Limits that keep this guarantee:
 

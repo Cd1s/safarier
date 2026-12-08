@@ -241,14 +241,14 @@ final class StartPageTests: XCTestCase {
         XCTAssertEqual(banner.frame.height, 92)
         XCTAssertEqual(banner.protectionValue.stringValue, "4 项原生保护")
         XCTAssertEqual(banner.protectionDetail.stringValue, "Safari 原生防指纹护盾已阻止跨站追踪器剖析此环境")
-        XCTAssertEqual(banner.isolationDetail.stringValue, "独立数据沙盒 · 字体白名单隔离 · 代理断连阻断（Fail-Closed）")
+        XCTAssertEqual(banner.isolationDetail.stringValue, "独立数据沙盒 · 字体白名单隔离 · 本地网络拦截 · 代理断连阻断（Fail-Closed）")
         XCTAssertEqual(view.sectionTitles[.suggestions]?.stringValue, "建议")
         XCTAssertEqual(view.sectionTitles[.privacyReport]?.stringValue, "隐私报告")
     }
 
     /// 隐私报告只写这个环境真开着的东西：直连不写代理阻断，没开 afp 不写已阻止追踪。
     func testPrivacyReportReflectsActualSettings() throws {
-        let profile = Profile(name: "裸奔", mode: .ephemeral, spi: [])
+        let profile = Profile(name: "裸奔", mode: .ephemeral, spi: [], allowsLocalNetworkAccess: true)
         let view = makeView(store: StartPageStore(fileURL: nil), profile: profile, details: ["临时环境 · 关闭窗口后不留任何网站数据", "出站：直连"])
         let banner = try XCTUnwrap(view.banner)
         XCTAssertEqual(banner.protectionValue.stringValue, "0 项原生保护")

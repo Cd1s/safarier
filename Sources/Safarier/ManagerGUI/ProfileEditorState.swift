@@ -18,6 +18,7 @@ struct ProfileEditorValues: Equatable {
     var deviceModel: String?
     var spi: SPIFeatures
     var hideApplePayCardStatus: Bool
+    var allowsLocalNetworkAccess: Bool
     var notes: String
     var customJSON: String
     var bypassSystemProxy: Bool
@@ -58,6 +59,7 @@ struct ProfileEditorValues: Equatable {
         deviceModel = original?.deviceModel
         spi = original?.spi ?? ProfileEditorView.defaultSPI(for: .persistent)
         hideApplePayCardStatus = original?.hideApplePayCardStatus ?? true
+        allowsLocalNetworkAccess = original?.allowsLocalNetworkAccess ?? false
         notes = original?.notes ?? ""
     }
 
@@ -100,6 +102,7 @@ struct ProfileEditorValues: Equatable {
         profile.deviceModel = deviceModel
         profile.spi = spi
         profile.hideApplePayCardStatus = hideApplePayCardStatus
+        profile.allowsLocalNetworkAccess = allowsLocalNetworkAccess
         profile.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
 
         try profile.validate()

@@ -59,6 +59,28 @@ final class ManagerCLITests: XCTestCase {
         XCTAssertEqual(try workspace.proxies.all().last?.upstream, .proxy(entry.id))
     }
 
+    func testCLIProfileLocalNetworkAccessFlags() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = ProcessInfo.processInfo.environment["SAFARIER_HOME"]
+        setenv("SAFARIER_HOME", root.path, 1)
+        defer { if let previous { setenv("SAFARIER_HOME", previous, 1) } else { unsetenv("SAFARIER_HOME") } }
+        let workspace = SafarierWorkspace(root: root)
+
+        XCTAssertEqual(ManagerCLI.run(["profile", "create", "--name", "Guarded"]), 0)
+        let guarded = try XCTUnwrap(workspace.profiles.all().first { $0.name == "Guarded" })
+        XCTAssertFalse(guarded.allowsLocalNetworkAccess)
+        XCTAssertEqual(ManagerCLI.run(["profile", "create", "--name", "LAN", "--allow-local-network"]), 0)
+        XCTAssertEqual(try workspace.profiles.all().first { $0.name == "LAN" }?.allowsLocalNetworkAccess, true)
+
+        XCTAssertEqual(ManagerCLI.run(["profile", "update", guarded.id.uuidString, "--allow-local-network"]), 0)
+        XCTAssertEqual(try workspace.profiles.record(id: guarded.id)?.allowsLocalNetworkAccess, true)
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "update", guarded.id.uuidString, "--allow-local-network", "--no-allow-local-network"]), 0)
+        XCTAssertEqual(try workspace.profiles.record(id: guarded.id)?.allowsLocalNetworkAccess, true)
+        XCTAssertEqual(ManagerCLI.run(["profile", "update", guarded.id.uuidString, "--no-allow-local-network"]), 0)
+        XCTAssertEqual(try workspace.profiles.record(id: guarded.id)?.allowsLocalNetworkAccess, false)
+    }
+
     func testCLIProfileCreateUpdateAndConflictsForBypassSystemProxy() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -122,7 +122,8 @@ extension ManagerCLI {
             notes: args.value("--notes") ?? "",
             spi: try args.spi() ?? .defaultFeatures,
             deviceModel: deviceModel,
-            startupTabs: startupTabs
+            startupTabs: startupTabs,
+            allowsLocalNetworkAccess: args.flag("--allow-local-network")
         )
         profile.setOutbound(targetOutbound)
         if args.value("--spi") == nil {
@@ -143,6 +144,13 @@ extension ManagerCLI {
         if enableBypass && disableBypass {
             throw CLIError(L10n.text("--bypass-system-proxy 和 --no-bypass-system-proxy 不能同时使用"))
         }
+        let allowLocalNetwork = args.flag("--allow-local-network")
+        let blockLocalNetwork = args.flag("--no-allow-local-network")
+        if allowLocalNetwork && blockLocalNetwork {
+            throw CLIError(L10n.text("--allow-local-network 和 --no-allow-local-network 不能同时使用"))
+        }
+        if allowLocalNetwork { profile.allowsLocalNetworkAccess = true }
+        if blockLocalNetwork { profile.allowsLocalNetworkAccess = false }
 
         if let name = args.value("--name") { profile.name = name }
         if let option = args.value("--lang").map(parseLanguageOption) {

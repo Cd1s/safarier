@@ -22,6 +22,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     let startPageDetails: [String]
     let downloads = DownloadsController()
     private(set) var report: PrivacyCapabilityReport
+    /// 本地网络拦截规则装在了这个环境上：网页和扩展发起的顶层导航也要按发起方拦截。
+    var blocksLocalNetwork: Bool { report[.localNetworkGuard].name == "active" }
     /// 网页打开的弹窗建 WebView 前补齐页面级隐私设置（本会话实际生效的那一套，见 `WebViewConfigurationFactory.Output.preparePopup`）。
     private let preparePopup: @MainActor (WKWebViewConfiguration) -> PrivacyCapabilityReport
     /// 4 参数导航决策回调放行前，在单次导航的 WKWebpagePreferences 上确保高级隐私保护位（同一个隐私适配器）。
@@ -169,13 +171,16 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private func appendStartupTab(after host: BrowserWindowController, url: URL?) -> BrowserWindowController {
         let controller = makeController(configuration: nil, contentSize: host.window.contentLayoutRect.size)
         host.window.addTabbedWindow(controller.window, ordered: .above)
-        show(controller, url: url, popup: false, background: true)
+        show(controller, url: url, popup: false, background: true, initiator: .browser)
         return controller
     }
 
     /// 新窗口。`configuration` 来自网页的 window.open（必须用它，opener 关系才在）；`contentSize` 是弹窗要求的尺寸。
     @discardableResult
-    func openWindow(url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, contentSize: NSSize? = nil, background: Bool = false) -> BrowserWindowController {
+    func openWindow(
+        url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, contentSize: NSSize? = nil, background: Bool = false,
+        initiator: BrowserWindowController.NavigationInitiator = .browser
+    ) -> BrowserWindowController {
         // 级联的参照窗口要在新窗口建出来之前取；当前是源代码窗口时退回最前面的浏览窗口，一个都没有就居中。
         let anchor = (keyController ?? frontmostController)?.window
         let controller = makeController(configuration: popupConfiguration, contentSize: contentSize ?? newWindowContentSize())
@@ -193,14 +198,17 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             controller.window.makeKeyAndOrderFront(nil)
         }
         controller.window.tabbingMode = .automatic
-        show(controller, url: url, popup: popupConfiguration != nil, background: background)
+        show(controller, url: url, popup: popupConfiguration != nil, background: background, initiator: initiator)
         return controller
     }
 
     /// 在 `host` 所在窗口里加一个标签。`background` 为 true 时不切过去（⌘点按链接）。
     @discardableResult
-    func openTab(in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false) -> BrowserWindowController {
-        guard let host else { return openWindow(url: url, configuration: popupConfiguration, background: background) }
+    func openTab(
+        in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false,
+        initiator: BrowserWindowController.NavigationInitiator = .browser
+    ) -> BrowserWindowController {
+        guard let host else { return openWindow(url: url, configuration: popupConfiguration, background: background, initiator: initiator) }
         let controller = makeController(configuration: popupConfiguration, contentSize: host.window.contentLayoutRect.size)
         host.window.addTabbedWindow(controller.window, ordered: .above)
         // 显式设选中的标签：后台打开时留在原标签，前台打开时切到新标签。
@@ -214,16 +222,19 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         } else {
             controller.window.makeKeyAndOrderFront(nil)
         }
-        show(controller, url: url, popup: popupConfiguration != nil, background: background)
+        show(controller, url: url, popup: popupConfiguration != nil, background: background, initiator: initiator)
         return controller
     }
 
     /// 网页打开的视图（window.open、target=_blank、右键「在新标签页 / 新窗口中打开」）由 WebKit 自己载入：
     /// 不显示起始页，也不把焦点交给地址栏（否则地址栏停在空白编辑状态，后台标签切过去时还会被抢焦点）。
-    private func show(_ controller: BrowserWindowController, url: URL?, popup: Bool, background: Bool) {
+    private func show(_ controller: BrowserWindowController, url: URL?, popup: Bool, background: Bool, initiator: BrowserWindowController.NavigationInitiator) {
         // 标签已经放进窗口组，扩展看到的窗口归属才对。
         extensionHooks?.tabOpened(controller)
-        guard popup else { return controller.load(url) }
+        guard popup else {
+            controller.load(url, initiator: initiator)
+            return
+        }
         controller.updateState()
         if !background { controller.window.makeFirstResponder(controller.webView) }
     }

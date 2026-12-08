@@ -980,3 +980,10 @@
 "临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件" = "Network filtering rules (declarativeNetRequest) stay off in Temporary Private profiles, so no rule files remain on disk after closing";
 "「%@」没有完全载入：%@" = "“%@” did not fully load: %@";
 "有多个名为 %@ 的扩展，请改用 ID：\n%@" = "Several extensions are named %@. Use an ID instead:\n%@";
+"内容拦截规则 %@：公网网页和扩展不能访问本机、局域网地址" = "Content rule list %@: public websites and extensions cannot reach this Mac or the local network";
+"本地网络拦截规则没有加载" = "Local network blocking rules were not loaded";
+"--allow-local-network 和 --no-allow-local-network 不能同时使用" = "--allow-local-network and --no-allow-local-network cannot be used together";
+"profile create/update 的 --allow-local-network 允许公网网页和扩展访问本机、局域网地址（默认拦截，防止端口扫描）；--no-allow-local-network 恢复拦截。" = "Pass --allow-local-network in profile create/update to let public websites and extensions reach this Mac and local network addresses (blocked by default to prevent port scanning); --no-allow-local-network blocks them again.";
+"允许网站访问本地网络" = "Allow Websites to Access the Local Network";
+"关闭时，网站和扩展不能请求本机和局域网地址，防止扫描端口、探测局域网设备；直接打开局域网地址不受影响。修改后重启环境生效。" = "When off, websites and extensions cannot send requests to this Mac or local network addresses, which stops port scans and local device probing. Opening a local address directly still works. Restart the profile to apply changes.";
+"本地网络拦截" = "Local network blocking";

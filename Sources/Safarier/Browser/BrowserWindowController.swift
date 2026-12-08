@@ -36,6 +36,18 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var pendingNavigationURL: URL?
     /// 最近一次提交的网址：用来分辨重定向后 webView.url 是新地址还是旧页面。
     private var committedURL: URL?
+    /// 我们发起（`load`、浏览器的重新载入）、还没提交的载入。公开 API 分不清它的重定向和网页同时发起的导航，所以：
+    /// 去往同一地址（协议、主机、端口）的主框架决策按它的发起方判断，包括同一地址内的重定向（路由器 /redirect → /login）；
+    /// 去往别的地址的一律当作不可信，既不看当前页面，也不沿用发起方给的来源：网页借这段时间连不到别的端口，
+    /// 扩展、本地网页里 ⌘点按的公网链接也不能借公网重定向跳到本地地址。代价是这段时间里本地网页自己的跳转可能被多拦一次。
+    /// 提交、失败或被取消后清空。
+    private struct PendingLoad {
+        let navigation: WKNavigation?
+        let url: URL
+        let initiator: NavigationInitiator
+        var matched = false
+    }
+    private var pendingLoad: PendingLoad?
     /// 正在载入我们自己的出错页：这次载入再失败就不再生成出错页，避免来回循环。
     private(set) var isLoadingErrorPage = false
     /// 新标签 / 新窗口要在成为 key window 之后再把焦点放进地址栏，早了会被系统重置。
@@ -238,14 +250,24 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     // MARK: - 打开网页
 
-    func load(_ url: URL?) {
-        if let url {
-            webView.load(URLRequest(url: url))
-        } else {
+    /// 谁让这个标签打开网址。本地网络拦截只信任浏览器自己的操作。
+    enum NavigationInitiator {
+        /// 用户在浏览器里的操作：地址栏、历史、启动页签、Agent。
+        case browser
+        /// 网页（⌘点按、中键点按链接开新标签）或扩展；`source` 是发起它的网页地址，扩展为 nil。
+        case content(source: URL?)
+    }
+
+    /// 返回 false 表示本地网络拦截没让打开（网页、扩展要去本地地址）：不调 `webView.load`，连接不会发起。
+    @discardableResult
+    func load(_ url: URL?, initiator: NavigationInitiator = .browser) -> Bool {
+        guard let url else {
             updateState()
             wantsAddressFocus = true
             if window.isKeyWindow { focusAddressIfWanted() }
+            return true
         }
+        return start(URLRequest(url: url), initiator: initiator)
     }
 
     /// 网页改了标题（单页应用常在载入完之后才改）：历史记录跟着更新。
@@ -266,8 +288,54 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         hideHistory()
         failedURL = nil
         showingHome = false
-        webView.load(URLRequest(url: url))
+        start(URLRequest(url: url), initiator: .browser)
         window.makeFirstResponder(webView)
+    }
+
+    /// 重新载入当前页，记下发起方：浏览器的按钮和菜单，或扩展（按当前页的地址判断）。
+    func reload(fromOrigin: Bool, initiator: NavigationInitiator) {
+        let navigation = fromOrigin ? webView.reloadFromOrigin() : webView.reload()
+        if let url = webView.url { pendingLoad = PendingLoad(navigation: navigation, url: url, initiator: initiator) }
+    }
+
+    @discardableResult
+    private func start(_ request: URLRequest, initiator: NavigationInitiator) -> Bool {
+        guard let url = request.url else { return false }
+        if case .content(let source) = initiator, session.blocksLocalNetwork,
+           !LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source, browserInitiated: false, revisitsHistory: false) {
+            FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8))
+            return false
+        }
+        pendingLoad = PendingLoad(navigation: webView.load(request), url: url, initiator: initiator)
+        return true
+    }
+
+    /// 主框架导航去本地地址时按发起方判断（见 `LocalNetworkGuard.allowsTopLevelNavigation`）。环境没装拦截规则时不拦。
+    private func allowsTopLevelNavigation(_ navigationAction: WKNavigationAction, to url: URL) -> Bool {
+        // 网页在这段时间抢着导航到同一地址（含 http→https 升级后的 443）也会算作这次载入：它只能连到用户正在打开的地址，
+        // 选不了别的端口，构不成扫描，接受这个窗口。
+        let sameEndpoint = pendingLoad.map { LocalNetworkGuard.continues(loading: $0.url, at: url) } ?? false
+        if sameEndpoint { pendingLoad?.matched = true }
+        guard session.blocksLocalNetwork else { return true }
+        let source: URL?
+        var browserInitiated = false
+        switch pendingLoad?.initiator {
+        case .browser?:
+            browserInitiated = sameEndpoint
+            source = nil
+        case .content(let origin)?:
+            source = sameEndpoint ? origin : nil
+        case nil:
+            // API 发起的载入 sourceFrame 可能是 nil（头文件标的非空不可靠）。
+            let frame: WKFrameInfo? = navigationAction.sourceFrame
+            source = frame?.request.url
+        }
+        let list = webView.backForwardList
+        let revisits = navigationAction.navigationType == .backForward
+            && ([list.currentItem].compactMap { $0 } + list.backList + list.forwardList).contains { $0.url == url }
+        let allowed = LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source, browserInitiated: browserInitiated, revisitsHistory: revisits)
+        if !allowed { FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8)) }
+        return allowed
     }
 
     private func find(_ text: String, backwards: Bool) {
@@ -558,18 +626,18 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         hideHistory()
         if let failedURL {
             self.failedURL = nil
-            webView.load(URLRequest(url: failedURL))
+            start(URLRequest(url: failedURL), initiator: .browser)
         } else {
-            webView.reload()
+            reload(fromOrigin: false, initiator: .browser)
         }
     }
     /// ⌥⌘R：不用缓存，从服务器重新载入。
     @objc func reloadFromOrigin(_ sender: Any?) {
         if let failedURL {
             self.failedURL = nil
-            webView.load(URLRequest(url: failedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
+            start(URLRequest(url: failedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData), initiator: .browser)
         } else {
-            webView.reloadFromOrigin()
+            reload(fromOrigin: true, initiator: .browser)
         }
     }
     /// ⌘0：页面缩放和文本缩放都回到 100%。
@@ -1152,6 +1220,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let forcedBackground = self.webView.openNextInBackgroundTab
         self.webView.openNextAsWindow = false
         self.webView.openNextInBackgroundTab = false
+        let source: WKFrameInfo? = navigationAction.sourceFrame
+        if let url = navigationAction.request.url, session.blocksLocalNetwork,
+           !LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source?.request.url, browserInitiated: false, revisitsHistory: false) {
+            FileHandle.standardError.write(Data(LocalNetworkGuard.blockedWindowLog.utf8))
+            return nil
+        }
         if forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil {
             let size = NSSize(
                 width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),
@@ -1253,7 +1327,20 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         decideNavigation(navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
-    private func decideNavigation(_ navigationAction: WKNavigationAction, in webView: WKWebView, decisionHandler: (WKNavigationActionPolicy) -> Void) {
+    private func decideNavigation(_ navigationAction: WKNavigationAction, in webView: WKWebView, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let decisionHandler: (WKNavigationActionPolicy) -> Void = { [weak self] policy in
+            // 我们发起的载入被取消或转成下载后不会再提交，不能让它的放行留给之后的导航；拒绝的是别的导航时保留它。
+            if policy != .allow, navigationAction.targetFrame?.isMainFrame == true, let self, let pending = self.pendingLoad,
+               let url = navigationAction.request.url, LocalNetworkGuard.continues(loading: pending.url, at: url) {
+                self.pendingLoad = nil
+            }
+            decisionHandler(policy)
+        }
+        if navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url,
+           !allowsTopLevelNavigation(navigationAction, to: url) {
+            decisionHandler(.cancel)
+            return
+        }
         if navigationAction.shouldPerformDownload {
             decisionHandler(.download)
             return
@@ -1266,7 +1353,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             case .openTab(let background):
                 if let url = navigationAction.request.url {
                     decisionHandler(.cancel)
-                    session.openTab(in: self, url: url, background: background)
+                    // 新标签仍算这个网页发起的，不因为换成新标签就当作浏览器直接打开。
+                    let source: WKFrameInfo? = navigationAction.sourceFrame
+                    session.openTab(in: self, url: url, background: background, initiator: .content(source: source?.request.url))
                     return
                 }
             case .download:
@@ -1366,6 +1455,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 真正打开了别的网页（点链接、手势后退等）：出错页记下的网址作废，⌘R 重新载入的是当前页。
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // 别的导航先提交了也说明我们那次已经结束；还没对上决策的载入只认自己的提交。
+        if pendingLoad?.navigation === navigation || pendingLoad?.matched == true { pendingLoad = nil }
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
         committedURL = webView.url
         pendingNavigationURL = nil
@@ -1379,6 +1470,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // 只认自己的那次：新载入打断旧导航时，旧导航的失败回调可能晚于新载入到达。
+        if pendingLoad?.navigation === navigation { pendingLoad = nil }
         showErrorPage(error, provisional: true)
     }
 
@@ -1388,7 +1481,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         FileHandle.standardError.write(Data("[webcontent] 网页进程退出，重新载入\n".utf8))
-        webView.reload()
+        reload(fromOrigin: false, initiator: .browser)
     }
 
     /// 和 Safari 一样在页面里显示出错原因（不弹窗）。代理连不上时也走这里，不会改走直连。

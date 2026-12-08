@@ -72,6 +72,7 @@ final class ProfileTests: XCTestCase {
         XCTAssertFalse(profile.followProxyLanguages)
         XCTAssertFalse(profile.followProxyTimeZone)
         XCTAssertFalse(profile.bypassSystemProxy)
+        XCTAssertFalse(profile.allowsLocalNetworkAccess, "旧记录也默认拦截本地网络")
     }
 
     func testApplePayCardStatusSettingRoundTripsAndClones() throws {
@@ -80,6 +81,14 @@ final class ProfileTests: XCTestCase {
         let decoded = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(profile))
         XCTAssertFalse(decoded.hideApplePayCardStatus)
         XCTAssertFalse(decoded.duplicated(name: "Copy").hideApplePayCardStatus)
+    }
+
+    func testLocalNetworkAccessSettingRoundTripsAndClones() throws {
+        XCTAssertFalse(Profile(name: "Default", mode: .persistent).allowsLocalNetworkAccess)
+        let profile = Profile(name: "LAN", mode: .persistent, allowsLocalNetworkAccess: true)
+        let decoded = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(profile))
+        XCTAssertTrue(decoded.allowsLocalNetworkAccess)
+        XCTAssertTrue(decoded.duplicated(name: "Copy").allowsLocalNetworkAccess)
     }
 
     func testFollowProxyFieldsRoundTrip() throws {

@@ -155,7 +155,11 @@ enum RunnerMain {
                 PublicAPIPrivacyAdapter(),
                 SPIPrivacyAdapter(features: spiFeatures, diagnostics: diagnostics),
             ])
-            let factory = WebViewConfigurationFactory(credentials: KeychainCredentialStore(), privacy: privacy, extensionWorkspace: workspace)
+            // 本地网络拦截规则必须在第一个 WebView 和扩展后台创建前就位；拿不到规则时不启动，不在无防护状态下打开网页。
+            let localNetworkRules = effectiveProfile.allowsLocalNetworkAccess ? nil : try LocalNetworkGuard.loadBlocking()
+            let factory = WebViewConfigurationFactory(
+                credentials: KeychainCredentialStore(), privacy: privacy, extensionWorkspace: workspace, localNetworkRules: localNetworkRules
+            )
             var output = try factory.make(profile: effectiveProfile, proxy: proxy)
             if let displayState { output.report.set(displayState, for: .displayCapabilities) }
 

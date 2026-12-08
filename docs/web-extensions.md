@@ -4,12 +4,13 @@ Safarier loads Safari-compatible Web Extensions (Manifest V2 / V3) through the s
 
 ## Enable an extension
 
-- **Environment Manager**: open an environment, find the **Extensions** section, click **Install Extension…** to choose an unpacked extension folder (with `manifest.json`) or a `.appex` bundle, then turn on its switch for this environment.
+- **Environment Manager**: open an environment, find the **Extensions** section, click **Install Extension…** to choose an unpacked extension folder (with `manifest.json`) or a `.appex` bundle, then turn on its switch for this environment. When apps on this Mac include Safari extensions that are not installed yet, the button becomes an **Install Extension** menu that lists them; choose one to install it and enable it for this environment.
 - **Browser window**: **Develop → Load Extension…** installs and enables it for the current environment; **Develop → Manage Installed Extensions…** turns extensions on or off for the current environment.
 - **CLI**:
 
   ```sh
-  safarier ext add ./my-extension                       # install only
+  safarier ext safari                                   # Safari extensions included with apps on this Mac
+  safarier ext add ./my-extension                       # install only; also takes a PATH from `ext safari`
   safarier ext enable "My Extension" --profile PROFILE_ID --yes
   safarier ext disable "My Extension" --profile PROFILE_ID
   safarier ext remove "My Extension"                    # uninstall from all environments
@@ -20,6 +21,15 @@ Before an extension is enabled, Safarier lists the API permissions and websites 
 Extensions enabled with an earlier version of Safarier, which granted nothing and never showed these permissions, appear switched off. Turn them on again to review and confirm their permissions.
 
 Changes take effect the next time the environment launches. Extensions enabled from a running browser window load immediately when that window already has extensions. Environments with at least one extension show an **Extensions** toolbar button; choose an extension there to open its popup.
+
+## Safari extensions from the Mac App Store
+
+Safari extensions are distributed inside apps, mostly through the Mac App Store. Safarier finds the ones included with apps in `/Applications`, `~/Applications` and their direct subfolders, so install the app first, then pick its extension in Safarier. Safarier copies the extension's files when you install it, which means:
+
+- Updating the app does not update the copy. Install the extension again to use the new version, then remove the old one.
+- Features that talk to the containing app (native messaging) do not work, for example unlocking a password manager with the desktop app.
+
+Safari, and therefore Safarier, cannot install extensions from the Chrome Web Store or Firefox Add-ons directly. Many of those extensions use the same Web Extension APIs, so an unpacked copy may work, except for features that rely on browser-specific APIs.
 
 ## Isolation
 

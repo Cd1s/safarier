@@ -9,6 +9,10 @@ struct ProfileExtensionsSection: View {
     let profile: Profile
     /// 等用户确认的扩展和展示给用户的那一份权限（确认后按它记录同意）。
     @State private var pending: Pending?
+    /// 本机 App 自带的 Safari 扩展。进入页面和切回 Safarier 时在后台重新查找，刚装好或更新的 App 也能列出来。
+    @State private var safariExtensions: [InstalledSafariExtension] = []
+    /// 只采用最近一次扫描的结果，较早、较慢的扫描不能把菜单改回旧状态。
+    @State private var scanGeneration = 0
 
     private struct Pending {
         let record: SafarierExtensionRecord
@@ -23,7 +27,19 @@ struct ProfileExtensionsSection: View {
                     Text(L10n.text("版本 %@", record.version))
                 }
             }
-            Button("安装扩展…") { install() }
+            let available = model.notInstalled(safariExtensions)
+            if available.isEmpty {
+                Button("安装扩展…") { chooseAndInstall() }
+            } else {
+                Menu("安装扩展") {
+                    Section("本机的 Safari 扩展") {
+                        ForEach(available) { item in
+                            Button(title(of: item)) { install(from: item.bundleURL) }
+                        }
+                    }
+                    Button("选择扩展文件夹或 .appex…") { chooseAndInstall() }
+                }
+            }
         } header: {
             Text("扩展")
         } footer: {
@@ -41,6 +57,17 @@ struct ProfileExtensionsSection: View {
         } message: { pending in
             Text(ExtensionConsentText.lines(pending.summary, ephemeral: profile.mode == .ephemeral).joined(separator: "\n"))
         }
+        .task { await scanSafariExtensions() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await scanSafariExtensions() }
+        }
+    }
+
+    private func scanSafariExtensions() async {
+        scanGeneration += 1
+        let generation = scanGeneration
+        let found = await Task.detached(priority: .utility) { SafariExtensionCatalog.installed() }.value
+        if generation == scanGeneration { safariExtensions = found }
     }
 
     private func binding(for record: SafarierExtensionRecord) -> Binding<Bool> {
@@ -56,14 +83,24 @@ struct ProfileExtensionsSection: View {
         )
     }
 
-    private func install() {
+    /// 扩展名里没有 App 名时补上 App 名，方便认出来源。
+    private func title(of item: InstalledSafariExtension) -> String {
+        item.name.localizedCaseInsensitiveContains(item.appName) ? item.name : L10n.text("%@（%@）", item.name, item.appName)
+    }
+
+    private func chooseAndInstall() {
         let panel = NSOpenPanel()
         panel.title = L10n.text("加载扩展")
         panel.message = L10n.text("选择包含 manifest.json 的扩展目录或 .appex 扩展包")
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url, let record = model.installExtension(from: url) else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        install(from: url)
+    }
+
+    private func install(from url: URL) {
+        guard let record = model.installExtension(from: url) else { return }
         pending = Pending(record: record, summary: model.extensionPermissions(record))
     }
 }

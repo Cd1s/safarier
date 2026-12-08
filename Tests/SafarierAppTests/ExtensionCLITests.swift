@@ -83,6 +83,31 @@ final class ExtensionCLITests: XCTestCase {
         XCTAssertEqual(Array(columns.suffix(2)), ["1", "1"], "PROFILES and PENDING: \(row)")
     }
 
+    func testSafariListsAppExtensionsAndMarksInstalledOnes() throws {
+        let apps = root.appendingPathComponent("Applications", isDirectory: true)
+        // Grabber 放在带 emoji 的文件夹里：表格不能截断路径，输出的 PATH 要能直接交给 `ext add`。
+        for (app, name) in [("Vault", "Vault"), ("Tools🧰/Grabber", "Grabber")] {
+            let appex = apps.appendingPathComponent("\(app).app/Contents/PlugIns/safari.appex/Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: appex.appendingPathComponent("Resources"), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: ["NSExtension": ["NSExtensionPointIdentifier": "com.apple.Safari.web-extension"]], format: .xml, options: 0)
+                .write(to: appex.appendingPathComponent("Info.plist"))
+            try Data(#"{"manifest_version":3,"name":"\#(name)","version":"1"}"#.utf8).write(to: appex.appendingPathComponent("Resources/manifest.json"))
+        }
+        let saved = ManagerCLI.safariExtensionRoots
+        ManagerCLI.safariExtensionRoots = [apps]
+        defer { ManagerCLI.safariExtensionRoots = saved }
+        XCTAssertEqual(ManagerCLI.run(["ext", "add", apps.appendingPathComponent("Vault.app/Contents/PlugIns/safari.appex").path]), 0)
+
+        let output = Self.captureStandardOutput { XCTAssertEqual(ManagerCLI.run(["ext", "safari"]), 0) }
+        let rows = output.split(separator: "\n").dropFirst().map { $0.split(separator: " ", omittingEmptySubsequences: true).map(String.init) }
+        let grabber = apps.appendingPathComponent("Tools🧰/Grabber.app/Contents/PlugIns/safari.appex").resolvingSymlinksInPath().path
+        let vault = apps.appendingPathComponent("Vault.app/Contents/PlugIns/safari.appex").resolvingSymlinksInPath().path
+        // INSTALLED 为空时这一列在按空格切分后消失；临时目录可能带 /private 前缀，路径统一后再比。
+        XCTAssertEqual(rows.map { Array($0.dropLast()) }, [["Grabber", "1", "Grabber"], ["Vault", "1", "Vault", "*"]])
+        XCTAssertEqual(rows.map { URL(fileURLWithPath: $0.last ?? "").resolvingSymlinksInPath().path }, [grabber, vault])
+        XCTAssertEqual(ManagerCLI.run(["ext", "add", try XCTUnwrap(rows.first?.last)]), 0)
+    }
+
     private static func captureStandardOutput(_ body: () -> Void) -> String {
         let pipe = Pipe()
         fflush(stdout)

@@ -40,28 +40,17 @@ public struct SafarierWorkspace: Sendable {
     @discardableResult
     public func importExtension(from source: URL) throws -> SafarierExtensionRecord {
         let resourceRoot = try Self.extensionResourceRoot(source)
-        let manifestURL = resourceRoot.appendingPathComponent("manifest.json")
-        let data = try Data(contentsOf: manifestURL)
-        guard let manifest = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rawName = manifest["name"] as? String, !rawName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let rawVersion = manifest["version"] as? String, !rawVersion.isEmpty,
-              let manifestVersion = manifest["manifest_version"] as? NSNumber else {
-            throw WorkspaceError.invalidExtensionManifest
-        }
-        guard manifestVersion.doubleValue == 2 || manifestVersion.doubleValue == 3 else {
-            throw WorkspaceError.unsupportedExtensionManifestVersion(manifestVersion.doubleValue)
-        }
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let manifest = try ExtensionManifestInfo(resourceRoot: resourceRoot)
         let id = UUID()
         let destination = extensionsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: resourceRoot, to: destination)
-        let record = SafarierExtensionRecord(id: id, name: name, version: rawVersion, manifestVersion: manifestVersion.doubleValue)
+        let record = SafarierExtensionRecord(id: id, name: manifest.name, version: manifest.version, manifestVersion: manifest.manifestVersion)
         do {
             try sanitizeExtensionManifest(for: record)
             try extensionRepository.insert(record) { records in
-                if records.contains(where: { $0.name == name && $0.version == rawVersion }) {
-                    throw WorkspaceError.extensionAlreadyInstalled(name)
+                if records.contains(where: { isSameExtension($0, as: manifest.name, rawName: manifest.rawName, version: manifest.version) }) {
+                    throw WorkspaceError.extensionAlreadyInstalled(manifest.name)
                 }
             }
         } catch {
@@ -69,6 +58,21 @@ public struct SafarierWorkspace: Sendable {
             throw error
         }
         return record
+    }
+
+    /// 本机 App 里的这个 Safari 扩展是否已经安装过（同名同版本，和安装时的查重规则一致）。
+    public func isInstalled(_ item: InstalledSafariExtension, among records: [SafarierExtensionRecord]) -> Bool {
+        records.contains { isSameExtension($0, as: item.name, rawName: item.rawName, version: item.version) }
+    }
+
+    /// 早期版本把 `__MSG_x__` 原样记成名称：遇到这样的记录，按它副本里的 manifest 解析出名称再比，
+    /// 避免把同一个扩展再装一份。
+    private func isSameExtension(_ record: SafarierExtensionRecord, as name: String, rawName: String, version: String) -> Bool {
+        guard record.version == version else { return false }
+        if record.name == name { return true }
+        guard rawName != name, record.name == rawName else { return false }
+        let copy = extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true)
+        return (try? ExtensionManifestInfo(resourceRoot: copy).name) == name
     }
 
     /// 在环境里启用扩展，同时记下用户确认过的权限。权限和确认时不一致（例如升级前启用、没确认过）的不算启用。

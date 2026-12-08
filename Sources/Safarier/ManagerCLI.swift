@@ -23,6 +23,7 @@ enum ManagerCLI {
       safarier sub nodes SUBSCRIPTION_ID
       safarier device list
       safarier ext list
+      safarier ext safari
       safarier ext add PATH [--profile PROFILE_ID --yes]
       safarier ext enable NAME_OR_ID --profile PROFILE_ID --yes
       safarier ext disable NAME_OR_ID --profile PROFILE_ID
@@ -80,6 +81,7 @@ enum ManagerCLI {
             case ("sub", "nodes"): return try listNodes(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("device", "list"): return listDevices()
             case ("ext", "list"): return try listExtensions(workspace)
+            case ("ext", "safari"): return try listSafariExtensions(workspace)
             case ("ext", "add"): return try addExtension(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--yes"]))
             case ("ext", "enable"): return try enableExtension(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--yes"]))
             case ("ext", "disable"): return try disableExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
@@ -342,6 +344,20 @@ enum ManagerCLI {
             let counts = extensionCounts(record, in: workspace, existing: profiles)
             return [record.id.uuidString, record.name, record.version, String(record.manifestVersion),
                     String(counts.enabled), String(counts.pending)]
+        })
+        return 0
+    }
+
+    /// 测试用来换成临时目录。
+    nonisolated(unsafe) static var safariExtensionRoots = SafariExtensionCatalog.defaultSearchRoots
+
+    /// 本机 App 自带的 Safari 扩展；PATH 可以直接交给 `ext add`。
+    private static func listSafariExtensions(_ workspace: SafarierWorkspace) throws -> Int32 {
+        let found = SafariExtensionCatalog.installed(in: safariExtensionRoots)
+        guard !found.isEmpty else { print(L10n.text("（空）")); return 0 }
+        let records = try workspace.extensionRecords()
+        printTable(["NAME", "VERSION", "APP", "INSTALLED", "PATH"], found.map { item in
+            [item.name, item.version, item.appName, workspace.isInstalled(item, among: records) ? "*" : "", item.bundleURL.path]
         })
         return 0
     }
@@ -693,7 +709,8 @@ enum ManagerCLI {
         let all = [header] + rows
         let widths = header.indices.map { column in all.map { $0[column].count }.max() ?? 0 }
         for row in all {
-            print(row.enumerated().map { $1.padding(toLength: widths[$0], withPad: " ", startingAt: 0) }
+            // 按字符补空格，不截断：`padding(toLength:)` 按 UTF-16 计长，遇到 emoji 或组合字符会切掉末尾。
+            print(row.enumerated().map { $1 + String(repeating: " ", count: widths[$0] - $1.count) }
                 .joined(separator: "  ")
                 .trimmingCharacters(in: .whitespaces))
         }

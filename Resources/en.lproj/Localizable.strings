@@ -987,3 +987,6 @@
 "允许网站访问本地网络" = "Allow Websites to Access the Local Network";
 "关闭时，网站和扩展不能请求本机和局域网地址，防止扫描端口、探测局域网设备；直接打开局域网地址不受影响。修改后重启环境生效。" = "When off, websites and extensions cannot send requests to this Mac or local network addresses, which stops port scans and local device probing. Opening a local address directly still works. Restart the profile to apply changes.";
 "本地网络拦截" = "Local network blocking";
+"安装扩展" = "Install Extension";
+"本机的 Safari 扩展" = "Safari Extensions on This Mac";
+"选择扩展文件夹或 .appex…" = "Choose Extension Folder or .appex…";

@@ -898,6 +898,11 @@ final class ManagerModel: ObservableObject {
         reload()
     }
 
+    /// 本机 App 自带、还没安装的 Safari 扩展。
+    func notInstalled(_ found: [InstalledSafariExtension]) -> [InstalledSafariExtension] {
+        found.filter { !workspace.isInstalled($0, among: extensions) }
+    }
+
     /// 安装后返回记录，由界面接着询问是否在当前环境启用。
     func installExtension(from url: URL) -> SafarierExtensionRecord? {
         do {

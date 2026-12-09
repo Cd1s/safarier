@@ -20,7 +20,7 @@ Before an extension is enabled, Safarier lists the API permissions and websites 
 
 Extensions enabled with an earlier version of Safarier, which granted nothing and never showed these permissions, appear switched off. Turn them on again to review and confirm their permissions.
 
-To uninstall an extension from all environments, right-click it in the **Extensions** section and choose **Delete Extension…**, or use `safarier ext remove`. Each environment deletes the data the extension saved there (for example `storage.local`) the next time it launches. Turning an extension off keeps its data.
+To uninstall an extension from all environments, click the trash button next to its switch in the **Extensions** section, or use `safarier ext remove`. Each environment deletes the data the extension saved there (for example `storage.local`) the next time it launches. Turning an extension off keeps its data.
 
 Changes take effect the next time the environment launches. Extensions enabled from a running browser window load immediately when that window already has extensions. Environments with at least one extension show an **Extensions** toolbar button; choose an extension there to open its popup.
 

@@ -22,12 +22,16 @@ struct ProfileExtensionsSection: View {
     var body: some View {
         Section {
             ForEach(model.extensions) { record in
-                Toggle(isOn: binding(for: record)) {
-                    Text(record.name)
-                    Text(L10n.text("版本 %@", record.version))
-                }
-                .contextMenu {
-                    Button("删除扩展…", role: .destructive) { model.confirmation = .removeExtension(record) }
+                HStack {
+                    Toggle(isOn: binding(for: record)) {
+                        Text(record.name)
+                        Text(L10n.text("版本 %@", record.version))
+                    }
+                    Button { model.confirmation = .removeExtension(record) } label: {
+                        Label("删除扩展…", systemImage: "trash").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("删除扩展…")
                 }
             }
             let available = model.notInstalled(safariExtensions)

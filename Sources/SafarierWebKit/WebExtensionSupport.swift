@@ -135,6 +135,12 @@ public enum WebExtensionSupport {
         workspace: SafarierWorkspace,
         to configuration: WKWebViewConfiguration
     ) -> (runtime: (any WebExtensionRuntimeProtocol)?, state: CapabilityState) {
+        // 在控制器打开存储目录之前清理，没有启用扩展的环境也要清。直接读清单文件：仓库读取会把缺失的清单当成
+        // 空列表，打不开或解不出来时一个都不删。清单按原子替换写入，不加锁读到的也是完整的一份。
+        if profile.mode == .persistent, let data = try? Data(contentsOf: workspace.extensionsStoreURL),
+           let installed = try? JSONDocumentStore<SafarierExtensionRecord>.decode(data) {
+            removeStorageOfUninstalledExtensions(in: DataStoreManager.extensionStorageDirectory(for: profile.id), profileID: profile.id, installed: installed)
+        }
         let records: [SafarierExtensionRecord]
         do {
             records = try workspace.enabledExtensions(for: profile.id)
@@ -187,6 +193,21 @@ public enum WebExtensionSupport {
         for host in summary.hosts {
             guard let pattern = try? WKWebExtension.MatchPattern(string: host) else { continue }
             context.setPermissionStatus(.grantedExplicitly, for: pattern)
+        }
+    }
+
+    /// Deletes the environment's storage of extensions that are no longer installed (removed in the manager, from the
+    /// CLI, or by an earlier version). Each installed extension keeps its folder, enabled here or not. Only one Runner
+    /// holds an environment's storage, and this runs before its controller opens it. Only real folders named like
+    /// context identifiers are deleted; files and symbolic links are left alone.
+    static func removeStorageOfUninstalledExtensions(in directory: URL, profileID: UUID, installed: [SafarierExtensionRecord]) {
+        let keep = Set(installed.compactMap { UUID(uuidString: contextIdentifier(recordID: $0.id, profileID: profileID)) })
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))) ?? []
+        for folder in folders {
+            guard let id = UUID(uuidString: folder.lastPathComponent), !keep.contains(id),
+                  let values = try? folder.resourceValues(forKeys: keys), values.isDirectory == true, values.isSymbolicLink != true else { continue }
+            try? FileManager.default.removeItem(at: folder)
         }
     }
 

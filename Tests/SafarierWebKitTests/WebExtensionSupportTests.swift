@@ -200,6 +200,44 @@ final class WebExtensionSupportTests: XCTestCase {
         if #available(macOS 15.4, *) { XCTAssertNil(configuration.webExtensionController) }
     }
 
+    /// 删掉的扩展在环境里存的数据，环境下次启动（挂控制器之前）清除；装着但没启用的、不是扩展目录的都不动。
+    func testAttachDeletesStorageOfUninstalledExtensionsOnly() throws {
+        let profile = Profile(name: "cleanup", mode: .persistent)
+        let kept = try install(#"{"manifest_version":3,"name":"Kept","version":"1"}"#, enabledFor: [])
+        let storage = DataStoreManager.extensionStorageDirectory(for: profile.id)
+        defer { try? FileManager.default.removeItem(at: storage) }
+        let keptFolder = storage.appendingPathComponent(WebExtensionSupport.contextIdentifier(recordID: kept.id, profileID: profile.id))
+        let removedFolder = storage.appendingPathComponent(WebExtensionSupport.contextIdentifier(recordID: UUID(), profileID: profile.id))
+        let other = storage.appendingPathComponent("WebKitOwned", isDirectory: true)
+        for folder in [keptFolder, removedFolder, other] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let uuidFile = storage.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: uuidFile)
+        let uuidLink = storage.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: uuidLink, withDestinationURL: other)
+
+        // 清单读不出来，或者暂时不在（读取时会当成空列表），一个都不删。
+        let store = workspace.extensionsStoreURL
+        let saved = try Data(contentsOf: store)
+        try Data("{".utf8).write(to: store)
+        _ = WebExtensionSupport.attach(profile: profile, workspace: workspace, to: WKWebViewConfiguration())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: removedFolder.path))
+        try FileManager.default.removeItem(at: store)
+        _ = WebExtensionSupport.attach(profile: profile, workspace: workspace, to: WKWebViewConfiguration())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: removedFolder.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keptFolder.path))
+
+        try saved.write(to: store)
+        let mount = WebExtensionSupport.attach(profile: profile, workspace: workspace, to: WKWebViewConfiguration())
+        XCTAssertEqual(mount.state.name, "notRequested", "也清理没有启用扩展的环境")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: removedFolder.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keptFolder.path), "装着但没在这里启用的扩展保留数据")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: uuidFile.path), "按 UUID 命名的普通文件不删")
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: uuidLink.path), "符号链接不删")
+    }
+
     func testContextIdentifierIsStablePerEnvironmentAndUnlinkableAcrossEnvironments() {
         let record = UUID(), first = UUID(), second = UUID()
         let a = WebExtensionSupport.contextIdentifier(recordID: record, profileID: first)

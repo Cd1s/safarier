@@ -26,6 +26,9 @@ struct ProfileExtensionsSection: View {
                     Text(record.name)
                     Text(L10n.text("版本 %@", record.version))
                 }
+                .contextMenu {
+                    Button("删除扩展…", role: .destructive) { model.confirmation = .removeExtension(record) }
+                }
             }
             let available = model.notInstalled(safariExtensions)
             if available.isEmpty {

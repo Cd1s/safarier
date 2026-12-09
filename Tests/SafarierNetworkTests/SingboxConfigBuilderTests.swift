@@ -347,25 +347,55 @@ final class SingboxConfigBuilderTests: XCTestCase {
             dnsServers: ["2001:db8::53", "198.18.0.2", "192.0.2.1", "198.51.100.53"]
         )
         XCTAssertEqual(config.inbounds.first?["listen_port"], .number(23_456))
-        XCTAssertEqual(config.outbounds.first?["type"], .string("direct"))
-        XCTAssertEqual(config.outbounds.first?["bind_interface"], .string("en0"))
-        XCTAssertEqual(config.outbounds.first?["domain_resolver"], .string(SingboxConfigBuilder.localDirectDNSTag))
-        XCTAssertEqual(config.route, ["final": .string(SingboxConfigBuilder.directTag)])
+        XCTAssertEqual(config.outbounds.count, 2)
+        XCTAssertEqual(config.outbounds[0]["type"], .string("direct"))
+        XCTAssertEqual(config.outbounds[0]["tag"], .string(SingboxConfigBuilder.directTag))
+        XCTAssertEqual(config.outbounds[0]["bind_interface"], .string("en0"))
+        XCTAssertEqual(config.outbounds[0]["domain_resolver"], .string(SingboxConfigBuilder.localDirectDNSTag))
+
+        // 回环放行出站绝不绑定物理网卡，且使用静态 loopback-hosts 解析 localhost
+        XCTAssertEqual(config.outbounds[1]["type"], .string("direct"))
+        XCTAssertEqual(config.outbounds[1]["tag"], .string(SingboxConfigBuilder.directLoopbackTag))
+        XCTAssertNil(config.outbounds[1]["bind_interface"])
+        XCTAssertEqual(config.outbounds[1]["domain_resolver"], .string(SingboxConfigBuilder.loopbackHostsDNSTag))
+
+        XCTAssertEqual(config.route["final"], .string(SingboxConfigBuilder.directTag))
+        XCTAssertEqual(config.route["rules"], .array([
+            .object([
+                "ip_cidr": .array([.string("127.0.0.0/8"), .string("::1/128")]),
+                "outbound": .string(SingboxConfigBuilder.directLoopbackTag),
+            ]),
+            .object([
+                "domain": .array([.string("localhost")]),
+                "outbound": .string(SingboxConfigBuilder.directLoopbackTag),
+            ]),
+        ]))
         XCTAssertEqual(config.dns?["final"], .string(SingboxConfigBuilder.localDirectDNSTag))
         guard case .array(let servers) = config.dns?["servers"] else {
             return XCTFail("缺少 dns servers")
         }
-        XCTAssertEqual(servers.count, 1, "只写入实际生效的主 DNS，避免死配置")
-        XCTAssertEqual(servers.first, .object([
+        XCTAssertEqual(servers.count, 2)
+        XCTAssertEqual(servers[0], .object([
             "tag": .string(SingboxConfigBuilder.localDirectDNSTag),
             "type": .string("udp"),
             "server": .string("192.0.2.1"),
             "server_port": .number(53),
             "bind_interface": .string("en0"),
         ]))
+        XCTAssertEqual(servers[1], .object([
+            "tag": .string(SingboxConfigBuilder.loopbackHostsDNSTag),
+            "type": .string("hosts"),
+            "path": .array([]),
+            "predefined": .object([
+                "localhost": .array([.string("127.0.0.1"), .string("::1")]),
+            ]),
+        ]))
 
         XCTAssertThrowsError(try SingboxConfigBuilder.makeLocalDirectConfiguration(inboundPort: 23_456, interfaceName: " ", dnsServers: ["198.51.100.53"])) {
             XCTAssertEqual($0 as? LocalNetworkDirectError, .invalidInterfaceName(" "))
+        }
+        XCTAssertThrowsError(try SingboxConfigBuilder.makeLocalDirectConfiguration(inboundPort: 23_456, interfaceName: "utun4", dnsServers: ["1.1.1.1"])) {
+            XCTAssertEqual($0 as? LocalNetworkDirectError, .virtualInterfaceNotAllowed("utun4"))
         }
         XCTAssertThrowsError(try SingboxConfigBuilder.makeLocalDirectConfiguration(inboundPort: 23_456, interfaceName: "en0", dnsServers: ["198.18.0.2", "127.0.0.1"])) {
             XCTAssertEqual($0 as? LocalNetworkDirectError, .noUsableDNSServer)

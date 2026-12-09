@@ -21,6 +21,7 @@ struct ProfileEditorValues: Equatable {
     var notes: String
     var customJSON: String
     var bypassSystemProxy: Bool
+    var localNetworkInterface: LocalNetworkInterfacePin?
 
     init(original: Profile?) {
         name = original?.name ?? ""
@@ -39,18 +40,23 @@ struct ProfileEditorValues: Equatable {
         case .customSingbox:
             outboundKind = .custom
             bypassSystemProxy = false
+            localNetworkInterface = nil
         case .subscriptionNode:
             outboundKind = .node
             bypassSystemProxy = false
+            localNetworkInterface = nil
         case .proxy:
             outboundKind = .proxy
             bypassSystemProxy = false
-        case .direct(let bypass):
+            localNetworkInterface = nil
+        case .direct(let bypass, let localInterface):
             outboundKind = .direct
             bypassSystemProxy = bypass
+            localNetworkInterface = bypass ? localInterface : nil
         case nil:
             outboundKind = .direct
             bypassSystemProxy = false
+            localNetworkInterface = nil
         }
         proxyID = original?.proxyID
         subscriptionID = original?.subscriptionID
@@ -85,7 +91,10 @@ struct ProfileEditorValues: Equatable {
         case .custom:
             profile.setOutbound(.customSingbox(customJSON))
         case .direct:
-            profile.setOutbound(.direct(bypassSystemProxy: bypassSystemProxy))
+            profile.setOutbound(.direct(
+                bypassSystemProxy: bypassSystemProxy,
+                localInterface: bypassSystemProxy ? localNetworkInterface?.normalized : nil
+            ))
         case .proxy:
             guard let proxyID else {
                 throw ProfileEditorError.invalid(L10n.text("请选择代理。"))
@@ -163,7 +172,12 @@ final class ProfileEditorState: ObservableObject {
         isSaving = true
         defer { isSaving = false }
         do {
-            let profile = try values.profile(original: original)
+            var draftValues = values
+            if draftValues.outboundKind == .direct, draftValues.bypassSystemProxy {
+                // 显式保存时自动同步同 serviceID 的最新展示名与 BSD 接口名（不静默写盘）。
+                draftValues.localNetworkInterface = model.refreshedLocalInterfacePin(draftValues.localNetworkInterface)
+            }
+            let profile = try draftValues.profile(original: original)
             try await model.saveValidated(profile, isNew: original == nil, executableURL: executableURL,
                                           expectedProfile: original, selectSavedProfile: selectSavedProfile)
             accept(model.profile(profile.id) ?? profile)

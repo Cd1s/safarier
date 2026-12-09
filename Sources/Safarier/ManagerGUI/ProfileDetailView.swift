@@ -66,13 +66,20 @@ struct ProfileDetailHeader: View {
     private func launchControl(_ state: RunState) -> some View {
         switch state {
         case .stopped:
-            Button { model.launch(profile) } label: {
-                Label("启动浏览器", systemImage: "play.fill")
-                    .frame(minWidth: 150)
+            VStack(alignment: .trailing, spacing: 4) {
+                Button { model.launch(profile) } label: {
+                    Label("启动浏览器", systemImage: "play.fill")
+                        .frame(minWidth: 150)
+                }
+                .disabled(editor.hasChanges || editor.isSaving)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.extraLarge)
+                if !editor.hasChanges, !model.isRefreshingLocalNetworks, !model.isLocalDirectTargetAvailable(for: profile) {
+                    Text("当前快照：所选网卡离线，点击启动将实时复检")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
             }
-            .disabled(editor.hasChanges || editor.isSaving)
-            .buttonStyle(.borderedProminent)
-            .controlSize(.extraLarge)
         case .starting:
             Button {} label: {
                 HStack(spacing: 8) {

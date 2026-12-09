@@ -366,6 +366,7 @@ struct ProfileRow: View {
                 }
                 HStack(spacing: 10) {
                     Label(DisplayText.proxyName(proxy), systemImage: proxySymbol)
+                        .foregroundStyle(proxyForegroundStyle)
                     Label(DisplayText.shortTimeZone(of: profile), systemImage: "clock")
                 }
                 .labelStyle(CompactLabelStyle())
@@ -377,10 +378,24 @@ struct ProfileRow: View {
         .padding(.vertical, 3)
     }
 
+    private var proxyForegroundStyle: Color {
+        switch proxy {
+        case .localDirect(.automatic(let isAvailable)):
+            return isAvailable ? .secondary : .red
+        case .localDirect(.pinned(_, _, _, let isOnline)):
+            return isOnline ? .secondary : .red
+        default:
+            return .secondary
+        }
+    }
+
     private var proxySymbol: String {
         switch proxy {
         case .direct: return "arrow.up.right"
-        case .localDirect: return "laptopcomputer"
+        case .localDirect(.automatic(let isAvailable)):
+            return isAvailable ? "laptopcomputer" : "exclamationmark.triangle"
+        case .localDirect(.pinned(_, _, let kind, let isOnline)):
+            return DisplayText.interfaceSymbol(for: kind, isOnline: isOnline)
         case .proxy, .custom: return "network"
         case .node: return "antenna.radiowaves.left.and.right"
         case .missing, .missingNode: return "exclamationmark.triangle"

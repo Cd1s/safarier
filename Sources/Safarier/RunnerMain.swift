@@ -40,29 +40,40 @@ enum RunnerMain {
             var nodeHint: String?
 
             switch profile.outbound {
-            case .direct(let bypassSystemProxy):
+            case .direct(let bypassSystemProxy, let pinnedInterface):
                 if bypassSystemProxy {
-                    let target = try LocalNetworkInterfaceResolver.resolveCurrent()
-                    guard let activeDNS = LocalNetworkInterfaceResolver.sanitizedDirectDNSServers(target.dnsServers).first else {
-                        throw LocalNetworkDirectError.noUsableDNSServer
+                    let target = try LocalNetworkInterfaceResolver.resolveCurrent(pinned: pinnedInterface)
+                    let dnsSelection = try LocalNetworkDNSProber.selectActiveDNS(
+                        candidates: target.candidateDNSServers,
+                        interfaceName: target.interfaceName
+                    )
+                    if !dnsSelection.probed {
+                        FileHandle.standardError.write(Data("[proxy] local-direct dns probe exhausted on \(target.interfaceName), fallback=\(dnsSelection.server) candidates=\(dnsSelection.candidates.joined(separator: ","))\n".utf8))
                     }
                     let local = try startSingbox(profileID: profile.id, workspace: workspace) {
-                        try $0.startLocalDirect(
-                            profileID: profile.id,
-                            target: LocalDirectNetworkTarget(interfaceName: target.interfaceName, dnsServers: [activeDNS])
-                        )
+                        try $0.startLocalDirect(profileID: profile.id, target: target.withSelectedDNS(dnsSelection))
                     }
                     effectiveProfile.setOutbound(.proxy(local.proxy.id))
                     proxy = local.proxy
                     outbound = [
                         "kind": "localDirect",
                         "interface": target.interfaceName,
-                        "dns": [activeDNS],
+                        "serviceID": target.serviceID as Any? ?? NSNull(),
+                        "displayName": target.displayName as Any? ?? NSNull(),
+                        "pinned": pinnedInterface != nil,
+                        "dns": [dnsSelection.server],
+                        "dnsCandidates": dnsSelection.candidates,
+                        "dnsProbed": dnsSelection.probed,
                         "singboxPID": local.pid,
                         "localProxy": "\(local.proxy.host):\(local.proxy.port)",
                     ]
-                    outboundDescription = L10n.text("本机网络（%@）", target.interfaceName)
-                    FileHandle.standardError.write(Data("[proxy] local-direct interface=\(target.interfaceName) dns=\(activeDNS)\n".utf8))
+                    let displayLabel = target.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !displayLabel.isEmpty && displayLabel != target.interfaceName {
+                        outboundDescription = L10n.text("本机网络 · %@ (%@) · DNS %@", displayLabel, target.interfaceName, dnsSelection.server)
+                    } else {
+                        outboundDescription = L10n.text("本机网络（%@） · DNS %@", target.interfaceName, dnsSelection.server)
+                    }
+                    FileHandle.standardError.write(Data("[proxy] local-direct interface=\(target.interfaceName) serviceID=\(target.serviceID ?? "-") pinned=\(pinnedInterface != nil) dns=\(dnsSelection.server) probed=\(dnsSelection.probed)\n".utf8))
                 }
 
             case .proxy(let proxyID):

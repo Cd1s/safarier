@@ -1,5 +1,6 @@
 import XCTest
 import SafarierCore
+import SafarierWebKit
 @testable import Safarier
 
 /// 环境详情「安装扩展」菜单背后的流程：列出未安装的扩展，选中后安装；取消确认时不启用，确认后只在当前环境启用。
@@ -10,6 +11,7 @@ final class SafariExtensionMenuTests: XCTestCase {
     private var found: [InstalledSafariExtension] = []
 
     override func setUpWithError() throws {
+        _ = NSApplication.shared
         root = FileManager.default.temporaryDirectory.appendingPathComponent("safari-menu-\(UUID().uuidString)", isDirectory: true)
         let apps = root.appendingPathComponent("Applications", isDirectory: true)
         for name in ["Vault", "Grabber"] {
@@ -46,5 +48,34 @@ final class SafariExtensionMenuTests: XCTestCase {
         XCTAssertTrue(model.isExtension(stored, enabledFor: here.id))
         XCTAssertFalse(model.isExtension(stored, enabledFor: other.id))
         XCTAssertTrue(model.notInstalled(found).isEmpty, "the menu turns back into the plain install button")
+    }
+
+    /// 浏览窗口「开发 → 安装本机的 Safari 扩展」：打开前列出还没安装的扩展，选中后安装并先询问是否启用。
+    func testDevelopMenuListsSafariExtensionsAndAsksBeforeEnabling() throws {
+        let develop = try XCTUnwrap(BrowserMenu.make().items.first { $0.title == "开发" }?.submenu)
+        let menu = try XCTUnwrap(develop.items.first { $0.title == "安装本机的 Safari 扩展" }?.submenu)
+        XCTAssertTrue(menu.delegate === SafariExtensionsMenuDelegate.shared, "菜单打开前重新查找")
+
+        BrowserMenu.updateSafariExtensions(in: menu, available: [])
+        XCTAssertEqual(menu.items.map(\.title), ["没有可安装的 Safari 扩展"])
+        XCTAssertNil(menu.items.first?.action, "提示项是灰的")
+        BrowserMenu.updateSafariExtensions(in: menu, available: found)
+        BrowserMenu.updateSafariExtensions(in: menu, available: found)
+        XCTAssertEqual(menu.items.map(\.title), ["Grabber", "Vault"], "反复刷新不重复")
+        XCTAssertEqual(menu.items.map { $0.representedObject as? URL }, found.map(\.bundleURL))
+
+        let profile = Profile(name: "browser", mode: .ephemeral)
+        let choice = SafarierWebKitInfo.userAgentSafariVersion(loadedWebKit: "20621.3.11.11.3", installedSafari: "27.0", safariStagedWebKit: "20625.1.29.18.28")
+        let output = try WebViewConfigurationFactory(credentials: InMemoryCredentialStore(), userAgentVersion: choice)
+            .make(profile: profile, proxy: nil, processLanguages: [])
+        let session = BrowserSession(profile: profile, output: output, outboundDescription: "直连", diagnostics: SPIDiagnostics(), workspace: model.workspace)
+        let controller = session.openWindow(url: nil)
+        defer { for open in session.openControllers { open.window.close() } }
+        // 经 AppKit 派发菜单项自己的动作，确认 selector 接到了浏览窗口上。
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(menu.items[1].action), to: controller, from: menu.items[1]))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(try model.workspace.extensionRecords().map(\.name), ["Vault"])
+        XCTAssertNotNil(controller.window.attachedSheet, "启用前先确认权限")
+        XCTAssertTrue(try model.workspace.enabledExtensions(for: profile.id).isEmpty)
     }
 }

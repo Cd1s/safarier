@@ -492,13 +492,23 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         panel.allowsMultipleSelection = false
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            do {
-                let record = try self.session.workspace.importExtension(from: url)
-                // 等打开面板的表单完全收起再弹确认框。
-                DispatchQueue.main.async { self.confirmEnabling([record]) }
-            } catch {
-                self.presentExtensionMessage(L10n.text("扩展加载失败：%@", DisplayText.describe(error)))
-            }
+            self.installExtension(from: url)
+        }
+    }
+
+    /// 「开发 → 安装本机的 Safari 扩展」里的一项，`representedObject` 是 `.appex` 地址。
+    @objc func installSafariExtension(_ sender: Any?) {
+        guard let url = (sender as? NSMenuItem)?.representedObject as? URL else { return }
+        installExtension(from: url)
+    }
+
+    private func installExtension(from url: URL) {
+        do {
+            let record = try session.workspace.importExtension(from: url)
+            // 等打开面板的表单或菜单完全收起再弹确认框。
+            DispatchQueue.main.async { self.confirmEnabling([record]) }
+        } catch {
+            presentExtensionMessage(L10n.text("扩展加载失败：%@", DisplayText.describe(error)))
         }
     }
 

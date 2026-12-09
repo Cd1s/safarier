@@ -34,7 +34,7 @@ struct ProfileExtensionsSection: View {
                 Menu("安装扩展") {
                     Section("本机的 Safari 扩展") {
                         ForEach(available) { item in
-                            Button(title(of: item)) { install(from: item.bundleURL) }
+                            Button(item.title) { install(from: item.bundleURL) }
                         }
                     }
                     Button("选择扩展文件夹或 .appex…") { chooseAndInstall() }
@@ -81,11 +81,6 @@ struct ProfileExtensionsSection: View {
                 }
             }
         )
-    }
-
-    /// 扩展名里没有 App 名时补上 App 名，方便认出来源。
-    private func title(of item: InstalledSafariExtension) -> String {
-        item.name.localizedCaseInsensitiveContains(item.appName) ? item.name : L10n.text("%@（%@）", item.name, item.appName)
     }
 
     private func chooseAndInstall() {

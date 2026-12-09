@@ -57,6 +57,11 @@ public struct InstalledSafariExtension: Equatable, Identifiable, Sendable {
     public let version: String
 
     public var id: String { bundleURL.path }
+
+    /// 菜单里的名称：扩展名里没有 App 名时补上 App 名，方便认出来源。
+    public var title: String {
+        name.localizedCaseInsensitiveContains(appName) ? name : L10n.text("%@（%@）", name, appName)
+    }
 }
 
 /// 查找本机 App 里的 Safari 网页扩展。Safari 自己从系统登记的扩展里读取；App Store 总是把 App 装在

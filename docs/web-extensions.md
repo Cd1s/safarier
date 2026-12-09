@@ -5,7 +5,7 @@ Safarier loads Safari-compatible Web Extensions (Manifest V2 / V3) through the s
 ## Enable an extension
 
 - **Environment Manager**: open an environment, find the **Extensions** section, click **Install Extension…** to choose an unpacked extension folder (with `manifest.json`) or a `.appex` bundle, then turn on its switch for this environment. When apps on this Mac include Safari extensions that are not installed yet, the button becomes an **Install Extension** menu that lists them; choose one to install it and enable it for this environment.
-- **Browser window**: **Develop → Load Extension…** installs and enables it for the current environment; **Develop → Manage Installed Extensions…** turns extensions on or off for the current environment.
+- **Browser window**: **Develop → Load Extension…** installs and enables it for the current environment, and **Develop → Install Safari Extension from This Mac** does the same for a Safari extension included with an app; **Develop → Manage Installed Extensions…** turns extensions on or off for the current environment.
 - **CLI**:
 
   ```sh

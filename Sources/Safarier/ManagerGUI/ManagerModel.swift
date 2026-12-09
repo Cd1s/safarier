@@ -71,6 +71,7 @@ final class ManagerModel: ObservableObject {
         case purgeProfile(Profile)
         case deleteSubscription(Subscription)
         case deleteProxy(ProxySettings)
+        case removeExtension(SafarierExtensionRecord)
     }
 
     struct Message: Identifiable {
@@ -894,6 +895,16 @@ final class ManagerModel: ObservableObject {
             try workspace.disableExtension(record.id, for: profile.id)
         } catch {
             report(L10n.text("停用「%@」失败", record.name), error)
+        }
+        reload()
+    }
+
+    /// 从所有环境删除扩展和它的文件；各环境里的扩展数据在环境下次启动时清除。
+    func removeExtension(_ record: SafarierExtensionRecord) {
+        do {
+            try workspace.removeExtension(id: record.id)
+        } catch {
+            report(L10n.text("删除「%@」失败", record.name), error)
         }
         reload()
     }

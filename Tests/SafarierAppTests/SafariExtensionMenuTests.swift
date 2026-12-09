@@ -50,6 +50,16 @@ final class SafariExtensionMenuTests: XCTestCase {
         XCTAssertTrue(model.notInstalled(found).isEmpty, "the menu turns back into the plain install button")
     }
 
+    func testRemovingAnExtensionDeletesItsRecordAndFiles() throws {
+        let vault = try XCTUnwrap(model.installExtension(from: try XCTUnwrap(found.last).bundleURL))
+        let files = model.workspace.extensionsDirectory.appendingPathComponent(vault.id.uuidString)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files.path))
+        model.removeExtension(vault)
+        XCTAssertTrue(model.extensions.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.path))
+        XCTAssertEqual(model.notInstalled(found).map(\.name), ["Grabber", "Vault"], "删掉后又能从菜单安装")
+    }
+
     /// 浏览窗口「开发 → 安装本机的 Safari 扩展」：打开前列出还没安装的扩展，选中后安装并先询问是否启用。
     func testDevelopMenuListsSafariExtensionsAndAsksBeforeEnabling() throws {
         let develop = try XCTUnwrap(BrowserMenu.make().items.first { $0.title == "开发" }?.submenu)

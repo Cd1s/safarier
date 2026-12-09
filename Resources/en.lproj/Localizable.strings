@@ -992,3 +992,6 @@
 "选择扩展文件夹或 .appex…" = "Choose Extension Folder or .appex…";
 "安装本机的 Safari 扩展" = "Install Safari Extension from This Mac";
 "没有可安装的 Safari 扩展" = "No Safari Extensions to Install";
+"删除扩展…" = "Delete Extension…";
+"删除扩展「%@」？" = "Delete Extension “%@”?";
+"会从所有环境移除这个扩展。它在各环境里保存的数据，会在环境下次启动时清除。" = "The extension is removed from all profiles. The data it saved in each profile is deleted the next time that profile starts.";

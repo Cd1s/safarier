@@ -225,6 +225,10 @@ struct ProfileEditorView: View {
                         Text("仅在 Safari 专有接口开启时生效。关闭银行卡状态查询以改善检测兼容性；不提供 Apple Pay 支付权限。修改后重启环境生效。")
                     }
                     .disabled(!editor.values.spi.contains(.safariAPIs))
+                    Toggle(isOn: $editor.values.allowsLocalNetworkAccess) {
+                        Text("允许网站访问本地网络")
+                        Text("关闭时，网站和扩展不能请求本机和局域网地址，防止扫描端口、探测局域网设备；直接打开局域网地址不受影响。修改后重启环境生效。")
+                    }
                 } header: {
                     Text("隐私与指纹保护")
                 } footer: {
@@ -234,6 +238,7 @@ struct ProfileEditorView: View {
                 }
 
                 if inline, let original {
+                    ProfileExtensionsSection(model: model, profile: original)
                     ProfileMetadataSections(model: model, profile: original)
                 }
 

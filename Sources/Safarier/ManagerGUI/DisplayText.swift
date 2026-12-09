@@ -241,6 +241,8 @@ enum DisplayText {
             case .extensionAlreadyInstalled(let name): return L10n.text("扩展已经安装：%@。", name)
             case .extensionNotFound(let id): return L10n.text("扩展不存在：%@。", id.uuidString)
             case .extensionNameNotFound(let name): return L10n.text("找不到扩展：%@。", name)
+            case .extensionNameAmbiguous(let name, let versions):
+                return L10n.text("有多个名为 %@ 的扩展，请改用 ID：\n%@", name, versions.joined(separator: "\n"))
             }
         case let error as SingboxProcessError:
             return error.description
@@ -252,5 +254,28 @@ enum DisplayText {
         default:
             return (error as NSError).localizedDescription
         }
+    }
+}
+
+/// 启用扩展前给用户确认的权限说明（命令行、浏览器菜单和管理器共用）。
+enum ExtensionConsentText {
+    static func lines(_ summary: ExtensionPermissionSummary, ephemeral: Bool) -> [String] {
+        var lines: [String] = []
+        if summary.coversAllSites {
+            lines.append(L10n.text("读取和修改所有网站的数据"))
+        } else if !summary.hosts.isEmpty {
+            lines.append(L10n.text("读取和修改这些网站的数据：%@", summary.hosts.joined(separator: ", ")))
+        }
+        if !summary.permissions.isEmpty {
+            lines.append(L10n.text("接口权限：%@", summary.permissions.joined(separator: ", ")))
+        }
+        if !summary.optional.isEmpty {
+            lines.append(L10n.text("运行时可能另外申请，届时单独询问：%@", summary.optional.joined(separator: ", ")))
+        }
+        if lines.isEmpty { lines.append(L10n.text("不需要额外权限")) }
+        if ephemeral, summary.permissions.contains(where: ExtensionPermissionSummary.declarativeNetRequestPermissions.contains) {
+            lines.append(L10n.text("临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件"))
+        }
+        return lines
     }
 }

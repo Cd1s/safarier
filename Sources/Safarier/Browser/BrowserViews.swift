@@ -101,6 +101,7 @@ final class StartPageView: NSView {
         var protections: [String]
         var advancedPrivacy: Bool
         var fontAllowlist: Bool
+        var localNetworkGuard: Bool
 
         init(profile: Profile, details: [String]) {
             func value(after prefix: String) -> String? {
@@ -123,6 +124,7 @@ final class StartPageView: NSView {
             protections = named.filter { profile.spi.contains($0.0) }.map(\.1)
             advancedPrivacy = profile.spi.contains(.fingerprintingProtections)
             fontAllowlist = profile.spi.contains(.fontAllowlist)
+            localNetworkGuard = !profile.allowsLocalNetworkAccess
         }
     }
 
@@ -696,6 +698,7 @@ final class StartPagePrivacyBanner: NSView {
         isolationValue = NSTextField(labelWithString: summary.isPrivate ? L10n.text("临时沙盒") : L10n.text("独立沙盒"))
         var isolation = [L10n.text("独立数据沙盒")]
         if summary.fontAllowlist { isolation.append(L10n.text("字体白名单隔离")) }
+        if summary.localNetworkGuard { isolation.append(L10n.text("本地网络拦截")) }
         if !summary.isDirect { isolation.append(L10n.text("代理断连阻断（Fail-Closed）")) }
         isolationDetail = NSTextField(wrappingLabelWithString: isolation.joined(separator: " · "))
         super.init(frame: .zero)

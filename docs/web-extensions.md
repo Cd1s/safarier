@@ -1,0 +1,58 @@
+# Web Extensions
+
+Safarier loads Safari-compatible Web Extensions (Manifest V2 / V3) through the system WebKit engine. It requires macOS 15.4 or later. An extension is installed once and enabled per environment; each environment that enables it gets its own, isolated copy of the extension.
+
+## Enable an extension
+
+- **Environment Manager**: open an environment, find the **Extensions** section, click **Install Extension…** to choose an unpacked extension folder (with `manifest.json`) or a `.appex` bundle, then turn on its switch for this environment. When apps on this Mac include Safari extensions that are not installed yet, the button becomes an **Install Extension** menu that lists them; choose one to install it and enable it for this environment.
+- **Browser window**: **Develop → Load Extension…** installs and enables it for the current environment, and **Develop → Install Safari Extension from This Mac** does the same for a Safari extension included with an app; **Develop → Manage Installed Extensions…** turns extensions on or off for the current environment.
+- **CLI**:
+
+  ```sh
+  safarier ext safari                                   # Safari extensions included with apps on this Mac
+  safarier ext add ./my-extension                       # install only; also takes a PATH from `ext safari`
+  safarier ext enable "My Extension" --profile PROFILE_ID --yes
+  safarier ext disable "My Extension" --profile PROFILE_ID
+  safarier ext remove "My Extension"                    # uninstall from all environments
+  ```
+
+Before an extension is enabled, Safarier lists the API permissions and websites its manifest requests. Enabling it grants exactly those for that environment and records what you confirmed; if a later copy of the extension asks for different permissions, it stays off there until you confirm again. Sites the extension only accepts messages from (`externally_connectable`) get no access. Optional permissions the extension requests later are asked for separately, apply to that environment only, and must be allowed again after it restarts.
+
+Extensions enabled with an earlier version of Safarier, which granted nothing and never showed these permissions, appear switched off. Turn them on again to review and confirm their permissions.
+
+To uninstall an extension from all environments, click the trash button next to its switch in the **Extensions** section, or use `safarier ext remove`. Each environment deletes the data the extension saved there (for example `storage.local`) the next time it launches. Turning an extension off keeps its data.
+
+Changes take effect the next time the environment launches. Extensions enabled from a running browser window load immediately when that window already has extensions. Environments with at least one extension show an **Extensions** toolbar button; choose an extension there to open its popup.
+
+## Safari extensions from the Mac App Store
+
+Safari extensions are distributed inside apps, mostly through the Mac App Store. Safarier finds the ones included with apps in `/Applications`, `~/Applications` and their direct subfolders, so install the app first, then pick its extension in Safarier. Safarier copies the extension's files when you install it, which means:
+
+- Updating the app does not update the copy. Install the extension again to use the new version, then remove the old one.
+- Features that talk to the containing app (native messaging) do not work, for example unlocking a password manager with the desktop app.
+
+Safari, and therefore Safarier, cannot install extensions from the Chrome Web Store or Firefox Add-ons directly. Many of those extensions use the same Web Extension APIs, so an unpacked copy may work, except for features that rely on browser-specific APIs.
+
+## Isolation
+
+Each environment is a separate extension identity:
+
+| What | Where it lives |
+|---|---|
+| `storage.local`, extension state, `declarativeNetRequest` rules | `~/Library/WebKit/<app>/WebExtensions/<PROFILE_ID>/`, one folder per environment. Temporary Private environments keep storage and state in memory only. |
+| Background page / service worker, popup and options pages | The environment's own website data store (cookies, cache), proxy or node, process time zone and languages, font allowlist, privacy settings and Safari user agent |
+| `browser.runtime.id` | Stable for a persistent environment and different in every environment. Temporary Private environments get a new one on every launch. |
+| `webkit-extension://` base URL | Random on every launch, like Safari, so pages cannot detect an extension by a fixed URL |
+| `tabs` / `windows` | Only the tabs and windows of the same environment. A request for a private window is refused in persistent environments instead of opening a window that shares their cookies. |
+
+Extensions never write to a shared, app-wide data store. Their network requests follow the same rules as the environment's pages: internet requests go through its proxy or node, with no fallback to a direct connection when the proxy is unreachable. Requests to this Mac and the local network (for example `127.0.0.1` or `192.168.x.x`) are blocked, as they are for pages, unless the environment allows local network access. See [Local Network Blocking](local-network.md).
+
+Limits that keep this guarantee:
+
+- Temporary Private environments do not enable network filtering rules (`declarativeNetRequest`): WebKit would compile them into a file in the system temporary directory that outlives the environment.
+- A manifest's `devtools_page` is removed on install. Web Inspector loads such pages with its own data store and process, outside the environment.
+- Popups use the simulated device's pixel ratio. Background pages have no window, so they report the display's own pixel ratio.
+
+Cloning an environment copies which extensions are enabled, not their data. Deleting an environment removes it from every extension; **Delete and Clear Website Data** and **Clear Sandbox Data** also delete its extension data.
+
+An extension is still code you run inside the environment: what its content scripts change on a page, and what it sends to its own servers, is visible to those websites. Enable only the extensions an environment needs.

@@ -23,8 +23,11 @@ enum ManagerCLI {
       safarier sub nodes SUBSCRIPTION_ID
       safarier device list
       safarier ext list
-      safarier ext add PATH [--profile PROFILE_ID]
-      safarier ext remove NAME
+      safarier ext safari
+      safarier ext add PATH [--profile PROFILE_ID --yes]
+      safarier ext enable NAME_OR_ID --profile PROFILE_ID --yes
+      safarier ext disable NAME_OR_ID --profile PROFILE_ID
+      safarier ext remove NAME_OR_ID
       safarier launch PROFILE_ID [--url URL] [--spi LIST] [--background]
       safarier probe PROFILE_ID [--url URL] [--spi LIST]
       safarier agent skill | install-skill | spaces
@@ -57,15 +60,15 @@ enum ManagerCLI {
     前置连接：本机 → 前置代理/节点 → 当前代理 → 网站。仅支持两跳；--upstream-proxy none 清除前置。
            自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
-    """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。")
+    """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("profile create/update 的 --allow-local-network 允许公网网页和扩展访问本机、局域网地址（默认拦截，防止端口扫描）；--no-allow-local-network 恢复拦截。")
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
             let workspace = try SafarierWorkspace.default()
             switch (arguments.first, arguments.dropFirst().first) {
             case ("profile", "list"): return try listProfiles(workspace)
-            case ("profile", "create"): return try createProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy"]))
-            case ("profile", "update"): return try updateProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy", "--no-bypass-system-proxy"]))
+            case ("profile", "create"): return try createProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy", "--allow-local-network"]))
+            case ("profile", "update"): return try updateProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy", "--no-bypass-system-proxy", "--allow-local-network", "--no-allow-local-network"]))
             case ("profile", "clone"): return try cloneProfile(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("profile", "delete"): return try deleteProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--purge-data"]))
             case ("proxy", "list"): return try listProxies(workspace)
@@ -78,7 +81,10 @@ enum ManagerCLI {
             case ("sub", "nodes"): return try listNodes(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("device", "list"): return listDevices()
             case ("ext", "list"): return try listExtensions(workspace)
-            case ("ext", "add"): return try addExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("ext", "safari"): return try listSafariExtensions(workspace)
+            case ("ext", "add"): return try addExtension(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--yes"]))
+            case ("ext", "enable"): return try enableExtension(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--yes"]))
+            case ("ext", "disable"): return try disableExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("ext", "remove"): return try removeExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("agent", let sub): return try runAgent(workspace, subcommand: sub, arguments: Array(arguments.dropFirst(2)))
             case ("launch", _): return try launch(workspace, try ParsedArguments(arguments.dropFirst(), flags: ["--background"]), probe: false)
@@ -93,6 +99,13 @@ enum ManagerCLI {
         } catch let error as CLIError {
             printError(error.message)
             return 64
+        } catch let error as WorkspaceError {
+            if case .extensionNameAmbiguous = error {
+                printError(DisplayText.describe(error))
+                return 64
+            }
+            printError(L10n.text("失败：%@", String(describing: error)))
+            return 1
         } catch {
             printError(L10n.text("失败：%@", String(describing: error)))
             return 1
@@ -325,32 +338,89 @@ enum ManagerCLI {
     private static func listExtensions(_ workspace: SafarierWorkspace) throws -> Int32 {
         let records = try workspace.extensionRecords()
         guard !records.isEmpty else { print(L10n.text("（空）")); return 0 }
-        printTable(["ID", "NAME", "VERSION", "MANIFEST", "PROFILES"], records.map {
-            [$0.id.uuidString, $0.name, $0.version, String($0.manifestVersion), String($0.enabledProfileIDs.count)]
+        // PROFILES 只算确认过权限、实际生效的环境；PENDING 是启用了但要重新确认权限的环境（升级前启用或权限变了）。
+        let profiles = Set(try workspace.profiles.all().map(\.id))
+        printTable(["ID", "NAME", "VERSION", "MANIFEST", "PROFILES", "PENDING"], records.map { record in
+            let counts = extensionCounts(record, in: workspace, existing: profiles)
+            return [record.id.uuidString, record.name, record.version, String(record.manifestVersion),
+                    String(counts.enabled), String(counts.pending)]
         })
         return 0
     }
 
+    /// 测试用来换成临时目录。
+    nonisolated(unsafe) static var safariExtensionRoots = SafariExtensionCatalog.defaultSearchRoots
+
+    /// 本机 App 自带的 Safari 扩展；PATH 可以直接交给 `ext add`。
+    private static func listSafariExtensions(_ workspace: SafarierWorkspace) throws -> Int32 {
+        let found = SafariExtensionCatalog.installed(in: safariExtensionRoots)
+        guard !found.isEmpty else { print(L10n.text("（空）")); return 0 }
+        let records = try workspace.extensionRecords()
+        printTable(["NAME", "VERSION", "APP", "INSTALLED", "PATH"], found.map { item in
+            [item.name, item.version, item.appName, workspace.isInstalled(item, among: records) ? "*" : "", item.bundleURL.path]
+        })
+        return 0
+    }
+
+    /// `ext list` 的两列：生效的环境数，以及启用了但要重新确认权限的环境数。只算存在的环境：复制中尚未发布、
+    /// 或删除后没清理掉的关联不计入。
+    static func extensionCounts(_ record: SafarierExtensionRecord, in workspace: SafarierWorkspace, existing profiles: Set<UUID>) -> (enabled: Int, pending: Int) {
+        let enabled = record.enabledProfileIDs.intersection(profiles)
+        let effective = enabled.filter { workspace.isExtensionEnabled(record, for: $0) }.count
+        return (effective, enabled.count - effective)
+    }
+
     private static func addExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let path = try args.positional(0, name: "PATH")
+        // 先核对环境，避免装好了才发现启用不了。
+        let profile = try args.value("--profile").map { try extensionProfile(workspace, $0) }
         let record = try workspace.importExtension(from: URL(fileURLWithPath: path))
-        if let rawProfile = args.value("--profile") {
-            guard let profileID = UUID(uuidString: rawProfile) else {
-                throw CLIError(L10n.text("--profile 不是合法 UUID：%@", rawProfile))
-            }
-            guard try workspace.profiles.record(id: profileID) != nil else {
-                throw CLIError(L10n.text("找不到 profile %@", rawProfile))
-            }
-            try workspace.enableExtension(record.id, for: profileID)
-        }
         print(L10n.text("已安装扩展 %@ %@（%@）", record.name, record.version, record.id.uuidString))
+        guard let profile else { return 0 }
+        return try enable(record, in: profile, workspace: workspace, confirmed: args.flag("--yes"))
+    }
+
+    private static func enableExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
+        let record = try workspace.extensionRecord(matching: try args.positional(0, name: "NAME_OR_ID"))
+        guard let rawProfile = args.value("--profile") else { throw CLIError(L10n.text("缺少 --profile PROFILE_ID")) }
+        return try enable(record, in: try extensionProfile(workspace, rawProfile), workspace: workspace, confirmed: args.flag("--yes"))
+    }
+
+    private static func disableExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
+        let record = try workspace.extensionRecord(matching: try args.positional(0, name: "NAME_OR_ID"))
+        guard let rawProfile = args.value("--profile") else { throw CLIError(L10n.text("缺少 --profile PROFILE_ID")) }
+        let profile = try extensionProfile(workspace, rawProfile)
+        try workspace.disableExtension(record.id, for: profile.id)
+        print(L10n.text("已在「%@」停用扩展 %@", profile.name, record.name))
+        if workspace.isRunning(profile.id) { print(L10n.text("这个环境正在运行，重新启动后生效。")) }
         return 0
     }
 
     private static func removeExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
-        let name = try args.positional(0, name: "NAME")
-        let record = try workspace.removeExtension(name: name)
+        let record = try workspace.extensionRecord(matching: try args.positional(0, name: "NAME_OR_ID"))
+        try workspace.removeExtension(id: record.id)
         print(L10n.text("已删除扩展 %@", record.name))
+        return 0
+    }
+
+    private static func extensionProfile(_ workspace: SafarierWorkspace, _ raw: String) throws -> Profile {
+        guard let profileID = UUID(uuidString: raw) else { throw CLIError(L10n.text("--profile 不是合法 UUID：%@", raw)) }
+        guard let profile = try workspace.profiles.record(id: profileID) else { throw CLIError(L10n.text("找不到 profile %@", raw)) }
+        return profile
+    }
+
+    /// 启用前列出扩展申请的权限；没有 --yes 时不启用。启用后这些权限在该环境里全部授予。
+    private static func enable(_ record: SafarierExtensionRecord, in profile: Profile, workspace: SafarierWorkspace, confirmed: Bool) throws -> Int32 {
+        let summary = try workspace.extensionPermissions(for: record)
+        print(L10n.text("「%@」在环境「%@」里将获得：", record.name, profile.name))
+        for line in ExtensionConsentText.lines(summary, ephemeral: profile.mode == .ephemeral) { print("  " + line) }
+        guard confirmed else {
+            fflush(stdout)
+            throw CLIError(L10n.text("没有启用。确认以上权限后加上 --yes 重新运行：safarier ext enable %@ --profile %@ --yes", record.id.uuidString, profile.id.uuidString))
+        }
+        try workspace.enableExtension(record.id, for: profile.id, consentedTo: summary)
+        print(L10n.text("已在「%@」启用扩展 %@。扩展数据只保存在这个环境里。", profile.name, record.name))
+        if workspace.isRunning(profile.id) { print(L10n.text("这个环境正在运行，重新启动后生效。")) }
         return 0
     }
 
@@ -639,7 +709,8 @@ enum ManagerCLI {
         let all = [header] + rows
         let widths = header.indices.map { column in all.map { $0[column].count }.max() ?? 0 }
         for row in all {
-            print(row.enumerated().map { $1.padding(toLength: widths[$0], withPad: " ", startingAt: 0) }
+            // 按字符补空格，不截断：`padding(toLength:)` 按 UTF-16 计长，遇到 emoji 或组合字符会切掉末尾。
+            print(row.enumerated().map { $1 + String(repeating: " ", count: widths[$0] - $1.count) }
                 .joined(separator: "  ")
                 .trimmingCharacters(in: .whitespaces))
         }

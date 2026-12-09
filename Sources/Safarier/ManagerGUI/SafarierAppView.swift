@@ -132,6 +132,7 @@ struct SafarierAppView: View {
         case .purgeProfile(let profile): return L10n.text("清理「%@」的沙盒数据？", profile.name)
         case .deleteSubscription(let subscription): return L10n.text("删除订阅「%@」？", subscription.name)
         case .deleteProxy(let proxy): return L10n.text("删除代理「%@」？", proxy.name)
+        case .removeExtension(let record): return L10n.text("删除扩展「%@」？", record.name)
         case nil: return ""
         }
     }
@@ -155,6 +156,8 @@ struct SafarierAppView: View {
                 do { try model.deleteProxy(proxy) }
                 catch { model.message = .init(title: L10n.text("删除代理失败"), detail: DisplayText.describe(error)) }
             }
+        case .removeExtension(let record):
+            Button("删除", role: .destructive) { model.removeExtension(record) }
         }
         Button("取消", role: .cancel) {}
     }
@@ -171,6 +174,8 @@ struct SafarierAppView: View {
             return Text("只删除本地保存的订阅链接和节点缓存。")
         case .deleteProxy:
             return Text("删除代理配置及钥匙串中的密码。被环境或其他代理引用的代理不能删除。")
+        case .removeExtension:
+            return Text("会从所有环境移除这个扩展。它在各环境里保存的数据，会在环境下次启动时清除。")
         }
     }
 }

@@ -78,6 +78,9 @@ struct ProfileDetailHeader: View {
                     Text("当前快照：所选网卡离线，点击启动将实时复检")
                         .font(.caption2)
                         .foregroundStyle(.red)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 220, alignment: .trailing)
                 }
             }
         case .starting:

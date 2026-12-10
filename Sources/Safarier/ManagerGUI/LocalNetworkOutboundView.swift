@@ -7,6 +7,15 @@ import SafarierNetwork
 struct LocalNetworkOutboundView: View {
     @ObservedObject var model: ManagerModel
     @ObservedObject var editor: ProfileEditorState
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var positiveTextColor: Color {
+        colorScheme == .dark ? .green : Color(red: 0.08, green: 0.48, blue: 0.22)
+    }
+
+    private var warningAccentColor: Color {
+        colorScheme == .dark ? .orange : Color(red: 0.72, green: 0.36, blue: 0.0)
+    }
 
     private var resolution: LocalDirectResolution {
         LocalNetworkInterfaceResolver.evaluate(
@@ -97,6 +106,7 @@ struct LocalNetworkOutboundView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
                 .disabled(model.isRefreshingLocalNetworks)
                 .help("重新扫描本机物理网卡并刷新公网出口 IP")
                 .accessibilityLabel(Text("重新扫描本机物理网卡并刷新公网出口 IP"))
@@ -104,6 +114,7 @@ struct LocalNetworkOutboundView: View {
         } label: {
             Text("出网网卡")
             Text("默认跟随主网络；可锁定到 Wi-Fi 热点或副网卡")
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -186,9 +197,9 @@ struct LocalNetworkOutboundView: View {
         let exitIPState = model.localNetworkExitIPState(for: service)
         let candidates = LocalNetworkInterfaceResolver.candidateDNSServers(for: service)
         let dnsSummary = candidates.prefix(2).joined(separator: " / ")
-        let bgColor = isIsolated ? Color.green.opacity(0.10) : Color.secondary.opacity(0.08)
-        let borderColor = isIsolated ? Color.green.opacity(0.32) : Color.secondary.opacity(0.22)
-        let titleColor: Color = isIsolated ? .green : .primary
+        let bgColor = isIsolated ? Color.green.opacity(colorScheme == .dark ? 0.14 : 0.10) : Color.secondary.opacity(0.08)
+        let borderColor = isIsolated ? Color.green.opacity(colorScheme == .dark ? 0.36 : 0.32) : Color.secondary.opacity(0.22)
+        let titleColor: Color = isIsolated ? positiveTextColor : .primary
         let detailColor: Color = .secondary
 
         var technicalParts: [String] = []
@@ -201,51 +212,64 @@ struct LocalNetworkOutboundView: View {
         technicalParts.append(L10n.text("DNS %@（探活兜底）", dnsSummary))
         technicalParts.append(L10n.text("localhost 放行"))
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                Label {
-                    switch exitIPState {
-                    case .resolved(let exitIP):
-                        Text(L10n.text("%@（%@ · 出口 %@）", service.resolvedDisplayName, service.interfaceName, exitIP))
-                            .font(.caption.weight(.semibold))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    case .loading:
-                        HStack(spacing: 6) {
-                            Text(L10n.text("%@（%@）", service.resolvedDisplayName, service.interfaceName))
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                            ProgressView().controlSize(.mini)
-                            Text("正在检测公网出口 IP…")
-                                .font(.caption)
-                                .foregroundStyle(detailColor)
-                                .lineLimit(1)
-                        }
-                    case .failed:
-                        Text(L10n.text("%@（%@ · 公网出口未获取到）", service.resolvedDisplayName, service.interfaceName))
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                } icon: {
-                    Image(systemName: DisplayText.interfaceSymbol(for: service.kind, isOnline: true))
+        let headerLabel = Label {
+            switch exitIPState {
+            case .resolved(let exitIP):
+                Text(L10n.text("%@（%@ · 出口 %@）", service.resolvedDisplayName, service.interfaceName, exitIP))
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            case .loading:
+                HStack(spacing: 6) {
+                    Text(L10n.text("%@（%@）", service.resolvedDisplayName, service.interfaceName))
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    ProgressView().controlSize(.mini)
+                    Text("正在检测公网出口 IP…")
                         .font(.caption)
+                        .foregroundStyle(detailColor)
+                        .lineLimit(1)
                 }
-                .foregroundStyle(titleColor)
+            case .failed:
+                Text(L10n.text("%@（%@ · 公网出口未获取到）", service.resolvedDisplayName, service.interfaceName))
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        } icon: {
+            Image(systemName: DisplayText.interfaceSymbol(for: service.kind, isOnline: true))
+                .font(.caption)
+        }
+        .foregroundStyle(titleColor)
 
-                Spacer(minLength: 8)
+        let badgeView = Group {
+            if let primary = isolatedFromPrimary {
+                statusPill(
+                    title: L10n.text("已与主网 %@ 隔离", primary.interfaceName),
+                    systemImage: "checkmark.shield",
+                    tint: positiveTextColor
+                )
+            } else {
+                statusPill(
+                    title: L10n.text("当前主网络"),
+                    systemImage: "network",
+                    tint: .secondary
+                )
+            }
+        }
 
-                if let primary = isolatedFromPrimary {
-                    statusPill(
-                        title: L10n.text("已与主网 %@ 隔离", primary.interfaceName),
-                        systemImage: "checkmark.shield",
-                        tint: .green
-                    )
-                } else {
-                    statusPill(
-                        title: L10n.text("当前主网络"),
-                        systemImage: "network",
-                        tint: .secondary
-                    )
+        return VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
+                    headerLabel
+                    Spacer(minLength: 8)
+                    badgeView
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    headerLabel
+                    badgeView
                 }
             }
 
@@ -270,6 +294,7 @@ struct LocalNetworkOutboundView: View {
             .background(Capsule().fill(tint.opacity(0.12)))
             .overlay(Capsule().strokeBorder(tint.opacity(0.28), lineWidth: 0.75))
             .lineLimit(1)
+            .fixedSize()
     }
 
     private func dangerStatusCard(title: String, detail: String) -> some View {
@@ -281,6 +306,7 @@ struct LocalNetworkOutboundView: View {
                 Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(detail)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -297,21 +323,38 @@ struct LocalNetworkOutboundView: View {
     // MARK: - Clash TUN 下 WebRTC 出口分裂一键关闭提醒
 
     private var clashTUNWebRTCHintBanner: some View {
-        HStack(alignment: .center, spacing: 10) {
+        let messageRow = HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.callout)
-                .foregroundStyle(.orange)
+                .foregroundStyle(warningAccentColor)
             Text("检测到本机运行虚拟隧道（如 Clash TUN），网页 WebRTC 的 UDP 流量默认不走代理；建议关闭 WebRTC 防止出口分裂。")
                 .font(.caption)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 6)
-            Button("一键关闭 WebRTC") {
-                editor.userToggledWebRTC = true
-                editor.values.spi.insert(.disableWebRTC)
+        }
+
+        let actionButton = Button("一键关闭 WebRTC") {
+            editor.userToggledWebRTC = true
+            editor.values.spi.insert(.disableWebRTC)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .lineLimit(1)
+        .fixedSize()
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) {
+                messageRow
+                Spacer(minLength: 6)
+                actionButton
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            VStack(alignment: .leading, spacing: 8) {
+                messageRow
+                HStack {
+                    Spacer(minLength: 0)
+                    actionButton
+                }
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

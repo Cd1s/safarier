@@ -18,15 +18,20 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     let webView: BrowserWebView
     /// 网页打开的视图（window.open、target=_blank、右键新标签 / 新窗口）：由 WebKit 载入，不显示起始页、不抢地址栏焦点。
     let isPopup: Bool
-    private let addressBar: AddressBar
+    private(set) var addressBar: AddressBar
     private let findBar = FindBar()
-    private let startPage: StartPageView
+    /// 起始页按需惰性创建：直接打开网址、弹窗或恢复历史标签时不构建起始页子视图树。
+    private var startPage: StartPageView?
     private let content = NSStackView()
     /// webView 的父视图；停靠的网页检查器也放在这里。
     let pageArea = NSView()
     private var observations: [NSKeyValueObservation] = []
     private var downloadsPopover: NSPopover?
     private var privacyReportPopover: NSPopover?
+    /// 后台恢复标签尚未加载时的待载入网址：切换激活或刷新时才真正触发 webView.load。
+    private(set) var deferredURL: URL?
+    /// 记录最近已知的多标签 tabGroup（由 BrowserSession 统一维护），避免 AppKit 在 windowWillClose 前拆离造成误判。
+    private(set) weak var knownTabGroup: NSWindowTabGroup?
     /// 当前显示的是我们自己的出错页时，记下原本要打开的网址（重新载入时重试它）。
     private(set) var failedURL: URL?
     /// 主框架这次导航要去的网址（导航决策时记下，服务器重定向后更新，提交后清空）。
@@ -82,7 +87,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         self.webView = webView
         self.isPopup = isPopup
         addressBar = AddressBar(isPrivate: session.isPrivate)
-        startPage = StartPageView(profile: session.profile, accent: session.accent, details: session.startPageDetails)
         window = NSWindow(
             contentRect: NSRect(origin: .zero, size: contentSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -150,21 +154,33 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
         let container = NSView(frame: NSRect(origin: .zero, size: contentSize))
         content.translatesAutoresizingMaskIntoConstraints = false
-        startPage.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(content)
-        container.addSubview(startPage)
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             content.topAnchor.constraint(equalTo: container.topAnchor),
             content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            startPage.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
-            startPage.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
-            startPage.topAnchor.constraint(equalTo: webView.topAnchor),
-            startPage.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
         ])
         window.contentView = container
         window.setContentSize(contentSize)
+    }
+
+    private func ensureStartPage() -> StartPageView {
+        if let startPage { return startPage }
+        let page = StartPageView(profile: session.profile, accent: session.accent, details: session.startPageDetails)
+        page.translatesAutoresizingMaskIntoConstraints = false
+        if let container = window.contentView {
+            container.addSubview(page, positioned: .above, relativeTo: content)
+            NSLayoutConstraint.activate([
+                page.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
+                page.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
+                page.topAnchor.constraint(equalTo: webView.topAnchor),
+                page.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
+            ])
+            container.layoutSubtreeIfNeeded()
+        }
+        startPage = page
+        return page
     }
 
     private func observe() {
@@ -172,29 +188,51 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             webView.observe(\.url, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.title, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.titleChanged() } },
             webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
-            webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
+            webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateProgress() } },
             webView.observe(\.hasOnlySecureContent, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.window.toolbar?.validateVisibleItems() } },
             webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.window.toolbar?.validateVisibleItems() } },
         ]
     }
 
-    /// 起始页是不是正显示着（测试和诊断用）。
-    var isShowingStartPage: Bool { !startPage.isHidden }
+    /// 起始页视图是否已按需构建（测试用）。
+    var hasLoadedStartPageView: Bool { startPage != nil }
 
-    /// 地址栏、标题、菜单用的当前网址：起始页（新标签或 ⇧⌘H）和历史记录视图时为 nil。
+    /// 起始页是不是正显示着（测试和诊断用）。
+    var isShowingStartPage: Bool { startPage?.isHidden == false }
+
+    /// 标签底层当前对应的网页地址真源（含待加载后台标签、出错页与当前网页；处于 ⇧⌘H 空白主页时为 nil）。
+    private var currentPageURL: URL? {
+        showingHome ? nil : (deferredURL ?? failedURL ?? webView.url)
+    }
+
+    /// 地址栏、标题、菜单用的当前网址：起始页（新标签或 ⇧⌘H）和历史记录视图时为 nil；后台待加载标签回退 deferredURL。
     var displayURL: URL? {
-        showingHome || showingHistory ? nil : webView.url
+        showingHome || showingHistory ? nil : (webView.url ?? deferredURL)
     }
 
     /// 还是没打开过网页的空白起始页（恢复上次会话时第一个网址直接开在这里）。
     var isBlankStartPage: Bool {
-        isShowingStartPage && !showingHistory && !webView.isLoading && failedURL == nil
+        isShowingStartPage && !showingHistory && !webView.isLoading && failedURL == nil && deferredURL == nil
     }
 
-    /// 环境关闭时要记下、下次恢复的网址：出错页记原本要打开的网址；起始页、about: 等不算。
+    /// 环境关闭时要记下、下次恢复的网址：包含待加载后台标签、出错页与当前网页；起始页、about: 等不算。
     var sessionURL: URL? {
-        (failedURL ?? webView.url).flatMap { BrowsingHistoryStore.isRecordable($0) ? $0 : nil }
+        currentPageURL.flatMap { BrowsingHistoryStore.isRecordable($0) ? $0 : nil }
+    }
+
+    /// 关闭标签或窗口时记入关闭栈的网址：保留底层有效网页，忽略起始页与 about:。
+    var closableURL: URL? {
+        currentPageURL.flatMap { ClosedItemStack.isRecordableURL($0) ? $0 : nil }
+    }
+
+    func updateKnownTabGroup(_ group: NSWindowTabGroup?) {
+        knownTabGroup = group
+    }
+
+    private func clearPendingPageState() {
+        deferredURL = nil
+        failedURL = nil
     }
 
     func updateState() {
@@ -204,29 +242,42 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             showingHome = !isPopup && !inspectorDismissedStartPage && url.absoluteString == "about:blank"
         }
         let url = displayURL
-        startPage.isHidden = showingHistory || isPopup || inspectorDismissedStartPage || url != nil || (webView.isLoading && !showingHome)
+        let hideStartPage = showingHistory || isPopup || inspectorDismissedStartPage || url != nil || (webView.isLoading && !showingHome)
+        if hideStartPage {
+            startPage?.isHidden = true
+        } else {
+            let page = ensureStartPage()
+            if page.isHidden { page.isHidden = false }
+        }
         addressBar.update(url: url, isLoading: webView.isLoading && !showingHome, progress: webView.estimatedProgress, secure: webView.hasOnlySecureContent)
         updateTitle()
     }
 
+    private func updateProgress() {
+        addressBar.updateProgress(webView.estimatedProgress, isLoading: webView.isLoading && !showingHome)
+    }
+
     /// 标签上显示网页标题；没有标题时显示域名，和 Safari 一样。
     private func updateTitle() {
+        let nextTitle: String
         if showingHistory {
-            window.title = L10n.text("历史记录")
+            nextTitle = L10n.text("历史记录")
         } else if showingHome {
-            window.title = L10n.text("起始页面")
+            nextTitle = L10n.text("起始页面")
         } else if let title = webView.title, !title.isEmpty {
-            window.title = title
-        } else if let host = webView.url?.host {
-            window.title = host
+            nextTitle = title
+        } else if let host = displayURL?.host {
+            nextTitle = host
         } else {
-            window.title = webView.url == nil ? L10n.text("起始页面") : (webView.url?.absoluteString ?? "")
+            nextTitle = displayURL == nil ? L10n.text("起始页面") : (displayURL?.absoluteString ?? "")
         }
+        if window.title != nextTitle { window.title = nextTitle }
     }
 
     // MARK: - 打开网页
 
     func load(_ url: URL?) {
+        clearPendingPageState()
         if let url {
             webView.load(URLRequest(url: url))
         } else {
@@ -234,6 +285,23 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             wantsAddressFocus = true
             if window.isKeyWindow { focusAddressIfWanted() }
         }
+    }
+
+    /// 为整窗恢复中的后台标签预置目标网址：暂不发起网络加载，但立刻显示域名与地址栏，也不构建起始页。
+    func prepareDeferredLoad(_ url: URL) {
+        deferredURL = url
+        failedURL = nil
+        showingHome = false
+        updateState()
+    }
+
+    /// 后台惰性标签首次激活或刷新时，触发真正的网页载入。
+    @discardableResult
+    func loadDeferredIfNeeded() -> Bool {
+        guard let url = deferredURL else { return false }
+        deferredURL = nil
+        webView.load(URLRequest(url: url))
+        return true
     }
 
     /// 网页改了标题（单页应用常在载入完之后才改）：历史记录跟着更新。
@@ -252,7 +320,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     private func open(_ url: URL) {
         hideHistory()
-        failedURL = nil
+        clearPendingPageState()
         showingHome = false
         webView.load(URLRequest(url: url))
         window.makeFirstResponder(webView)
@@ -293,7 +361,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     @objc func newTab(_ sender: Any?) { session.openTab(in: self, url: nil) }
     /// 标签栏右侧的 "+"。
     @objc func newWindowForTab(_ sender: Any?) { session.openTab(in: self, url: nil) }
-    @objc func reopenClosedTab(_ sender: Any?) { session.reopenClosedTab(in: self) }
+    @objc func reopenClosedTab(_ sender: Any?) { session.reopenLastClosed(in: self) }
+    /// ⌘Z：当前焦点控件存在可撤销的原生文本编辑时优先撤销文字；否则按关闭栈还原最近关闭的窗口或标签页。
+    @objc func performUndo(_ sender: Any?) {
+        if let native = BrowserUndoRouter.nativeAction(in: window, stoppingAt: self) {
+            native.perform(sender: sender)
+            return
+        }
+        session.reopenLastClosed(in: self)
+    }
     @objc func focusLocation(_ sender: Any?) { addressBar.focus() }
     @objc func closeTab(_ sender: Any?) { window.performClose(sender) }
     /// ⌥⌘W：关掉同一窗口里的其它标签。
@@ -337,11 +413,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
     }
 
-    /// 直接关掉窗口里的所有标签（不再经过 windowShouldClose）。关掉的是环境的最后一个窗口时先记下上次会话。
+    /// 直接关掉窗口里的所有标签（不再经过 windowShouldClose），由会话统一原子记录整窗快照并关闭全部标签。
     private func closeAllTabs(savingSession: Bool) {
-        if savingSession { session.saveLastSession(session.openTabURLs) }
-        for tab in tabs where tab !== window { tab.close() }
-        window.close()
+        session.closeWindowGroup(tabControllers, hostWindow: window, savingSession: savingSession)
     }
 
     /// 在这个窗口上弹关闭确认（sheet）。`completion` 收到用户是不是选了「关闭」。
@@ -470,6 +544,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     @objc func stopLoading(_ sender: Any?) { webView.stopLoading() }
     @objc func reloadPage(_ sender: Any?) {
         hideHistory()
+        if loadDeferredIfNeeded() { return }
         if let failedURL {
             self.failedURL = nil
             webView.load(URLRequest(url: failedURL))
@@ -479,6 +554,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
     /// ⌥⌘R：不用缓存，从服务器重新载入。
     @objc func reloadFromOrigin(_ sender: Any?) {
+        if loadDeferredIfNeeded() { return }
         if let failedURL {
             self.failedURL = nil
             webView.load(URLRequest(url: failedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
@@ -556,8 +632,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 供 ⌘D 表单预填的当前网页地址：优先有效 http/https 网址，空白起始页或历史记录视图返回 nil。
     var initialStartupTabURL: URL? {
-        guard !showingHome, !showingHistory else { return nil }
-        guard let candidate = failedURL ?? webView.url else { return nil }
+        guard !showingHistory, let candidate = currentPageURL else { return nil }
         return AddressInput.webURL(for: candidate.absoluteString)
     }
 
@@ -626,10 +701,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// ⇧⌘H：打开环境的起始网址；没设时回到起始页。
     @objc func goHome(_ sender: Any?) {
         hideHistory()
+        clearPendingPageState()
         if let start = session.profile.startURL {
             open(start)
         } else {
-            failedURL = nil
             inspectorDismissedStartPage = false
             showingHome = true
             webView.load(URLRequest(url: URL(string: "about:blank")!))
@@ -739,7 +814,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if isShowingStartPage {
             inspectorDismissedStartPage = true
             showingHome = false
-            startPage.isHidden = true
+            startPage?.isHidden = true
             if webView.url == nil {
                 webView.load(URLRequest(url: URL(string: "about:blank")!))
             }
@@ -801,6 +876,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         guard let target = Self.tab(number: number, in: tabs) else { return }
         window.tabGroup?.selectedWindow = target
         target.makeKeyAndOrderFront(nil)
+        session.openControllers.first { $0.window === target }?.loadDeferredIfNeeded()
     }
 
     static func tab<T>(number: Int, in tabs: [T]) -> T? {
@@ -875,7 +951,16 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         case #selector(goHome(_:)): return displayURL != nil || session.profile.startURL != nil
         case #selector(addStartupTab(_:)): return window.attachedSheet == nil && addStartupTabSheet == nil
         case #selector(closeOtherTabs(_:)): return tabs.count > 1
-        case #selector(reopenClosedTab(_:)): return !session.closedTabURLs.isEmpty
+        case #selector(reopenClosedTab(_:)):
+            item.title = ClosedItem.reopenMenuTitle(for: session.lastClosedItem)
+            return session.lastClosedItem != nil
+        case #selector(performUndo(_:)):
+            if let native = BrowserUndoRouter.nativeAction(in: window, stoppingAt: self) {
+                item.title = native.title
+                return true
+            }
+            item.title = ClosedItem.undoMenuTitle(for: session.lastClosedItem)
+            return session.lastClosedItem != nil
         case #selector(selectTabByNumber(_:)): return Self.tab(number: item.tag, in: tabs) != nil
         case #selector(showWebInspector(_:)):
             item.title = WebViewSPI.isInspectorVisible(webView) ? L10n.text("关闭网页检查器") : L10n.text("显示网页检查器")
@@ -971,6 +1056,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     // MARK: - NSWindowDelegate
 
     func windowDidBecomeKey(_ notification: Notification) {
+        session.syncTabGroupMembers(for: window)
+        loadDeferredIfNeeded()
         focusAddressIfWanted()
     }
 
@@ -991,7 +1078,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 用户关窗口 / 标签（红叉、⌘W、标签栏上的 ×）。代码直接调 close() 不经过这里（Agent、测试）。
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        shouldClose(fromCloseButton: Self.isCloseButtonClick(NSApp.currentEvent, in: window))
+        session.syncTabGroupMembers(for: window)
+        return shouldClose(fromCloseButton: Self.isCloseButtonClick(NSApp.currentEvent, in: window))
     }
 
     /// 返回 AppKit 要不要接着关这个标签：
@@ -1021,7 +1109,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         addStartupTabSheet?.dismiss(result: nil)
         addStartupTabSheet = nil
         dismissStartupTabToast()
-        session.recordClosedTab(displayURL)
+        session.recordClosingController(self)
         observations.removeAll()
         webView.stopLoading()
         webView.navigationDelegate = nil

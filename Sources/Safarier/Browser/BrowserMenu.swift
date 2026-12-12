@@ -41,7 +41,7 @@ enum BrowserMenu {
         ]))
 
         main.addItem(submenu("编辑", [
-            item("撤销", Selector(("undo:")), "z"),
+            item("撤销", #selector(BrowserActions.performUndo(_:)), "z"),
             item("重做", Selector(("redo:")), "z", [.command, .shift]),
             .separator(),
             item("剪切", #selector(NSText.cut(_:)), "x"),
@@ -214,6 +214,7 @@ enum BrowserMenu {
     @objc optional func newWindow(_ sender: Any?)
     @objc optional func newTab(_ sender: Any?)
     @objc optional func reopenClosedTab(_ sender: Any?)
+    @objc optional func performUndo(_ sender: Any?)
     @objc optional func focusLocation(_ sender: Any?)
     @objc optional func addStartupTab(_ sender: Any?)
     @objc optional func closeTab(_ sender: Any?)

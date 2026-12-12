@@ -445,6 +445,8 @@
 "摄像头" = "camera";
 "摄像头和麦克风" = "camera and microphone";
 "撤销" = "Undo";
+"撤销关闭标签页" = "Undo Close Tab";
+"撤销关闭窗口" = "Undo Close Window";
 "收起 ⌃" = "Show Less ⌃";
 "放大" = "Zoom In";
 "放大文本" = "Zoom Text In";
@@ -780,6 +782,7 @@
 "重新启动 Runner 失败（errno %d）" = "Failed to restart Runner (errno %d)";
 "重新打开上次会话的所有标签页" = "Reopen All Tabs from Last Session";
 "重新打开上次关闭的标签页" = "Reopen Last Closed Tab";
+"重新打开上次关闭的窗口" = "Reopen Last Closed Window";
 "重新读取数据" = "Reload Data";
 "重新载入此页面" = "Reload this page";
 "重新载入页面" = "Reload Page";

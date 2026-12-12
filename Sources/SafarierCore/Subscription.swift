@@ -106,6 +106,13 @@ public struct SubscriptionNode: Codable, Equatable, Identifiable, Sendable {
         return shadowsocksMethodAliases[lowered] ?? lowered
     }
 
+    /// 能不能交给内置 sing-box 运行。sing-box 的 socks 出站没有 tls 字段：静默丢掉 TLS 会明文发送凭据，
+    /// 所以逐个节点拒绝；保存/导入订阅仍用 `validate()`，不会因为这类节点整份订阅失败。
+    public func validateForRuntime() throws {
+        try validate()
+        if type == .socks, tls { throw SubscriptionNodeValidationError.socksTLSUnsupported }
+    }
+
     public func validate() throws {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { throw SubscriptionNodeValidationError.emptyName }
@@ -155,6 +162,16 @@ public enum SubscriptionNodeValidationError: Error, Equatable {
     case missingCredential
     case unsupportedCipher(String)
     case invalidMieruOptions
+    case socksTLSUnsupported
+}
+
+extension SubscriptionNodeValidationError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .socksTLSUnsupported: return "SOCKS5 over TLS isn't supported by the built-in sing-box"
+        default: return nil
+        }
+    }
 }
 
 /// A subscription and its last successfully parsed node cache.

@@ -23,7 +23,7 @@ public extension ProxyConnectionTester {
         var valid: [SubscriptionNode] = []
         for node in nodes where seen.insert(node.id).inserted {
             try Task.checkCancellation()
-            do { try node.validate(); valid.append(node) }
+            do { try node.validateForRuntime(); valid.append(node) }
             catch { await update(node.id, .failure(error)) }
         }
         guard !valid.isEmpty else { return }
@@ -116,7 +116,7 @@ public extension ProxyConnectionTester {
         var rules: [SingboxJSONValue] = []
         var users: [SingboxJSONValue] = []
         for node in nodes {
-            try node.validate()
+            try node.validateForRuntime()
             guard node.type != .mieru else { throw SingboxConfigError.mieruRequiresBridge }
             let key = node.id.uuidString
             var outbound = SingboxConfigBuilder.makeOutbound(node)

@@ -89,7 +89,7 @@ public struct SingboxConfigBuilder: Sendable {
         logLevel: String = "info"
     ) throws -> SingboxConfiguration {
         guard (1...65535).contains(inboundPort) else { throw SingboxConfigError.invalidInboundPort(inboundPort) }
-        do { try node.validate() } catch let error as SubscriptionNodeValidationError {
+        do { try node.validateForRuntime() } catch let error as SubscriptionNodeValidationError {
             throw SingboxConfigError.invalidNode(error)
         }
         guard node.type != .mieru else { throw SingboxConfigError.mieruRequiresBridge }

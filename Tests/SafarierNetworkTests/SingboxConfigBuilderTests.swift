@@ -401,4 +401,15 @@ final class SingboxConfigBuilderTests: XCTestCase {
             XCTAssertEqual($0 as? LocalNetworkDirectError, .noUsableDNSServer)
         }
     }
+
+    func testSocksOverTLSIsRejectedPerNodeInsteadOfEmittingInvalidTLSField() throws {
+        let socksTLS = SubscriptionNode(name: "s", type: .socks, server: "example.com", serverPort: 1080, tls: true)
+        XCTAssertNoThrow(try socksTLS.validate())
+        XCTAssertThrowsError(try socksTLS.validateForRuntime()) {
+            XCTAssertEqual($0 as? SubscriptionNodeValidationError, .socksTLSUnsupported)
+        }
+        XCTAssertThrowsError(try SingboxConfigBuilder.makeConfiguration(inboundPort: 1080, node: socksTLS))
+        let plain = SubscriptionNode(name: "p", type: .socks, server: "example.com", serverPort: 1080)
+        XCTAssertNoThrow(try plain.validateForRuntime())
+    }
 }

@@ -61,6 +61,12 @@ struct ProfileEditorValues: Equatable {
         notes = original?.notes ?? ""
     }
 
+    /// 直连没有出口 IP 可跟随：把「跟随代理」的语言和时区改回跟随系统。
+    mutating func resetFollowProxyRegion() {
+        if languageSource == .proxy { languageSource = .system }
+        if timeZoneSource == .proxy { timeZoneSource = .system }
+    }
+
     func profile(original: Profile?) throws -> Profile {
         let tabs = try startupTabs.enumerated().map { try $0.element.validatedTab(at: $0.offset) }
 

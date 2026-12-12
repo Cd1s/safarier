@@ -322,10 +322,12 @@ struct ProfileEditorView: View {
                     editor.values.spi.remove(.disableWebRTC)
                 }
             }
-            // 新环境：选了代理或节点就默认跟随代理出口，改回直连就回到跟随系统（自定义的不动）。
-            guard original == nil else { return }
-            if follow ? editor.values.languageSource == .system : editor.values.languageSource == .proxy { editor.values.languageSource = follow ? .proxy : .system }
-            if follow ? editor.values.timeZoneSource == .system : editor.values.timeZoneSource == .proxy { editor.values.timeZoneSource = follow ? .proxy : .system }
+            // 改成直连后「跟随代理」已无意义（保存会被拒绝）：新环境和已有环境都回到跟随系统（自定义的不动）。
+            if !follow { editor.values.resetFollowProxyRegion() }
+            // 新环境：选了代理或节点就默认跟随代理出口。
+            guard original == nil, follow else { return }
+            if editor.values.languageSource == .system { editor.values.languageSource = .proxy }
+            if editor.values.timeZoneSource == .system { editor.values.timeZoneSource = .proxy }
         }
         .onChange(of: [editor.values.languageSource, editor.values.timeZoneSource]) { editor.errorText = nil }
         .onChange(of: editor.values.mode) {

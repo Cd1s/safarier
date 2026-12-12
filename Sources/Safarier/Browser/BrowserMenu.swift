@@ -36,6 +36,7 @@ enum BrowserMenu {
             .separator(),
             item("存储为…", #selector(BrowserActions.savePageAs(_:)), "s"),
             item("导出为 PDF…", #selector(BrowserActions.exportPDF(_:))),
+            item("在 Safari 中打开（Apple Pay）…", #selector(BrowserActions.openInSafari(_:))),
             .separator(),
             item("打印…", #selector(BrowserActions.printPage(_:)), "p"),
         ]))
@@ -211,6 +212,7 @@ enum BrowserMenu {
 /// 菜单动作的 selector 声明（实现在 BrowserWindowController；没有窗口时 BrowserSession 实现其中几个）。
 /// 都是可选的：响应链上没人实现的动作，菜单项自动变灰。
 @MainActor @objc protocol BrowserActions {
+    @objc optional func openInSafari(_ sender: Any?)
     @objc optional func newWindow(_ sender: Any?)
     @objc optional func newTab(_ sender: Any?)
     @objc optional func reopenClosedTab(_ sender: Any?)

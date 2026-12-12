@@ -711,6 +711,24 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             updateState()
         }
     }
+    /// Apple Pay 需要 Apple 签发的支付授权（App 的 in-app-payments entitlement 和描述文件），自签名的 Safarier 拿不到，
+    /// 网页里的「Apple Pay」按钮在这里无法完成支付。这里提供一条出路：用系统 Safari 打开当前页面完成付款。
+    /// Safari 不走这个环境的代理，也不共享它的 Cookie 和登录状态，所以打开前先明确提示。
+    @objc func openInSafari(_ sender: Any?) {
+        guard let url = displayURL, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        let alert = NSAlert()
+        alert.messageText = L10n.text("在系统 Safari 中打开当前页面？")
+        alert.informativeText = L10n.text("Apple Pay 需要 Apple 的支付授权，Safarier 内无法完成支付。系统 Safari 不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态，网站会看到你的真实网络。")
+        alert.addButton(withTitle: L10n.text("在 Safari 中打开"))
+        alert.addButton(withTitle: L10n.text("取消"))
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            let workspace = NSWorkspace.shared
+            guard let safari = workspace.urlForApplication(withBundleIdentifier: "com.apple.Safari") else { return NSSound.beep() }
+            workspace.open([url], withApplicationAt: safari, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+
     @objc func copyPageURL(_ sender: Any?) {
         guard let url = displayURL else { return }
         let pasteboard = NSPasteboard.general
@@ -945,7 +963,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         case #selector(zoomTextIn(_:)): return displayURL != nil && nextTextZoom(up: true) != nil
         case #selector(zoomTextOut(_:)): return displayURL != nil && nextTextZoom(up: false) != nil
         case #selector(printPage(_:)), #selector(reloadPage(_:)), #selector(reloadFromOrigin(_:)), #selector(savePageAs(_:)),
-             #selector(exportPDF(_:)), #selector(copyPageURL(_:)), #selector(showPageSource(_:)), #selector(useSelectionForFind(_:)),
+             #selector(exportPDF(_:)), #selector(openInSafari(_:)), #selector(copyPageURL(_:)), #selector(showPageSource(_:)), #selector(useSelectionForFind(_:)),
              #selector(showFind(_:)), #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)), #selector(duplicateTab(_:)):
             return displayURL != nil
         case #selector(goHome(_:)): return displayURL != nil || session.profile.startURL != nil

@@ -113,6 +113,7 @@ enum BrowserContextMenu {
             save,
             action(L10n.text("拷贝页面地址"), #selector(BrowserActions.copyPageURL(_:))),
             action(L10n.text("显示页面源代码"), #selector(BrowserActions.showPageSource(_:))),
+            action(L10n.text("在 Safari 中打开（Apple Pay）…"), #selector(BrowserActions.openInSafari(_:))),
         ]
         // 「检查元素」留在最后，和 Safari 一样；前后用分隔线隔开（已有的不重复加）。
         var position = menu.items.firstIndex { $0.identifier?.rawValue == ID.inspectElement } ?? menu.items.count

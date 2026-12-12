@@ -383,10 +383,10 @@ final class InlineProfileEditorTests: XCTestCase {
         XCTAssertTrue(saved)
         let stored = try XCTUnwrap(workspace.profiles.record(id: original.id))
         XCTAssertTrue(stored.bypassSystemProxy)
-        if case .localDirect = model.proxyBinding(for: stored) {
-            XCTAssertEqual(DisplayText.proxyName(.localDirect), "本机网络")
+        if case .localDirect(.automatic) = model.proxyBinding(for: stored) {
+            XCTAssertEqual(DisplayText.proxyName(.localDirect(.automatic(isAvailable: true))), "本机网络")
         } else {
-            XCTFail("开启绕过系统代理后应展示为 localDirect")
+            XCTFail("开启绕过系统代理后应展示为 localDirect(.automatic)")
         }
 
         editor.values.outboundKind = .proxy
@@ -396,5 +396,297 @@ final class InlineProfileEditorTests: XCTestCase {
         let afterProxy = try XCTUnwrap(workspace.profiles.record(id: original.id))
         XCTAssertEqual(afterProxy.proxyID, proxy.id)
         XCTAssertFalse(afterProxy.bypassSystemProxy, "切换到独立代理后应自动关闭本机网络直连标志")
+        XCTAssertNil(afterProxy.localNetworkInterface, "切换到独立代理后应自动清除网卡锁定")
+    }
+
+    func testPinnedLocalInterfaceSidebarDisplayAndLaunchRecheckGuard() async throws {
+        let wifiPin = LocalNetworkInterfacePin(serviceID: "svc-wifi", displayName: "Wi-Fi", interfaceName: "en0")
+        let profile = Profile(
+            name: "热点业务号",
+            mode: .persistent,
+            bypassSystemProxy: true,
+            localNetworkInterface: wifiPin
+        )
+        try workspace.profiles.insert(profile)
+
+        final class SnapshotBox: @unchecked Sendable {
+            var snapshot: NetworkStateSnapshot
+            init(_ snapshot: NetworkStateSnapshot) { self.snapshot = snapshot }
+        }
+
+        let onlineSnapshot = NetworkStateSnapshot(
+            primaryInterface: "en5",
+            primaryServiceID: "svc-eth",
+            serviceOrder: ["svc-eth", "svc-wifi"],
+            services: [
+                NetworkServiceState(id: "svc-eth", interfaceName: "en5", displayName: "USB LAN", kind: .ethernet, ipv4Addresses: ["192.168.1.42"], router: "192.168.1.1"),
+                NetworkServiceState(id: "svc-wifi", interfaceName: "en0", displayName: "Wi-Fi", kind: .wifi, ipv4Addresses: ["172.20.10.2"], router: "172.20.10.1"),
+            ],
+            hasActiveTunnel: true
+        )
+        let offlineSnapshot = NetworkStateSnapshot(
+            primaryInterface: "en5",
+            primaryServiceID: "svc-eth",
+            serviceOrder: ["svc-eth", "svc-wifi"],
+            services: [
+                NetworkServiceState(id: "svc-eth", interfaceName: "en5", displayName: "USB LAN", kind: .ethernet, ipv4Addresses: ["192.168.1.42"], router: "192.168.1.1"),
+                NetworkServiceState(id: "svc-wifi", interfaceName: "en0", displayName: "Wi-Fi", kind: .wifi, ipv4Addresses: []),
+            ],
+            hasActiveTunnel: true
+        )
+
+        let box = SnapshotBox(onlineSnapshot)
+        let model = ManagerModel(
+            workspace: workspace,
+            localNetworkSnapshotProvider: { box.snapshot },
+            syncInitialLocalNetworkSnapshot: true
+        )
+
+        // 1. 副网卡在线态：侧边栏区分展示 Wi-Fi (en0) 且目标可用；前后空白 serviceID 与正式匹配一致
+        let onlineBinding = model.proxyBinding(for: profile)
+        XCTAssertEqual(DisplayText.proxyName(onlineBinding), "本机 · Wi-Fi (en0)")
+        XCTAssertTrue(model.isLocalDirectTargetAvailable(for: profile))
+        XCTAssertTrue(model.localNetworkSnapshot.hasActiveTunnel)
+
+        let paddedProfile = Profile(
+            name: "空白服务ID",
+            mode: .persistent,
+            bypassSystemProxy: true,
+            localNetworkInterface: LocalNetworkInterfacePin(serviceID: " svc-wifi ", displayName: "Wi-Fi", interfaceName: " en0 ")
+        )
+        XCTAssertTrue(model.isLocalDirectTargetAvailable(for: paddedProfile))
+        XCTAssertEqual(DisplayText.proxyName(model.proxyBinding(for: paddedProfile)), "本机 · Wi-Fi (en0)")
+
+        // 1.5 默认异步首刷（1A）：不阻塞 init，后台完成后自动就绪
+        let asyncModel = ManagerModel(workspace: workspace, localNetworkSnapshotProvider: { box.snapshot })
+        let initDeadline = Date().addingTimeInterval(2)
+        while asyncModel.isRefreshingLocalNetworks, Date() < initDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(asyncModel.localNetworkSnapshot, onlineSnapshot)
+
+        // 2. 前台未刷新时热点突然断开 -> 点击 launch 瞬间异步实时复检拦截，绝不回退到在线主网 en5
+        box.snapshot = offlineSnapshot
+        model.launch(profile)
+        let deadline = Date().addingTimeInterval(2)
+        while model.runState(profile.id) == .starting, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.runState(profile.id), .stopped)
+        XCTAssertNotNil(model.message, "锁定网卡离线时必须在启动瞬间弹出 Fail-Closed 拦截提示")
+        XCTAssertTrue(model.message?.detail.contains("Wi-Fi") == true)
+        XCTAssertFalse(model.isLocalDirectTargetAvailable(for: profile))
+        XCTAssertEqual(DisplayText.proxyName(model.proxyBinding(for: profile)), "本机 · Wi-Fi（未连接）")
+
+        // 2.5 异步刷新恢复在线（并模拟系统将该服务重排为 en6 / 改名「手机热点」）后，显式保存自动同步最新名称与接口名（2A）
+        let renamedSnapshot = NetworkStateSnapshot(
+            primaryInterface: "en5",
+            primaryServiceID: "svc-eth",
+            serviceOrder: ["svc-eth", "svc-wifi"],
+            services: [
+                NetworkServiceState(id: "svc-eth", interfaceName: "en5", displayName: "USB LAN", kind: .ethernet, ipv4Addresses: ["192.168.1.42"], router: "192.168.1.1"),
+                NetworkServiceState(id: "svc-wifi", interfaceName: "en6", displayName: "手机热点", kind: .wifi, ipv4Addresses: ["172.20.10.2"], router: "172.20.10.1"),
+            ],
+            hasActiveTunnel: true
+        )
+        box.snapshot = renamedSnapshot
+        model.refreshLocalNetworks()
+        let refreshDeadline = Date().addingTimeInterval(2)
+        while model.isRefreshingLocalNetworks, Date() < refreshDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(model.isLocalDirectTargetAvailable(for: profile))
+        XCTAssertEqual(DisplayText.proxyName(model.proxyBinding(for: profile)), "本机 · 手机热点 (en6)")
+        // 刷新本身不静默写盘，磁盘仍保留旧值直到用户显式保存
+        XCTAssertEqual(try XCTUnwrap(workspace.profiles.record(id: profile.id)).localNetworkInterface?.interfaceName, "en0")
+
+        // 3. 编辑器保存 WebRTC 修改时顺带同步最新网卡名/接口名，随后关闭 bypassSystemProxy 自动清除网卡锁定
+        let editor = model.editor(for: profile)
+        XCTAssertEqual(editor.values.localNetworkInterface, wifiPin)
+        XCTAssertFalse(editor.values.spi.contains(.disableWebRTC))
+        editor.userToggledWebRTC = true
+        editor.values.spi.insert(.disableWebRTC)
+        XCTAssertTrue(editor.hasChanges)
+        let savedWebRTC = await editor.save(using: model, selectSavedProfile: false)
+        XCTAssertTrue(savedWebRTC)
+        let updatedAfterSave = try XCTUnwrap(workspace.profiles.record(id: profile.id))
+        XCTAssertTrue(updatedAfterSave.spi.contains(.disableWebRTC))
+        XCTAssertEqual(
+            updatedAfterSave.localNetworkInterface,
+            LocalNetworkInterfacePin(serviceID: "svc-wifi", displayName: "手机热点", interfaceName: "en6"),
+            "显式保存时应同步同 serviceID 的最新展示名与 BSD 接口名"
+        )
+
+        editor.values.bypassSystemProxy = false
+        let savedDirect = await editor.save(using: model, selectSavedProfile: false)
+        XCTAssertTrue(savedDirect)
+        let cleared = try XCTUnwrap(workspace.profiles.record(id: profile.id))
+        XCTAssertFalse(cleared.bypassSystemProxy)
+        XCTAssertNil(cleared.localNetworkInterface, "关闭强制使用本机网络后保存应自动清除网卡锁定")
+    }
+
+    func testLocalNetworkExitIPProbingCacheAndOptionLabels() async throws {
+        let eth = NetworkServiceState(
+            id: "svc-eth",
+            interfaceName: "en7",
+            displayName: "USB LAN",
+            kind: .ethernet,
+            ipv4Addresses: ["192.168.1.42"],
+            router: "192.168.1.1"
+        )
+        let wifi = NetworkServiceState(
+            id: "svc-wifi",
+            interfaceName: "en0",
+            displayName: "Wi-Fi",
+            kind: .wifi,
+            ipv4Addresses: ["172.20.10.2"],
+            router: "172.20.10.1"
+        )
+        let offline = NetworkServiceState(
+            id: "svc-off",
+            interfaceName: "en9",
+            displayName: "Thunderbolt",
+            kind: .ethernet,
+            ipv4Addresses: []
+        )
+        let snapshot = NetworkStateSnapshot(
+            primaryInterface: "en7",
+            primaryServiceID: "svc-eth",
+            serviceOrder: ["svc-eth", "svc-wifi", "svc-off"],
+            services: [eth, wifi, offline]
+        )
+
+        final class ProbeCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            var counts: [String: Int] = [:]
+            var wifiExitIP: String? = "198.51.100.42"
+
+            func next(for service: NetworkServiceState) -> String? {
+                lock.lock()
+                defer { lock.unlock() }
+                counts[service.id, default: 0] += 1
+                if service.id == "svc-eth" { return "203.0.113.88" }
+                if service.id == "svc-wifi" { return wifiExitIP }
+                return nil
+            }
+
+            func count(for id: String) -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return counts[id, default: 0]
+            }
+
+            func setWifiExitIP(_ ip: String?) {
+                lock.lock()
+                defer { lock.unlock() }
+                wifiExitIP = ip
+            }
+        }
+
+        let counter = ProbeCounter()
+        let model = ManagerModel(
+            workspace: workspace,
+            localNetworkSnapshotProvider: { snapshot },
+            localNetworkExitIPProber: { service in counter.next(for: service) }
+        )
+
+        // 1. 启动仅刷新纯本地快照，未进入本机直连配置面板前绝不发起任何外部公网 IP 探测
+        let initDeadline = Date().addingTimeInterval(2)
+        while model.isRefreshingLocalNetworks, Date() < initDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(counter.count(for: "svc-eth"), 0, "启动管理器不应静默发起公网探测")
+        XCTAssertEqual(counter.count(for: "svc-wifi"), 0, "启动管理器不应静默发起公网探测")
+
+        // 2. 进入本机直连配置区块按需触发探测后，并发解析所有在线物理网卡的公网出口 IP
+        model.ensureLocalNetworkExitIPsLoaded()
+        let deadline = Date().addingTimeInterval(2)
+        while (model.localNetworkExitIPState(for: eth) == .loading || model.localNetworkExitIPState(for: wifi) == .loading),
+              Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(model.localNetworkExitIPState(for: eth), .resolved("203.0.113.88"))
+        XCTAssertEqual(model.localNetworkExitIPState(for: wifi), .resolved("198.51.100.42"))
+        XCTAssertEqual(model.localNetworkExitIPState(for: offline), .failed)
+        XCTAssertEqual(counter.count(for: "svc-off"), 0, "离线网卡不应发起公网探测")
+
+        // 验证下拉展示文案主显公网出口 IP 而非局域网内网 IP
+        XCTAssertEqual(
+            LocalNetworkOutboundView.interfaceOptionLabel(for: wifi, isPrimary: false, exitIPState: .resolved("198.51.100.42")),
+            "Wi-Fi（en0 · 出口 198.51.100.42）"
+        )
+        XCTAssertEqual(
+            LocalNetworkOutboundView.interfaceOptionLabel(for: eth, isPrimary: true, exitIPState: .resolved("203.0.113.88")),
+            "USB LAN（en7 · 出口 203.0.113.88 · 主网）"
+        )
+        XCTAssertEqual(
+            LocalNetworkOutboundView.interfaceOptionLabel(for: wifi, isPrimary: false, exitIPState: .loading),
+            "Wi-Fi（en0 · 检测出口 IP…）"
+        )
+        XCTAssertEqual(
+            LocalNetworkOutboundView.interfaceOptionLabel(for: wifi, isPrimary: false, exitIPState: .failed),
+            "Wi-Fi（en0 · 公网不可达）"
+        )
+        XCTAssertEqual(
+            LocalNetworkOutboundView.interfaceOptionLabel(for: offline, isPrimary: false, exitIPState: .failed),
+            "Thunderbolt（en9 · 未连接）"
+        )
+
+        // 普通刷新且网卡指纹未变时应复用已解析缓存，不重复打外网
+        model.refreshLocalNetworks(forceExitIPRefresh: false)
+        let quietDeadline = Date().addingTimeInterval(2)
+        while model.isRefreshingLocalNetworks, Date() < quietDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(counter.count(for: "svc-wifi"), 1)
+
+        // 点击刷新按钮（forceExitIPRefresh: true）后即便紧跟普通刷新，也不得吞掉强制刷新标记
+        counter.setWifiExitIP("198.51.100.99")
+        model.refreshLocalNetworks(forceExitIPRefresh: true)
+        model.refreshLocalNetworks(forceExitIPRefresh: false)
+        let forceDeadline = Date().addingTimeInterval(2)
+        while model.isRefreshingLocalNetworks || model.localNetworkExitIPState(for: wifi) != .resolved("198.51.100.99"),
+              Date() < forceDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.localNetworkExitIPState(for: wifi), .resolved("198.51.100.99"))
+        XCTAssertEqual(counter.count(for: "svc-wifi"), 2)
+
+        // 同步快照初始化且未请求按需探测时，不应永久卡在 .loading
+        let noProberModel = ManagerModel(
+            workspace: workspace,
+            localNetworkSnapshotProvider: { snapshot },
+            syncInitialLocalNetworkSnapshot: true
+        )
+        XCTAssertEqual(noProberModel.localNetworkExitIPState(for: wifi), .failed)
+
+        // 正在进行慢探测时重复触发 ensureLocalNetworkExitIPsLoaded() 不得取消并重跑进行中的探测
+        let probeStarted = DispatchSemaphore(value: 0)
+        let allowFinish = DispatchSemaphore(value: 0)
+        let slowCounter = ProbeCounter()
+        let slowModel = ManagerModel(
+            workspace: workspace,
+            localNetworkSnapshotProvider: { snapshot },
+            localNetworkExitIPProber: { service in
+                if service.id == "svc-wifi" {
+                    probeStarted.signal()
+                    _ = allowFinish.wait(timeout: .now() + 2)
+                }
+                return slowCounter.next(for: service)
+            },
+            syncInitialLocalNetworkSnapshot: true
+        )
+        slowModel.ensureLocalNetworkExitIPsLoaded()
+        XCTAssertEqual(probeStarted.wait(timeout: .now() + 2), .success)
+        slowModel.ensureLocalNetworkExitIPsLoaded()
+        slowModel.ensureLocalNetworkExitIPsLoaded()
+        allowFinish.signal()
+        let slowDeadline = Date().addingTimeInterval(2)
+        while slowModel.localNetworkExitIPState(for: wifi) == .loading, Date() < slowDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(slowModel.localNetworkExitIPState(for: wifi), .resolved("198.51.100.42"))
+        XCTAssertEqual(slowCounter.count(for: "svc-wifi"), 1, "切环境重复触发按需加载不应取消并重跑进行中的同指纹探测")
     }
 }

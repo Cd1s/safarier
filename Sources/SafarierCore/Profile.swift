@@ -8,6 +8,44 @@ public enum ProfileMode: String, Codable, Sendable, CaseIterable {
     case ephemeral
 }
 
+/// 本机物理网卡锁定标识：按 macOS 网络服务 ID 精确匹配，兼保存展示名与 BSD 接口名供离线提示与界面回显。
+public struct LocalNetworkInterfacePin: Codable, Equatable, Hashable, Sendable {
+    public var serviceID: String
+    public var displayName: String
+    public var interfaceName: String
+
+    public init(serviceID: String, displayName: String, interfaceName: String) {
+        self.serviceID = serviceID
+        self.displayName = displayName
+        self.interfaceName = interfaceName
+    }
+
+    public var trimmedServiceID: String {
+        serviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var trimmedInterfaceName: String {
+        interfaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var resolvedDisplayName: String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? trimmedInterfaceName : trimmed
+    }
+
+    public var normalized: LocalNetworkInterfacePin {
+        LocalNetworkInterfacePin(
+            serviceID: trimmedServiceID,
+            displayName: resolvedDisplayName,
+            interfaceName: trimmedInterfaceName
+        )
+    }
+
+    public var isStructurallyValid: Bool {
+        !trimmedServiceID.isEmpty && !trimmedInterfaceName.isEmpty
+    }
+}
+
 /// 本地环境配置。独立代理、订阅节点、自定义 sing-box 出站互斥。
 public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
@@ -44,12 +82,14 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var customOutboundJSON: String?
     /// 仅直连模式可用：通过环境专属本地 sing-box 绑定物理网卡和本地 DNS，绕过系统代理与 TUN。
     public var bypassSystemProxy: Bool
+    /// 仅在 `bypassSystemProxy == true` 时可用：nil 表示自动选择主物理网卡，非 nil 表示锁定指定物理网卡。
+    public var localNetworkInterface: LocalNetworkInterfacePin?
     /// `MacDeviceModel.id`；nil 表示跟随系统。
     public var deviceModel: String?
 
     /// 环境的唯一有效出站方式；统一封装底层互斥字段，磁盘 JSON 结构保持完全兼容。
     public enum Outbound: Equatable, Sendable {
-        case direct(bypassSystemProxy: Bool)
+        case direct(bypassSystemProxy: Bool, localInterface: LocalNetworkInterfacePin? = nil)
         case proxy(UUID)
         case subscriptionNode(subscriptionID: UUID, nodeName: String)
         case customSingbox(String)
@@ -66,7 +106,10 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         if let proxyID {
             return .proxy(proxyID)
         }
-        return .direct(bypassSystemProxy: bypassSystemProxy)
+        return .direct(
+            bypassSystemProxy: bypassSystemProxy,
+            localInterface: bypassSystemProxy ? localNetworkInterface : nil
+        )
     }
 
     /// 原子切换出站方式，自动清零其余互斥字段。
@@ -76,9 +119,11 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         nodeName = nil
         customOutboundJSON = nil
         bypassSystemProxy = false
+        localNetworkInterface = nil
         switch newOutbound {
-        case .direct(let bypass):
+        case .direct(let bypass, let localInterface):
             bypassSystemProxy = bypass
+            localNetworkInterface = bypass ? localInterface : nil
         case .proxy(let id):
             proxyID = id
         case .subscriptionNode(let id, let name):
@@ -92,7 +137,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     /// 当前出站是否依赖本地 sing-box 进程。
     public func requiresSingbox(hasUpstreamProxy: (UUID) -> Bool) -> Bool {
         switch outbound {
-        case .direct(let bypass):
+        case .direct(let bypass, _):
             return bypass
         case .proxy(let id):
             return hasUpstreamProxy(id)
@@ -132,6 +177,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         deviceModel: String? = nil,
         customOutboundJSON: String? = nil,
         bypassSystemProxy: Bool = false,
+        localNetworkInterface: LocalNetworkInterfacePin? = nil,
         hideApplePayCardStatus: Bool = true,
         startupTabs: [StartupTab]? = nil
     ) {
@@ -154,13 +200,14 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         self.deviceModel = deviceModel
         self.customOutboundJSON = customOutboundJSON
         self.bypassSystemProxy = bypassSystemProxy
+        self.localNetworkInterface = localNetworkInterface
     }
 
     /// 旧版 JSON 只有 id/name/mode/createdAt（及可选 proxyID），新增字段（含 spi）缺失时使用默认值。
     private enum CodingKeys: String, CodingKey {
         case id, name, mode, proxyID, createdAt, languages, timeZoneIdentifier, startURL, notes, spi
         case subscriptionID, nodeName, deviceModel, followProxyLanguages, followProxyTimeZone
-        case customOutboundJSON, bypassSystemProxy, hideApplePayCardStatus, startupTabs
+        case customOutboundJSON, bypassSystemProxy, localNetworkInterface, hideApplePayCardStatus, startupTabs
     }
 
     public init(from decoder: Decoder) throws {
@@ -187,6 +234,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         nodeName = try container.decodeIfPresent(String.self, forKey: .nodeName)
         customOutboundJSON = try container.decodeIfPresent(String.self, forKey: .customOutboundJSON)
         bypassSystemProxy = try container.decodeIfPresent(Bool.self, forKey: .bypassSystemProxy) ?? false
+        localNetworkInterface = try container.decodeIfPresent(LocalNetworkInterfacePin.self, forKey: .localNetworkInterface)
         deviceModel = try container.decodeIfPresent(String.self, forKey: .deviceModel)
         followProxyLanguages = try container.decodeIfPresent(Bool.self, forKey: .followProxyLanguages) ?? false
         followProxyTimeZone = try container.decodeIfPresent(Bool.self, forKey: .followProxyTimeZone) ?? false
@@ -214,6 +262,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         try container.encodeIfPresent(deviceModel, forKey: .deviceModel)
         try container.encodeIfPresent(customOutboundJSON, forKey: .customOutboundJSON)
         try container.encode(bypassSystemProxy, forKey: .bypassSystemProxy)
+        try container.encodeIfPresent(localNetworkInterface, forKey: .localNetworkInterface)
     }
 
     // MARK: - 复制环境
@@ -243,6 +292,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
             notes: notes, spi: spi,
             subscriptionID: subscriptionID, nodeName: nodeName, deviceModel: deviceModel,
             customOutboundJSON: customOutboundJSON, bypassSystemProxy: bypassSystemProxy,
+            localNetworkInterface: localNetworkInterface,
             hideApplePayCardStatus: hideApplePayCardStatus,
             startupTabs: startupTabs.map { StartupTab(url: $0.url, isEnabled: $0.isEnabled) }
         )
@@ -251,6 +301,14 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public func validate() throws {
         if bypassSystemProxy && (proxyID != nil || subscriptionID != nil || nodeName != nil || customOutboundJSON != nil) {
             throw ProfileValidationError.conflictingOutbound
+        }
+        if let pin = localNetworkInterface {
+            if !bypassSystemProxy || proxyID != nil || subscriptionID != nil || nodeName != nil || customOutboundJSON != nil {
+                throw ProfileValidationError.conflictingOutbound
+            }
+            if !pin.isStructurallyValid {
+                throw ProfileValidationError.invalidLocalNetworkInterface
+            }
         }
         if customOutboundJSON != nil, proxyID != nil || subscriptionID != nil || nodeName != nil {
             throw ProfileValidationError.conflictingOutbound
@@ -304,4 +362,6 @@ public enum ProfileValidationError: Error, Equatable {
     /// 绑定了订阅却没指定节点（或指定了节点却没有订阅）。
     case missingNodeName
     case unknownDeviceModel(String)
+    /// 锁定的本机物理网卡配置缺少有效服务 ID 或接口名。
+    case invalidLocalNetworkInterface
 }

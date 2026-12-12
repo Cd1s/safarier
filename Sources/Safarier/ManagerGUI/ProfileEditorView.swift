@@ -85,7 +85,10 @@ struct ProfileEditorView: View {
                     case .direct:
                         Toggle(isOn: $editor.values.bypassSystemProxy) {
                             Text("强制使用本机网络")
-                            Text("即使电脑开着 Clash 等代理软件或 VPN，这个窗口也直接走本地 Wi-Fi / 网线，不影响其他软件。")
+                            Text("即使电脑开着 Clash 等代理软件或 VPN，这个窗口也直接走指定物理网卡，不影响其他软件。")
+                        }
+                        if editor.values.bypassSystemProxy {
+                            LocalNetworkOutboundView(model: model, editor: editor)
                         }
                     case .custom:
                         CustomOutboundJSONEditor(json: $editor.values.customJSON)
@@ -312,6 +315,7 @@ struct ProfileEditorView: View {
             editor.errorText = nil
             if editor.values.outboundKind != .direct {
                 editor.values.bypassSystemProxy = false
+                editor.values.localNetworkInterface = nil
             }
             let follow = editor.values.outboundKind != .direct
             // 未手动改过 WebRTC 开关时：新环境或原本直连的环境切到代理/节点/自定义出站自动开启「关闭 WebRTC」，新环境切回直连则恢复默认。
@@ -330,6 +334,13 @@ struct ProfileEditorView: View {
             if editor.values.timeZoneSource == .system { editor.values.timeZoneSource = .proxy }
         }
         .onChange(of: [editor.values.languageSource, editor.values.timeZoneSource]) { editor.errorText = nil }
+        .onChange(of: editor.values.bypassSystemProxy) {
+            editor.errorText = nil
+            if !editor.values.bypassSystemProxy {
+                editor.values.localNetworkInterface = nil
+            }
+        }
+        .onChange(of: editor.values.localNetworkInterface) { editor.errorText = nil }
         .onChange(of: editor.values.mode) {
             if original == nil { editor.values.spi = Self.defaultSPI(for: editor.values.mode, hasProxy: editor.values.outboundKind != .direct) }
         }
@@ -360,9 +371,16 @@ struct ProfileEditorView: View {
     private var outboundFooter: String {
         switch editor.values.outboundKind {
         case .direct:
-            return editor.values.bypassSystemProxy
-                ? L10n.text("如果当前连不上本地网络，窗口会直接停止加载，不会偷偷切回代理软件。切换 Wi-Fi 或网线后，重启本环境即可生效。")
-                : L10n.text("不设置应用内代理；如果电脑开着代理软件或 VPN，这个窗口会跟着电脑一起走。")
+            guard editor.values.bypassSystemProxy else {
+                return L10n.text("不设置应用内代理；如果电脑开着代理软件或 VPN，这个窗口会跟着电脑一起走。")
+            }
+            if case .pinnedOnline(let resolved, _) = LocalNetworkInterfaceResolver.evaluate(
+                from: model.localNetworkSnapshot,
+                pinned: editor.values.localNetworkInterface
+            ) {
+                return L10n.text("已锁定经 %@（%@）直连；若该网络断开，窗口会直接停止加载，绝不回退到其他网卡或代理软件。切网后重启本环境生效。", resolved.resolvedDisplayName, resolved.interfaceName)
+            }
+            return L10n.text("支持启动前实时 DNS 探活兜底并自动放行本机 localhost。若目标网络断开，窗口将严格停止加载，绝不回退到代理软件；切网后重启环境生效。")
         case .custom: return L10n.text("保存前使用 sing-box 校验，校验成功不代表节点可达。配置随环境保存，修改在下次启动时生效；本地入站和默认路由由应用管理。")
         case .proxy: return L10n.text("在左侧「代理」中统一管理 HTTP / SOCKS5 代理和前置连接，供多个环境复用。已配置前置时使用完整两跳链路，修改后需重启环境。")
         case .node: return L10n.text("启动时为这个环境单独起一个 sing-box，把节点转成本地 SOCKS5 交给 WebKit；节点连不上时页面加载失败，不会退回直连。节点按名字匹配，订阅刷新后仍然有效。")

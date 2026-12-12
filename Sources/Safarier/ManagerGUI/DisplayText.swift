@@ -30,11 +30,32 @@ enum DisplayText {
         switch binding {
         case .custom: return L10n.text("自定义 sing-box")
         case .direct: return L10n.text("直连")
-        case .localDirect: return L10n.text("本机网络")
+        case .localDirect(let state):
+            switch state {
+            case .automatic:
+                return L10n.text("本机网络")
+            case .pinned(let displayName, let interfaceName, _, let isOnline):
+                if isOnline {
+                    return displayName == interfaceName
+                        ? L10n.text("本机 · %@", interfaceName)
+                        : L10n.text("本机 · %@ (%@)", displayName, interfaceName)
+                }
+                return L10n.text("本机 · %@（未连接）", displayName)
+            }
         case .proxy(let proxy): return proxy.name
         case .missing: return L10n.text("代理缺失")
         case .node(_, let node): return node.name
         case .missingNode: return L10n.text("节点缺失")
+        }
+    }
+
+    /// 本机物理网卡类型对应的 SF Symbol，供侧边栏与详情页共享。
+    static func interfaceSymbol(for kind: LocalNetworkInterfaceKind, isOnline: Bool = true) -> String {
+        switch kind {
+        case .wifi: return isOnline ? "wifi" : "wifi.slash"
+        case .ethernet: return isOnline ? "cable.connector" : "network.slash"
+        case .usb: return isOnline ? "iphone" : "exclamationmark.triangle"
+        case .other: return isOnline ? "network" : "network.slash"
         }
     }
 
@@ -198,7 +219,10 @@ enum DisplayText {
             case .conflictingOutbound: return L10n.text("独立代理、订阅节点和自定义代理只能选一个。")
             case .missingNodeName: return L10n.text("请选择订阅里的节点。")
             case .unknownDeviceModel(let id): return L10n.text("未知机型：%@。", id)
+            case .invalidLocalNetworkInterface: return L10n.text("锁定的本机物理网卡配置无效，请重新选择出网网卡。")
             }
+        case let error as LocalNetworkDirectError:
+            return error.description
         case let error as SubscriptionValidationError:
             switch error {
             case .emptyName: return L10n.text("订阅名称不能为空。")

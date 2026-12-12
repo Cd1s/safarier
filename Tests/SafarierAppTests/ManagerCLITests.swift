@@ -1,5 +1,6 @@
 import XCTest
 import SafarierCore
+import SafarierNetwork
 @testable import Safarier
 
 /// 命令行 `--lang` / `--tz` 的来源选项和自定义值。
@@ -92,5 +93,82 @@ final class ManagerCLITests: XCTestCase {
 
         XCTAssertNotEqual(ManagerCLI.run(["profile", "create", "--name", "InvalidFollow", "--bypass-system-proxy", "--lang", "proxy"]), 0, "本机网络直连不允许跟随代理语言")
         XCTAssertNotEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--tz", "proxy"]), 0, "直连/本机网络环境不允许更新为跟随代理时区")
+    }
+
+    func testCLIProfileLocalInterfaceSelectionAndValidation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = ProcessInfo.processInfo.environment["SAFARIER_HOME"]
+        setenv("SAFARIER_HOME", root.path, 1)
+        defer { if let previous { setenv("SAFARIER_HOME", previous, 1) } else { unsetenv("SAFARIER_HOME") } }
+
+        let previousProvider = ManagerCLI.localNetworkSnapshotProvider
+        defer { ManagerCLI.localNetworkSnapshotProvider = previousProvider }
+        ManagerCLI.localNetworkSnapshotProvider = {
+            NetworkStateSnapshot(
+                primaryInterface: "en5",
+                primaryServiceID: "svc-eth",
+                serviceOrder: ["svc-eth", "svc-wifi", "svc-apple-usb", "svc-dup1", "svc-dup2"],
+                services: [
+                    NetworkServiceState(id: "svc-eth", interfaceName: "en5", displayName: "USB 10/100/1000 LAN", kind: .ethernet, ipv4Addresses: ["192.168.1.42"]),
+                    NetworkServiceState(id: "svc-wifi", interfaceName: "en0", displayName: "Wi-Fi", kind: .wifi, ipv4Addresses: ["172.20.10.2"]),
+                    NetworkServiceState(id: "svc-apple-usb", interfaceName: "en9", displayName: "Apple USB Ethernet Adapter", kind: .ethernet, ipv4Addresses: ["192.168.2.10"]),
+                    NetworkServiceState(id: "svc-dup1", interfaceName: "en7", displayName: "USB LAN", kind: .ethernet, ipv4Addresses: []),
+                    NetworkServiceState(id: "svc-dup2", interfaceName: "en8", displayName: "USB LAN", kind: .ethernet, ipv4Addresses: []),
+                ]
+            )
+        }
+
+        let workspace = SafarierWorkspace(root: root)
+        let proxy = ProxySettings(name: "P", kind: .socks5, host: "192.0.2.10", port: 1080)
+        try workspace.proxies.insert(proxy)
+
+        // 1. 合法创建：按接口名 en0 解析为完整 serviceID/displayName/interfaceName
+        XCTAssertEqual(ManagerCLI.run(["profile", "create", "--name", "Hotspot", "--bypass-system-proxy", "--local-interface", "en0"]), 0)
+        let created = try XCTUnwrap(workspace.profiles.all().first { $0.name == "Hotspot" })
+        XCTAssertTrue(created.bypassSystemProxy)
+        XCTAssertEqual(created.localNetworkInterface, LocalNetworkInterfacePin(serviceID: "svc-wifi", displayName: "Wi-Fi", interfaceName: "en0"))
+        XCTAssertEqual(ManagerCLI.outboundLabel(created, proxies: [:], subscriptions: [:]), "direct(local:en0)")
+
+        // 2. 更新：按服务 ID 切换网卡，再传 auto 切回自动主网
+        XCTAssertEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--local-interface", "svc-eth"]), 0)
+        let switched = try XCTUnwrap(workspace.profiles.record(id: created.id))
+        XCTAssertEqual(switched.localNetworkInterface?.interfaceName, "en5")
+        XCTAssertEqual(ManagerCLI.outboundLabel(switched, proxies: [:], subscriptions: [:]), "direct(local:en5)")
+
+        XCTAssertEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--local-interface", "auto"]), 0)
+        let autoProfile = try XCTUnwrap(workspace.profiles.record(id: created.id))
+        XCTAssertTrue(autoProfile.bypassSystemProxy)
+        XCTAssertNil(autoProfile.localNetworkInterface)
+        XCTAssertEqual(ManagerCLI.outboundLabel(autoProfile, proxies: [:], subscriptions: [:]), "direct(local)")
+
+        // 3. 按展示名匹配唯一服务（含 "Apple USB Ethernet Adapter" 不被 "ap" 虚拟前缀误杀），且 --no-bypass-system-proxy 自动清空锁定
+        XCTAssertEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--local-interface", "Apple USB Ethernet Adapter"]), 0)
+        XCTAssertEqual(try workspace.profiles.record(id: created.id)?.localNetworkInterface?.serviceID, "svc-apple-usb")
+        XCTAssertEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--local-interface", "Wi-Fi"]), 0)
+        XCTAssertEqual(try workspace.profiles.record(id: created.id)?.localNetworkInterface?.serviceID, "svc-wifi")
+        XCTAssertEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--no-bypass-system-proxy"]), 0)
+        let cleared = try XCTUnwrap(workspace.profiles.record(id: created.id))
+        XCTAssertFalse(cleared.bypassSystemProxy)
+        XCTAssertNil(cleared.localNetworkInterface)
+
+        // 4. 冲突与非法参数拦截：先做纯语法互斥（不触发系统快照），再校验虚拟/重名/不存在
+        var snapshotCalls = 0
+        let baseProvider = ManagerCLI.localNetworkSnapshotProvider
+        ManagerCLI.localNetworkSnapshotProvider = {
+            snapshotCalls += 1
+            return baseProvider()
+        }
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "create", "--name", "NoBypass", "--local-interface", "en0"]), 0)
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "create", "--name", "WithProxy", "--proxy", proxy.id.uuidString, "--local-interface", "en0"]), 0)
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--proxy", proxy.id.uuidString, "--local-interface", "nonexistent"]), 0)
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--local-interface", "en0"]), 0, "未开启本机直连时不允许单独锁定网卡")
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--no-bypass-system-proxy", "--local-interface", "en0"]), 0)
+        XCTAssertEqual(snapshotCalls, 0, "参数语法互斥错误必须在采集系统网卡快照前拦截")
+
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "create", "--name", "Virt", "--bypass-system-proxy", "--local-interface", "utun4"]), 0)
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "create", "--name", "Ambiguous", "--bypass-system-proxy", "--local-interface", "USB LAN"]), 0)
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "create", "--name", "Missing", "--bypass-system-proxy", "--local-interface", "en99"]), 0)
+        XCTAssertNotEqual(ManagerCLI.run(["profile", "create", "--name", "MissingAppleName", "--bypass-system-proxy", "--local-interface", "Apple LAN"]), 0)
     }
 }

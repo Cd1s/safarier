@@ -1,5 +1,6 @@
 import Foundation
 import SafarierCore
+import SafarierNetwork
 import SafarierWebKit
 
 extension ManagerCLI {
@@ -35,8 +36,12 @@ extension ManagerCLI {
             return subscription.nodes.contains { $0.name == name } ? "node:\(name)" : "missing-node:\(name)"
         case .proxy(let id):
             return proxies[id]?.name ?? "missing:\(id.uuidString.prefix(8))"
-        case .direct(let bypass):
-            return bypass ? "direct(local)" : "-"
+        case .direct(let bypass, let localInterface):
+            guard bypass else { return "-" }
+            if let localInterface {
+                return "direct(local:\(localInterface.interfaceName))"
+            }
+            return "direct(local)"
         }
     }
 
@@ -81,6 +86,58 @@ extension ManagerCLI {
         return raw
     }
 
+    private enum RawLocalInterfaceOption {
+        case clear
+        case query(String)
+    }
+
+    /// 纯语法解析 `--local-interface`，不触发系统网卡快照（先做参数互斥，合法时再按需查快照）。
+    private static func parseRawLocalInterfaceOption(_ raw: String) throws -> RawLocalInterfaceOption {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw CLIError(L10n.text("--local-interface 不能为空，请传入 auto、none、物理接口名（如 en0）、展示名或网络服务 ID"))
+        }
+        let lower = trimmed.lowercased()
+        return (lower == "auto" || lower == "none") ? .clear : .query(trimmed)
+    }
+
+    private static func resolveLocalInterfacePin(_ query: String) throws -> LocalNetworkInterfacePin {
+        switch localNetworkSnapshotProvider().matchPhysicalService(query) {
+        case .matched(let service):
+            return service.pin
+        case .ambiguousInterface:
+            throw CLIError(L10n.text("找到多个接口名为「%@」的物理网络服务，请改用网络服务 ID 指定。", query))
+        case .ambiguousDisplayName(let services):
+            let candidates = services.map { "\($0.resolvedDisplayName) (\($0.interfaceName) / \($0.id))" }.joined(separator: ", ")
+            throw CLIError(L10n.text("找到多个名为「%@」的物理网络服务，请改用接口名或服务 ID 指定：%@", query, candidates))
+        case .virtualNotAllowed(let name):
+            throw CLIError(LocalNetworkDirectError.virtualInterfaceNotAllowed(name).description)
+        case .notFound(let available):
+            if available.isEmpty {
+                throw CLIError(L10n.text("找不到匹配的物理网卡「%@」，当前系统未检测到可选物理网络服务。", query))
+            }
+            let summary = available.map { "\($0.resolvedDisplayName) (\($0.interfaceName))" }.joined(separator: ", ")
+            throw CLIError(L10n.text("找不到匹配的物理网卡「%@」，当前可选：%@", query, summary))
+        }
+    }
+
+    private static func makeDirectOutbound(
+        bypassSystemProxy: Bool,
+        rawLocalInterface: RawLocalInterfaceOption?
+    ) throws -> Profile.Outbound {
+        let pinnedInterface: LocalNetworkInterfacePin?
+        switch rawLocalInterface {
+        case .query(let query):
+            guard bypassSystemProxy else {
+                throw CLIError(L10n.text("--local-interface 需要配合 --bypass-system-proxy 使用"))
+            }
+            pinnedInterface = try resolveLocalInterfacePin(query)
+        case .clear, nil:
+            pinnedInterface = nil
+        }
+        return .direct(bypassSystemProxy: bypassSystemProxy, localInterface: pinnedInterface)
+    }
+
     static func createProfile(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let name = try args.required("--name")
         let mode = try args.value("--mode").map { raw -> ProfileMode in
@@ -92,19 +149,22 @@ extension ManagerCLI {
 
         let parsedOutbound = try parseOutbound(workspace, args)
         let bypassSystemProxy = args.flag("--bypass-system-proxy")
+        let rawLocalInterface = try args.value("--local-interface").map(parseRawLocalInterfaceOption)
+
         let targetOutbound: Profile.Outbound
         switch parsedOutbound {
-        case .proxy, .subscriptionNode, .customSingbox:
-            if bypassSystemProxy {
-                throw CLIError(L10n.text("--bypass-system-proxy 不能和 --proxy 或 --sub/--node 同时使用"))
+        case .some(let outbound):
+            switch outbound {
+            case .proxy, .subscriptionNode, .customSingbox:
+                if bypassSystemProxy || rawLocalInterface != nil {
+                    throw CLIError(L10n.text("--bypass-system-proxy 与 --local-interface 不能和 --proxy 或 --sub/--node 同时使用"))
+                }
+                targetOutbound = outbound
+            case .direct:
+                targetOutbound = try makeDirectOutbound(bypassSystemProxy: bypassSystemProxy, rawLocalInterface: rawLocalInterface)
             }
-            if let parsedOutbound {
-                targetOutbound = parsedOutbound
-            } else {
-                targetOutbound = .direct(bypassSystemProxy: bypassSystemProxy)
-            }
-        case .direct, nil:
-            targetOutbound = .direct(bypassSystemProxy: bypassSystemProxy)
+        case .none:
+            targetOutbound = try makeDirectOutbound(bypassSystemProxy: bypassSystemProxy, rawLocalInterface: rawLocalInterface)
         }
 
         let deviceModel = try args.value("--device").flatMap(parseDevice)
@@ -140,8 +200,12 @@ extension ManagerCLI {
         guard var profile = try workspace.profiles.record(id: id) else { throw CLIError(L10n.text("找不到 profile %@", id.uuidString)) }
         let enableBypass = args.flag("--bypass-system-proxy")
         let disableBypass = args.flag("--no-bypass-system-proxy")
+        let rawLocalInterface = try args.value("--local-interface").map(parseRawLocalInterfaceOption)
         if enableBypass && disableBypass {
             throw CLIError(L10n.text("--bypass-system-proxy 和 --no-bypass-system-proxy 不能同时使用"))
+        }
+        if disableBypass, case .query = rawLocalInterface {
+            throw CLIError(L10n.text("--local-interface 不能和 --no-bypass-system-proxy 同时使用"))
         }
 
         if let name = args.value("--name") { profile.name = name }
@@ -164,8 +228,8 @@ extension ManagerCLI {
         } else if let parsedOutbound = try parseOutbound(workspace, args) {
             switch parsedOutbound {
             case .proxy, .subscriptionNode, .customSingbox:
-                if enableBypass {
-                    throw CLIError(L10n.text("--bypass-system-proxy 不能和 --proxy 或 --sub/--node 同时使用"))
+                if enableBypass || rawLocalInterface != nil {
+                    throw CLIError(L10n.text("--bypass-system-proxy 与 --local-interface 不能和 --proxy 或 --sub/--node 同时使用"))
                 }
                 profile.setOutbound(parsedOutbound)
             case .direct:
@@ -181,9 +245,25 @@ extension ManagerCLI {
             guard !profile.hasOutboundProxy else {
                 throw CLIError(L10n.text("--bypass-system-proxy 不能和已绑定的代理或节点同时使用，请先传入 --proxy none 或 --node none"))
             }
-            profile.setOutbound(.direct(bypassSystemProxy: true))
-        } else if disableBypass, case .direct(true) = profile.outbound {
+            profile.setOutbound(.direct(bypassSystemProxy: true, localInterface: profile.localNetworkInterface))
+        } else if disableBypass, case .direct(true, _) = profile.outbound {
             profile.setOutbound(.direct(bypassSystemProxy: false))
+        }
+
+        if let rawLocalInterface {
+            switch rawLocalInterface {
+            case .clear:
+                if case .direct(true, _) = profile.outbound {
+                    profile.setOutbound(.direct(bypassSystemProxy: true, localInterface: nil))
+                } else {
+                    profile.localNetworkInterface = nil
+                }
+            case .query(let query):
+                guard case .direct(true, _) = profile.outbound else {
+                    throw CLIError(L10n.text("--local-interface 需要配合 --bypass-system-proxy 使用"))
+                }
+                profile.setOutbound(.direct(bypassSystemProxy: true, localInterface: try resolveLocalInterfacePin(query)))
+            }
         }
 
         try validateFollowProxy(for: profile)

@@ -998,3 +998,7 @@
 "--bypass-system-proxy 与 --local-interface 不能和 --proxy 或 --sub/--node 同时使用" = "--bypass-system-proxy ve --local-interface, --proxy veya --sub/--node ile birlikte kullanılamaz";
 "--local-interface 不能和 --no-bypass-system-proxy 同时使用" = "--local-interface, --no-bypass-system-proxy ile birlikte kullanılamaz";
 "profile create/update 的 --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。" = "profile create/update içindeki --local-interface, --bypass-system-proxy etkinleştirildiğinde fiziksel çıkış arayüzünü sabitler (servis kimliği, en0 gibi BSD arayüz adı veya Wi-Fi gibi görünen ad kabul eder; otomatik birincil seçime dönmek için auto veya none verin).";
+"在 Safari 中打开（Apple Pay）…" = "Safari'de Aç (Apple Pay)…";
+"在系统 Safari 中打开当前页面？" = "Bu sayfa sistem Safari'sinde açılsın mı?";
+"Apple Pay 需要 Apple 的支付授权，Safarier 内无法完成支付。系统 Safari 不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态，网站会看到你的真实网络。" = "Apple Pay için Apple'ın ödeme yetkisi gerekir; Safarier içinde ödeme yapılamaz. Sistem Safari bu ortamın proxy, saat dilimi ve dil ayarlarını kullanmaz, çerezlerini ve oturumlarını paylaşmaz; siteler gerçek ağınızı görür.";
+"在 Safari 中打开" = "Safari'de Aç";

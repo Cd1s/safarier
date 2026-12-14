@@ -21,18 +21,21 @@ public struct WebExtensionSyncReport: Equatable, Sendable {
     public let unloadedIDs: [UUID]
     public let unloadFailures: [UUID: String]
     public let loadFailures: [UUID: String]
+    public let superseded: Bool
     public var hasFailures: Bool { !unloadFailures.isEmpty || !loadFailures.isEmpty }
 
     public init(
         states: [UUID: WebExtensionLoadState] = [:],
         unloadedIDs: [UUID] = [],
         unloadFailures: [UUID: String] = [:],
-        loadFailures: [UUID: String] = [:]
+        loadFailures: [UUID: String] = [:],
+        superseded: Bool = false
     ) {
         self.states = states
         self.unloadedIDs = unloadedIDs
         self.unloadFailures = unloadFailures
         self.loadFailures = loadFailures
+        self.superseded = superseded
     }
 }
 
@@ -47,10 +50,17 @@ public protocol WebExtensionRuntimeProtocol: AnyObject {
     @discardableResult
     func unload(_ record: SafarierExtensionRecord) -> WebExtensionUnloadResult
     @discardableResult
-    func syncExtensions(_ targetRecords: [SafarierExtensionRecord]) async -> WebExtensionSyncReport
+    func syncExtensions(_ targetRecords: [SafarierExtensionRecord], forceReload: Bool) async -> WebExtensionSyncReport
     @discardableResult
     func reloadAll() async -> [UUID: WebExtensionLoadState]
     func setInspectable(_ enabled: Bool)
+}
+
+public extension WebExtensionRuntimeProtocol {
+    @discardableResult
+    func syncExtensions(_ targetRecords: [SafarierExtensionRecord]) async -> WebExtensionSyncReport {
+        await syncExtensions(targetRecords, forceReload: false)
+    }
 }
 
 /// 默认权限代理：仅信任扩展加载阶段由 manifest 显式授予的必需权限，运行时动态请求的额外/可选权限默认拒绝。
@@ -94,6 +104,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
     private struct LoadedSnapshot: Equatable {
         let record: SafarierExtensionRecord
         let resourcePath: String
+        let resourceSignature: String
         let allowInPrivateBrowsing: Bool
     }
 
@@ -174,9 +185,51 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
         workspace.extensionsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
-    private func needsReload(loaded: LoadedSnapshot, target: SafarierExtensionRecord, resourcePath: String) -> Bool {
-        loaded.allowInPrivateBrowsing != target.allowInPrivateBrowsing
+    static func computeResourceSignature(at baseURL: URL) -> String {
+        let fm = FileManager.default
+        let toMicros: (Date?) -> Int64 = { date in
+            guard let date else { return -1 }
+            return Int64((date.timeIntervalSince1970 * 1_000_000).rounded())
+        }
+        let dirAttrs = try? fm.attributesOfItem(atPath: baseURL.path)
+        let dirMTimeUs = toMicros(dirAttrs?[.modificationDate] as? Date)
+
+        let manifestURL = baseURL.appendingPathComponent("manifest.json")
+        let manifestAttrs = try? fm.attributesOfItem(atPath: manifestURL.path)
+        let manifestSize = (manifestAttrs?[.size] as? NSNumber)?.int64Value ?? -1
+        let manifestMTimeUs = toMicros(manifestAttrs?[.modificationDate] as? Date)
+
+        var fileCount = 0
+        var totalBytes: Int64 = 0
+        var latestMTimeUs = dirMTimeUs
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        if let enumerator = fm.enumerator(at: baseURL, includingPropertiesForKeys: keys, options: []) {
+            for case let fileURL as URL in enumerator {
+                guard let values = try? fileURL.resourceValues(forKeys: Set(keys)) else { continue }
+                let mtimeUs = toMicros(values.contentModificationDate)
+                if mtimeUs > latestMTimeUs {
+                    latestMTimeUs = mtimeUs
+                }
+                if values.isRegularFile == true {
+                    fileCount += 1
+                    totalBytes += Int64(values.fileSize ?? 0)
+                }
+            }
+        }
+        return "dir:\(dirMTimeUs)|manifest:\(manifestSize):\(manifestMTimeUs)|files:\(fileCount):\(totalBytes):\(latestMTimeUs)"
+    }
+
+    private func needsReload(
+        loaded: LoadedSnapshot,
+        target: SafarierExtensionRecord,
+        resourcePath: String,
+        resourceSignature: String,
+        forceReload: Bool = false
+    ) -> Bool {
+        forceReload
+            || loaded.allowInPrivateBrowsing != target.allowInPrivateBrowsing
             || loaded.resourcePath != resourcePath
+            || loaded.resourceSignature != resourceSignature
             || loaded.record.version != target.version
             || loaded.record.manifestVersion != target.manifestVersion
     }
@@ -200,7 +253,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
     }
 
     @discardableResult
-    public func syncExtensions(_ targetRecords: [SafarierExtensionRecord]) async -> WebExtensionSyncReport {
+    public func syncExtensions(_ targetRecords: [SafarierExtensionRecord], forceReload: Bool) async -> WebExtensionSyncReport {
         latestSyncGeneration &+= 1
         let syncGen = latestSyncGeneration
         let targetIDs = Set(targetRecords.map(\.id))
@@ -210,7 +263,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
         }
 
         return await withSerializedOperation {
-            await self.performSync(targetRecords, syncGeneration: syncGen)
+            await self.performSync(targetRecords, syncGeneration: syncGen, forceReload: forceReload)
         }
     }
 
@@ -270,21 +323,38 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
 
     // MARK: - 内部串行执行体
 
-    private func performSync(_ targetRecords: [SafarierExtensionRecord], syncGeneration: UInt64) async -> WebExtensionSyncReport {
+    private func performSync(_ targetRecords: [SafarierExtensionRecord], syncGeneration: UInt64, forceReload: Bool) async -> WebExtensionSyncReport {
+        guard latestSyncGeneration == syncGeneration else {
+            return WebExtensionSyncReport(states: states, superseded: true)
+        }
+
         let targetByID = Dictionary(targetRecords.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         var unloadedIDs: [UUID] = []
         var unloadFailures: [UUID: String] = [:]
         var loadFailures: [UUID: String] = [:]
+        var superseded = false
 
         // 1. 卸载已禁用/移除或关键配置发生变更的扩展，并完整记录所有卸载失败。
         let trackedIDs = Set(contexts.keys).union(states.keys)
         for id in trackedIDs {
+            guard latestSyncGeneration == syncGeneration else {
+                superseded = true
+                break
+            }
             if let target = targetByID[id] {
                 guard contexts[id] != nil else { continue }
-                let resourcePath = resourceBaseURL(for: id).standardizedFileURL.path
+                let baseURL = resourceBaseURL(for: id)
+                let resourcePath = baseURL.standardizedFileURL.path
+                let resourceSignature = Self.computeResourceSignature(at: baseURL)
                 let shouldReload: Bool
                 if let snapshot = loadedSnapshots[id] {
-                    shouldReload = needsReload(loaded: snapshot, target: target, resourcePath: resourcePath)
+                    shouldReload = needsReload(
+                        loaded: snapshot,
+                        target: target,
+                        resourcePath: resourcePath,
+                        resourceSignature: resourceSignature,
+                        forceReload: forceReload
+                    )
                 } else {
                     shouldReload = true
                 }
@@ -321,10 +391,24 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             }
         }
 
+        if superseded {
+            return WebExtensionSyncReport(
+                states: states,
+                unloadedIDs: unloadedIDs,
+                unloadFailures: unloadFailures,
+                loadFailures: loadFailures,
+                superseded: true
+            )
+        }
+
         // 2. 加载缺失或刚卸载待重载的目标扩展；若代次已过期或已被撤权则立即中止。
         for record in targetRecords {
-            guard latestSyncGeneration == syncGeneration, desiredRecordIDs.contains(record.id) else {
+            guard latestSyncGeneration == syncGeneration else {
+                superseded = true
                 break
+            }
+            guard desiredRecordIDs.contains(record.id) else {
+                continue
             }
             if unloadFailures[record.id] != nil {
                 continue
@@ -336,6 +420,10 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             let recordGen = (operationGenerations[record.id] ?? 0) &+ 1
             operationGenerations[record.id] = recordGen
             let state = await performLoad(record, expectedRecordGeneration: recordGen, expectedSyncGeneration: syncGeneration)
+            if latestSyncGeneration != syncGeneration {
+                superseded = true
+                break
+            }
             if case .failed(let reason) = state {
                 loadFailures[record.id] = reason
             }
@@ -345,7 +433,8 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             states: states,
             unloadedIDs: unloadedIDs,
             unloadFailures: unloadFailures,
-            loadFailures: loadFailures
+            loadFailures: loadFailures,
+            superseded: superseded
         )
     }
 
@@ -377,10 +466,16 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
 
         let baseURL = resourceBaseURL(for: record.id)
         let resourcePath = baseURL.standardizedFileURL.path
+        let resourceSignature = Self.computeResourceSignature(at: baseURL)
 
         if contexts[record.id] != nil {
             if let snapshot = loadedSnapshots[record.id],
-               !needsReload(loaded: snapshot, target: record, resourcePath: resourcePath) {
+               !needsReload(
+                   loaded: snapshot,
+                   target: record,
+                   resourcePath: resourcePath,
+                   resourceSignature: resourceSignature
+               ) {
                 states[record.id] = .loaded
                 return .loaded
             }
@@ -395,6 +490,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
                 record,
                 baseURL: baseURL,
                 resourcePath: resourcePath,
+                resourceSignature: resourceSignature,
                 expectedRecordGeneration: refreshedGen,
                 expectedSyncGeneration: expectedSyncGeneration
             )
@@ -404,6 +500,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             record,
             baseURL: baseURL,
             resourcePath: resourcePath,
+            resourceSignature: resourceSignature,
             expectedRecordGeneration: expectedRecordGeneration,
             expectedSyncGeneration: expectedSyncGeneration
         )
@@ -413,6 +510,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
         _ record: SafarierExtensionRecord,
         baseURL: URL,
         resourcePath: String,
+        resourceSignature: String,
         expectedRecordGeneration: UInt64,
         expectedSyncGeneration: UInt64?
     ) async -> WebExtensionLoadState {
@@ -454,6 +552,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             loadedSnapshots[record.id] = LoadedSnapshot(
                 record: record,
                 resourcePath: resourcePath,
+                resourceSignature: resourceSignature,
                 allowInPrivateBrowsing: record.allowInPrivateBrowsing
             )
             grantedPermissionCounts[record.id] = permissions.count

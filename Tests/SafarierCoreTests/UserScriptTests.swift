@@ -239,5 +239,30 @@ final class UserScriptTests: XCTestCase {
         XCTAssertNotEqual(otherNamespace.record.id, v1.record.id)
         XCTAssertTrue(otherNamespace.affectedProfileIDs.isEmpty)
         XCTAssertEqual(try workspace.userScriptRecords().count, 2)
+
+        // 确认原地原子替换后脚本目录无残留 staging/backup 临时文件
+        let entries = try FileManager.default.contentsOfDirectory(atPath: workspace.userScriptsDirectory.path)
+        XCTAssertFalse(entries.contains { $0.contains(".staging.") || $0.contains(".backup.") })
+
+        // 目标脚本文件丢失时，原地更新仍应通过 moveItem 恢复新文件且不残留临时文件
+        try FileManager.default.removeItem(at: workspace.userScriptFileURL(for: v1.record.id))
+        try Data("""
+        // ==UserScript==
+        // @name         Atomic Script
+        // @namespace    https://safarier.sh/alpha
+        // @version      3.0.0
+        // @match        https://b.example.com/*
+        // ==/UserScript==
+        window.__atomic = 3;
+        """.utf8).write(to: scriptURL)
+
+        let v3 = try workspace.importUserScriptWithReport(from: scriptURL)
+        XCTAssertTrue(v3.replacedExisting)
+        XCTAssertEqual(v3.previousVersion, "2.0.0")
+        XCTAssertEqual(v3.record.id, v1.record.id)
+        XCTAssertEqual(v3.affectedProfileIDs, Set([profileA.id]))
+        XCTAssertTrue(try workspace.userScriptSource(for: v1.record.id).contains("window.__atomic = 3;"))
+        let entriesAfterRecover = try FileManager.default.contentsOfDirectory(atPath: workspace.userScriptsDirectory.path)
+        XCTAssertFalse(entriesAfterRecover.contains { $0.contains(".staging.") || $0.contains(".backup.") })
     }
 }

@@ -555,10 +555,21 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
             do {
-                let record = try self.session.workspace.importUserScript(from: url)
+                let result = try self.session.workspace.importUserScriptWithReport(from: url)
+                let record = result.record
                 try self.session.workspace.enableUserScript(record.id, for: self.session.profile.id)
                 _ = self.session.reloadUserScripts()
                 self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
+                let otherAffectedIDs = result.affectedProfileIDs.filter { $0 != self.session.profile.id }
+                if !otherAffectedIDs.isEmpty {
+                    let workspace = self.session.workspace
+                    Task.detached(priority: .userInitiated) {
+                        for id in otherAffectedIDs where workspace.isRunning(id) {
+                            let socketURL = workspace.agentSocketURL(for: id)
+                            _ = try? AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 3)
+                        }
+                    }
+                }
                 self.presentUserScriptMessage(L10n.text("已加载油猴脚本：%@ %@（刷新网页后生效）", record.name, record.version))
             } catch {
                 self.presentUserScriptMessage(L10n.text("油猴脚本加载失败：%@", error.localizedDescription))

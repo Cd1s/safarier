@@ -942,11 +942,13 @@ extension ManagerModel {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let record = try workspace.importUserScript(from: url)
-            try workspace.enableUserScript(record.id, for: profile.id)
+            let result = try workspace.importUserScriptWithReport(from: url)
+            try workspace.enableUserScript(result.record.id, for: profile.id)
             reload()
             broadcastProfilesSync()
-            notifyRunningProfilesReloadScripts([profile.id])
+            var notifyIDs = Set(result.affectedProfileIDs)
+            notifyIDs.insert(profile.id)
+            notifyRunningProfilesReloadScripts(Array(notifyIDs))
         } catch {
             report(L10n.text("油猴脚本加载失败"), error)
         }
@@ -1002,7 +1004,10 @@ extension ManagerModel {
             try workspace.enableExtension(record.id, for: profile.id)
             reload()
             broadcastProfilesSync()
-            notifyRunningProfilesReloadExtensions([profile.id], failureTitle: L10n.text("扩展加载失败"))
+            notifyRunningProfilesReloadExtensions(
+                Array(record.enabledProfileIDs.union([profile.id])),
+                failureTitle: L10n.text("扩展加载失败")
+            )
         } catch {
             report(L10n.text("扩展加载失败"), error)
         }

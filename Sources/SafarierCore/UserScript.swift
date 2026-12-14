@@ -588,15 +588,38 @@ public extension SafarierWorkspace {
             updated.noFrames = metadata.noFrames
             updated.requires = metadata.requires
 
+            let fileManager = FileManager.default
             let destination = userScriptFileURL(for: updated.id)
-            let previousData = try? Data(contentsOf: destination)
-            try Data(code.utf8).write(to: destination, options: .atomic)
+            let tempToken = UUID().uuidString
+            let stagedURL = userScriptsDirectory.appendingPathComponent(".\(updated.id.uuidString).\(tempToken).staging.user.js")
+            let backupURL = userScriptsDirectory.appendingPathComponent(".\(updated.id.uuidString).\(tempToken).backup.user.js")
+            var hadOriginalFile = false
+            defer {
+                if fileManager.fileExists(atPath: stagedURL.path) {
+                    try? fileManager.removeItem(at: stagedURL)
+                }
+                if fileManager.fileExists(atPath: backupURL.path) {
+                    try? fileManager.removeItem(at: backupURL)
+                }
+            }
+
+            try Data(code.utf8).write(to: stagedURL, options: .atomic)
+            if fileManager.fileExists(atPath: destination.path) {
+                try fileManager.copyItem(at: destination, to: backupURL)
+                hadOriginalFile = true
+                _ = try fileManager.replaceItemAt(destination, withItemAt: stagedURL)
+            } else {
+                try fileManager.moveItem(at: stagedURL, to: destination)
+            }
+
             records[existingIndex] = updated
             do {
                 try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
             } catch {
-                if let previousData {
-                    try? previousData.write(to: destination, options: .atomic)
+                if hadOriginalFile, fileManager.fileExists(atPath: backupURL.path) {
+                    _ = try? fileManager.replaceItemAt(destination, withItemAt: backupURL)
+                } else {
+                    try? fileManager.removeItem(at: destination)
                 }
                 throw error
             }

@@ -94,6 +94,66 @@ final class WebExtensionSupportTests: XCTestCase {
         }
     }
 
+    func testSyncReportSupersededDefaultsFalseAndPreservesFlag() {
+        let normal = WebExtensionSyncReport()
+        XCTAssertFalse(normal.superseded)
+        XCTAssertFalse(normal.hasFailures)
+
+        let stale = WebExtensionSyncReport(superseded: true)
+        XCTAssertTrue(stale.superseded)
+        XCTAssertFalse(stale.hasFailures)
+        XCTAssertNotEqual(normal, stale)
+    }
+
+    func testForceReloadAndInPlaceReplaceTriggersReload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("webextension-force-reload-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data(#"{"manifest_version":3,"name":"Reload Signature Test","version":"1.0","permissions":["storage"]}"#.utf8)
+            .write(to: source.appendingPathComponent("manifest.json"))
+        try Data("console.log('initial');".utf8).write(to: source.appendingPathComponent("content.js"))
+
+        let workspace = SafarierWorkspace(root: root.appendingPathComponent("store", isDirectory: true))
+        let profile = Profile(name: "reload-ext", mode: .ephemeral)
+        let record = try workspace.importExtension(from: source)
+        try workspace.enableExtension(record.id, for: profile.id)
+        let configuration = WKWebViewConfiguration()
+        let mount = WebExtensionSupport.attach(profile: profile, workspace: workspace, to: configuration)
+        if #available(macOS 15.4, *) {
+            let runtime = try XCTUnwrap(mount.runtime as? WebExtensionRuntime)
+            await runtime.waitUntilSettled()
+            XCTAssertEqual(runtime.states[record.id], .loaded)
+
+            let noopReport = await runtime.syncExtensions([record])
+            XCTAssertFalse(noopReport.superseded)
+            XCTAssertFalse(noopReport.hasFailures)
+            XCTAssertTrue(noopReport.unloadedIDs.isEmpty)
+
+            let forcedReport = await runtime.syncExtensions([record], forceReload: true)
+            XCTAssertFalse(forcedReport.superseded)
+            XCTAssertFalse(forcedReport.hasFailures)
+            XCTAssertTrue(forcedReport.unloadedIDs.contains(record.id))
+            XCTAssertEqual(forcedReport.states[record.id], .loaded)
+
+            let installedDir = workspace.extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true)
+            let sigBefore = WebExtensionRuntime.computeResourceSignature(at: installedDir)
+            try Data("console.log('updated-in-place-payload');".utf8).write(to: source.appendingPathComponent("content.js"))
+            _ = try workspace.importExtension(from: source, replaceExisting: true)
+            let sigAfter = WebExtensionRuntime.computeResourceSignature(at: installedDir)
+            XCTAssertNotEqual(sigBefore, sigAfter)
+
+            let diffReport = await runtime.syncExtensions([record])
+            XCTAssertFalse(diffReport.superseded)
+            XCTAssertFalse(diffReport.hasFailures)
+            XCTAssertTrue(diffReport.unloadedIDs.contains(record.id))
+            XCTAssertEqual(diffReport.states[record.id], .loaded)
+        } else {
+            XCTAssertNil(mount.runtime)
+            XCTAssertEqual(mount.state.name, "unavailable")
+        }
+    }
+
     func testUserScriptInjectsIntoWKWebViewWithGMAPIs() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("userscript-wk-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

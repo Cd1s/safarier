@@ -47,6 +47,32 @@ final class WebExtensionWorkspaceTests: XCTestCase {
             }
         }
     }
+
+    func testReplaceExistingSameVersionUpdatesDestinationModificationDate() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("extension-replace-mtime-\(UUID().uuidString)", isDirectory: true)
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data(#"{"manifest_version":3,"name":"Replace Test","version":"1.0.0"}"#.utf8)
+            .write(to: source.appendingPathComponent("manifest.json"))
+        try Data("console.log('v1');".utf8).write(to: source.appendingPathComponent("content.js"))
+
+        let workspace = SafarierWorkspace(root: root.appendingPathComponent("store", isDirectory: true))
+        let original = try workspace.importExtension(from: source)
+        let destination = workspace.extensionsDirectory.appendingPathComponent(original.id.uuidString, isDirectory: true)
+        let staleDate = Date(timeIntervalSince1970: 1_600_000_000)
+        try FileManager.default.setAttributes([.modificationDate: staleDate], ofItemAtPath: destination.path)
+        try FileManager.default.setAttributes([.modificationDate: staleDate], ofItemAtPath: source.path)
+
+        try Data("console.log('v1-updated');".utf8).write(to: source.appendingPathComponent("content.js"))
+        let replaced = try workspace.importExtension(from: source, replaceExisting: true)
+        XCTAssertEqual(replaced.id, original.id)
+        let updatedContent = try String(contentsOf: destination.appendingPathComponent("content.js"), encoding: .utf8)
+        XCTAssertEqual(updatedContent, "console.log('v1-updated');")
+        let attrs = try FileManager.default.attributesOfItem(atPath: destination.path)
+        let mtime = try XCTUnwrap(attrs[.modificationDate] as? Date)
+        XCTAssertGreaterThan(mtime, staleDate)
+    }
 }
 
 private extension SafarierExtensionRecord {

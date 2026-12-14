@@ -249,6 +249,10 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         windowAdapter.tabs.append(tabAdapter)
         tabAdapters[ctrlKey] = tabAdapter
 
+        if let tabGroup = existingTabGroup(for: browserController) {
+            reorderTabs(in: windowAdapter, matching: tabGroup)
+        }
+
         if isNewWindow {
             controller.didOpenWindow(windowAdapter)
         }
@@ -258,6 +262,17 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
             lastActiveTab = tabAdapter
             controller.didActivateTab(tabAdapter, previousActiveTab: previous)
         }
+    }
+
+    private func reorderTabs(in windowAdapter: WebExtensionWindowAdapter, matching tabGroup: NSWindowTabGroup) {
+        let groupWindowIDs = tabGroup.windows.map(ObjectIdentifier.init)
+        let orderedTabs: [WebExtensionTabAdapter] = groupWindowIDs.compactMap { winID in
+            windowAdapter.tabs.first { $0.controller.map { ObjectIdentifier($0.window) } == winID }
+        }
+        guard !orderedTabs.isEmpty else { return }
+        let orderedSet = Set(orderedTabs.map(ObjectIdentifier.init))
+        let remaining = windowAdapter.tabs.filter { !orderedSet.contains(ObjectIdentifier($0)) }
+        windowAdapter.tabs = orderedTabs + remaining
     }
 
     /// 在标签实际加入或切换窗口/TabGroup 后，同步真实的 `WebExtensionWindowAdapter` 分组、顺序与选中态。

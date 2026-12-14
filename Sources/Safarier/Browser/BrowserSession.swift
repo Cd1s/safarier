@@ -165,7 +165,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 从磁盘重新读取当前 profile 启用扩展列表并真实同步运行中的扩展上下文（含卸载已禁用扩展与重载无痕权限变更），
     /// 同步完成后再刷新打开的面板 UI。
     @discardableResult
-    func syncExtensionsFromDisk() async throws -> WebExtensionSyncReport? {
+    func syncExtensionsFromDisk(forceReload: Bool = false) async throws -> WebExtensionSyncReport? {
         while let pending = activeExtensionSyncTask {
             _ = await pending.value
         }
@@ -175,7 +175,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         }
         let targetRecords = try workspace.enabledExtensions(for: profile.id)
         let task = Task { @MainActor in
-            await runtime.syncExtensions(targetRecords)
+            await runtime.syncExtensions(targetRecords, forceReload: forceReload)
         }
         activeExtensionSyncTask = task
         let syncReport = await task.value

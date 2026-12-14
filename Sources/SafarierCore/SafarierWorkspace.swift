@@ -60,6 +60,7 @@ public struct SafarierWorkspace: Sendable {
             try FileManager.default.copyItem(at: resourceRoot, to: staging)
             _ = try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: staging, to: destination)
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
             return existing
         }
         let id = UUID()

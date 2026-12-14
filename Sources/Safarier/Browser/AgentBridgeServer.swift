@@ -474,7 +474,7 @@ final class AgentBridgeServer {
                     message: "reloaded \(loaded.count) userscript(s)"
                 )
             case .reloadExtensions:
-                guard let report = try await session.syncExtensionsFromDisk() else {
+                guard let report = try await session.syncExtensionsFromDisk(forceReload: true) else {
                     return AgentResponse(
                         ok: true,
                         profileID: session.profile.id.uuidString,
@@ -484,6 +484,15 @@ final class AgentBridgeServer {
                 }
                 let loadedCount = report.states.values.filter { $0 == .loaded }.count
                 let summary = "synced \(loadedCount)/\(report.states.count) extension(s), unloaded \(report.unloadedIDs.count)"
+                if report.superseded {
+                    return AgentResponse(
+                        ok: false,
+                        profileID: session.profile.id.uuidString,
+                        profileName: session.profile.name,
+                        message: summary,
+                        error: "extension sync superseded by a newer request"
+                    )
+                }
                 if report.hasFailures {
                     var details: [String] = []
                     for id in report.unloadFailures.keys.sorted(by: { $0.uuidString < $1.uuidString }) {

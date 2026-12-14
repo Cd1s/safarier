@@ -504,6 +504,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         if restored.count > 1 {
             first.window.tabGroup?.selectedWindow = active.window
         }
+        // 恢复的标签不经过 show()：放进窗口组后同样告诉扩展。
+        for controller in restored { extensionHooks?.tabOpened(controller) }
         active.window.makeKeyAndOrderFront(nil)
         active.load(closedWindow.urls[selectedIndex])
         return active

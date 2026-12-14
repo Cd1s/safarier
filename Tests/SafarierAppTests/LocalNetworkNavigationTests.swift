@@ -210,6 +210,22 @@ final class LocalNetworkNavigationTests: XCTestCase {
         XCTAssertEqual(other.accepted, 0, "extension reached a local address through a public redirect: \(other.paths)")
     }
 
+    /// ⌘Z 恢复的整窗里，后台标签切过去才载入：这仍是浏览器自己的操作，本地页面照常打开。
+    func testRestoredBackgroundLocalTabLoads() throws {
+        let session = try makeSession()
+        session.confirmsBeforeClose = false
+        let first = session.openWindow(url: URL(string: "\(base)/restored"))
+        let second = session.openTab(in: first, url: URL(string: "\(base)/selected"))
+        XCTAssertTrue(spin { [first, second].allSatisfy { $0.webView.url != nil && !$0.webView.isLoading } }, "\(target.paths)")
+        second.closeWindow(nil)
+        spin(0.3) { false }
+        let loads = target.paths.count
+        try XCTUnwrap(session.reopenLastClosed(in: nil))
+        let deferred = try XCTUnwrap(session.openControllers.first { $0.deferredURL != nil })
+        deferred.reloadPage(nil)
+        XCTAssertTrue(spin { self.target.paths.dropFirst(loads).contains("/restored") }, "\(target.paths)")
+    }
+
     func testBrowserOpenLocalLinksAndHistoryWork() throws {
         let tab = publicPage(in: try makeSession())
         tab.openURL(try XCTUnwrap(URL(string: "\(base)/redirect")))

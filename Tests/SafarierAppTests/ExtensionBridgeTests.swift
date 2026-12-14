@@ -407,6 +407,22 @@ final class ExtensionBridgeTests: XCTestCase {
         XCTAssertEqual(events.map(Self.describe), ["windowCreated \(created)", "detached B \(original)@1", "attached B \(created)@0"])
     }
 
+    /// ⌘Z brings a closed window back: the extension sees every restored tab again, including the lazy background ones.
+    func testRestoredWindowTabsReachTheExtension() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, _, context, _, _) = try await makeSession()
+        let context_ = try XCTUnwrap(context)
+        session.confirmsBeforeClose = false
+        let first = session.openWindow(url: URL(string: "https://restored-one.example.invalid/"), background: true)
+        session.openTab(in: first, url: URL(string: "https://restored-two.example.invalid/"))
+        first.closeWindow(nil)
+        spin(until: { context_.openTabs.isEmpty })
+        XCTAssertTrue(context_.openTabs.isEmpty)
+        try XCTUnwrap(session.reopenLastClosed(in: nil))
+        spin(until: { context_.openTabs.count == 2 })
+        XCTAssertEqual(context_.openTabs.count, 2, "both restored tabs are announced to the extension")
+    }
+
     /// The first `status` an Agent receives already lists the startup tabs, in order, with the first one selected.
     func testAgentSeesStartupTabsOnFirstStatus() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }

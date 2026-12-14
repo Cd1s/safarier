@@ -347,9 +347,9 @@ enum ManagerCLI {
 
     private static func addExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let path = try args.positional(0, name: "PATH")
+        let targetProfile = try args.value("--profile").map { try resolveProfile(workspace, $0) }
         let record = try workspace.importExtension(from: URL(fileURLWithPath: path), replaceExisting: args.flag("--replace"))
-        if let rawProfile = args.value("--profile") {
-            let profile = try resolveProfile(workspace, rawProfile)
+        if let profile = targetProfile {
             try workspace.enableExtension(record.id, for: profile.id)
         }
         print(L10n.text("已安装扩展 %@ %@（%@）", record.name, record.version, record.id.uuidString))
@@ -401,15 +401,68 @@ enum ManagerCLI {
             throw CLIError(L10n.text("--all 和 --profile 不能同时使用"))
         }
         let path = try args.positional(0, name: "PATH")
-        let record = try workspace.importUserScript(from: URL(fileURLWithPath: path))
+        let targetProfile = try args.value("--profile").map { try resolveProfile(workspace, $0) }
+
+        let result = try workspace.importUserScriptWithReport(from: URL(fileURLWithPath: path))
+        let record = result.record
+        var affectedProfileIDs = result.affectedProfileIDs
+
         if args.flag("--all") {
             try workspace.setUserScriptGlobal(record.id, enabled: true)
-        } else if let rawProfile = args.value("--profile") {
-            let profile = try resolveProfile(workspace, rawProfile)
+            if let updatedRecord = try? workspace.resolveUserScript(record.id.uuidString) {
+                affectedProfileIDs.formUnion(workspace.affectedProfileIDs(for: updatedRecord))
+            }
+        } else if let profile = targetProfile {
             try workspace.enableUserScript(record.id, for: profile.id)
+            affectedProfileIDs.insert(profile.id)
         }
-        print(L10n.text("已安装油猴脚本 %@ %@（%@）", record.name, record.version, record.id.uuidString))
+
+        if result.replacedExisting {
+            if let prev = result.previousVersion, prev != record.version {
+                print(L10n.text("已原地更新油猴脚本 %@（%@ → %@，%@）", record.name, prev, record.version, record.id.uuidString))
+            } else {
+                print(L10n.text("已原地更新油猴脚本 %@ %@（%@）", record.name, record.version, record.id.uuidString))
+            }
+            if !affectedProfileIDs.isEmpty {
+                let profileNames = Dictionary(uniqueKeysWithValues: ((try? workspace.profiles.all()) ?? []).map { ($0.id, $0.name) })
+                let sortedIDs = affectedProfileIDs.sorted { $0.uuidString < $1.uuidString }
+                let labels = sortedIDs.map { profileNames[$0] ?? $0.uuidString }
+                print(L10n.text("此次原地更新影响 %lld 个已启用环境：%@", sortedIDs.count, labels.joined(separator: "、")))
+            }
+        } else {
+            print(L10n.text("已安装油猴脚本 %@ %@（%@）", record.name, record.version, record.id.uuidString))
+        }
+
+        notifyRunningProfilesToReloadScripts(workspace, profileIDs: affectedProfileIDs)
         return 0
+    }
+
+    private static func notifyRunningProfilesToReloadScripts(_ workspace: SafarierWorkspace, profileIDs: Set<UUID>) {
+        guard !profileIDs.isEmpty else { return }
+        let profileNames = Dictionary(uniqueKeysWithValues: ((try? workspace.profiles.all()) ?? []).map { ($0.id, $0.name) })
+        let sortedIDs = profileIDs.sorted { $0.uuidString < $1.uuidString }
+        var reloaded: [String] = []
+        var failed: [String] = []
+        for profileID in sortedIDs where workspace.isRunning(profileID) {
+            let label = profileNames[profileID] ?? profileID.uuidString
+            let socketURL = workspace.agentSocketURL(for: profileID)
+            do {
+                let response = try AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 5)
+                if response.ok {
+                    reloaded.append(label)
+                } else {
+                    failed.append("\(label)(\(response.error ?? "error"))")
+                }
+            } catch {
+                failed.append("\(label)(\(error.localizedDescription))")
+            }
+        }
+        if !reloaded.isEmpty {
+            print(L10n.text("已通知 %lld 个运行中环境重载脚本：%@", reloaded.count, reloaded.joined(separator: "、")))
+        }
+        if !failed.isEmpty {
+            printError(L10n.text("警告：以下运行中环境重载脚本失败，请手动执行 reload-scripts：%@", failed.joined(separator: "、")))
+        }
     }
 
     private static func toggleUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments, enable: Bool) throws -> Int32 {

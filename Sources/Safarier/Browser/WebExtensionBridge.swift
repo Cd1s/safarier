@@ -4,6 +4,18 @@ import WebKit
 import SafarierCore
 import SafarierWebKit
 
+/// 仅在窗口确实属于多标签组时读取 `NSWindowTabGroup`，避免对单标签窗口提前触碰 `window.tabGroup` 引发 AppKit 状态副作用。
+@MainActor
+private func existingTabGroup(for controller: BrowserWindowController) -> NSWindowTabGroup? {
+    if let known = controller.knownTabGroup {
+        return known
+    }
+    if let tabbed = controller.window.tabbedWindows, tabbed.count > 1 {
+        return controller.window.tabGroup
+    }
+    return nil
+}
+
 /// 将 Safarier 的单个标签页（`BrowserWindowController`）桥接为 WebKit 的 `WKWebExtensionTab`。
 @MainActor
 @available(macOS 15.4, *)
@@ -23,30 +35,52 @@ final class WebExtensionTabAdapter: NSObject, WKWebExtensionTab {
 
     func indexInWindow(for context: WKWebExtensionContext) -> Int {
         guard let controller else { return NSNotFound }
-        return controller.tabs.firstIndex(where: { $0 === controller.window }) ?? 0
+        if let windowAdapter, let index = windowAdapter.tabs.firstIndex(where: { $0 === self }) {
+            return index
+        }
+        if let group = existingTabGroup(for: controller),
+           let index = group.windows.firstIndex(where: { $0 === controller.window }) {
+            return index
+        }
+        return 0
     }
 
     func webView(for context: WKWebExtensionContext) -> WKWebView? {
-        controller?.webView
+        guard let controller, controller.deferredURL == nil else { return nil }
+        return controller.webView
     }
 
     func url(for context: WKWebExtensionContext) -> URL? {
-        controller?.webView.url
+        guard let controller else { return nil }
+        if let deferredURL = controller.deferredURL {
+            return deferredURL
+        }
+        return controller.webView.url
     }
 
     func title(for context: WKWebExtensionContext) -> String? {
-        controller?.webView.title
+        guard let controller else { return nil }
+        if controller.deferredURL != nil {
+            return controller.window.title
+        }
+        return controller.webView.title
     }
 
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool {
-        guard let webView = controller?.webView else { return true }
-        return !webView.isLoading
+        guard let controller else { return true }
+        if controller.deferredURL != nil {
+            return true
+        }
+        return !controller.webView.isLoading
     }
 
     func isSelected(for context: WKWebExtensionContext) -> Bool {
         guard let controller else { return false }
-        if let selected = controller.window.tabGroup?.selectedWindow {
+        if let selected = existingTabGroup(for: controller)?.selectedWindow {
             return selected === controller.window
+        }
+        if let windowAdapter, windowAdapter.tabs.count == 1 {
+            return windowAdapter.tabs.first === self
         }
         return controller.window.isKeyWindow
     }
@@ -70,7 +104,7 @@ final class WebExtensionTabAdapter: NSObject, WKWebExtensionTab {
             completionHandler(nil)
             return
         }
-        controller.window.tabGroup?.selectedWindow = controller.window
+        existingTabGroup(for: controller)?.selectedWindow = controller.window
         controller.window.makeKeyAndOrderFront(nil)
         completionHandler(nil)
     }
@@ -86,7 +120,7 @@ final class WebExtensionTabAdapter: NSObject, WKWebExtensionTab {
 @available(macOS 15.4, *)
 final class WebExtensionWindowAdapter: NSObject, WKWebExtensionWindow {
     unowned let session: BrowserSession
-    let groupKey: ObjectIdentifier
+    var groupKey: ObjectIdentifier
     let isPopupWindow: Bool
     var tabs: [WebExtensionTabAdapter] = []
 
@@ -97,33 +131,36 @@ final class WebExtensionWindowAdapter: NSObject, WKWebExtensionWindow {
         super.init()
     }
 
+    private func isTabSelected(_ tab: WebExtensionTabAdapter) -> Bool {
+        guard let ctrl = tab.controller else { return false }
+        if let selected = existingTabGroup(for: ctrl)?.selectedWindow {
+            return selected === ctrl.window
+        }
+        return ctrl.window.isKeyWindow
+    }
+
     private var primaryWindow: NSWindow? {
         if let active = activeTabController?.window { return active }
         return tabs.first?.controller?.window
     }
 
     private var activeTabController: BrowserWindowController? {
-        if let selected = tabs.first(where: {
-            guard let ctrl = $0.controller else { return false }
-            return ctrl.window.tabGroup?.selectedWindow === ctrl.window || ctrl.window.isKeyWindow
-        })?.controller {
+        if let selected = tabs.first(where: { isTabSelected($0) })?.controller {
             return selected
         }
         return tabs.first?.controller
     }
 
     func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] {
-        tabs
+        tabs.filter { $0.controller != nil }
     }
 
     func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
-        if let selected = tabs.first(where: {
-            guard let ctrl = $0.controller else { return false }
-            return ctrl.window.tabGroup?.selectedWindow === ctrl.window || ctrl.window.isKeyWindow
-        }) {
+        let liveTabs = tabs.filter { $0.controller != nil }
+        if let selected = liveTabs.first(where: { isTabSelected($0) }) {
             return selected
         }
-        return tabs.first
+        return liveTabs.first
     }
 
     func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType {
@@ -182,18 +219,24 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         controller.delegate = self
     }
 
-    private func groupKey(for window: NSWindow) -> ObjectIdentifier {
-        if let tabGroup = window.tabGroup {
+    private func groupKey(for browserController: BrowserWindowController) -> ObjectIdentifier {
+        if let tabGroup = existingTabGroup(for: browserController) {
             return ObjectIdentifier(tabGroup)
         }
-        return ObjectIdentifier(window)
+        return ObjectIdentifier(browserController.window)
     }
 
-    func registerController(_ browserController: BrowserWindowController) {
+    func registerController(_ browserController: BrowserWindowController, activate: Bool = true) {
         let ctrlKey = ObjectIdentifier(browserController)
-        if tabAdapters[ctrlKey] != nil { return }
+        if tabAdapters[ctrlKey] != nil {
+            syncTabGrouping(browserController)
+            if activate {
+                notifyTabActivated(browserController)
+            }
+            return
+        }
 
-        let wKey = groupKey(for: browserController.window)
+        let wKey = groupKey(for: browserController)
         let isNewWindow = windowAdapters[wKey] == nil
         let windowAdapter = windowAdapters[wKey] ?? WebExtensionWindowAdapter(
             session: session,
@@ -210,9 +253,115 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
             controller.didOpenWindow(windowAdapter)
         }
         controller.didOpenTab(tabAdapter)
-        let previous = lastActiveTab
-        lastActiveTab = tabAdapter
-        controller.didActivateTab(tabAdapter, previousActiveTab: previous)
+        if activate {
+            let previous = lastActiveTab
+            lastActiveTab = tabAdapter
+            controller.didActivateTab(tabAdapter, previousActiveTab: previous)
+        }
+    }
+
+    /// 在标签实际加入或切换窗口/TabGroup 后，同步真实的 `WebExtensionWindowAdapter` 分组、顺序与选中态。
+    func syncTabGrouping(_ browserController: BrowserWindowController) {
+        let ctrlKey = ObjectIdentifier(browserController)
+        guard let primaryTab = tabAdapters[ctrlKey] else { return }
+
+        if let tabGroup = existingTabGroup(for: browserController) {
+            let targetKey = ObjectIdentifier(tabGroup)
+            let groupWindowIDs = tabGroup.windows.map(ObjectIdentifier.init)
+            let orderedTabs: [WebExtensionTabAdapter] = groupWindowIDs.compactMap { winID in
+                tabAdapters.values.first { $0.controller.map { ObjectIdentifier($0.window) } == winID }
+            }
+            let groupTabSet = Set(orderedTabs.map(ObjectIdentifier.init))
+
+            let targetWindow: WebExtensionWindowAdapter
+            if let existing = windowAdapters[targetKey] {
+                targetWindow = existing
+            } else if let reusable = orderedTabs.compactMap(\.windowAdapter).first(where: { adapter in
+                adapter.tabs.allSatisfy { groupTabSet.contains(ObjectIdentifier($0)) }
+            }) {
+                windowAdapters.removeValue(forKey: reusable.groupKey)
+                reusable.groupKey = targetKey
+                windowAdapters[targetKey] = reusable
+                targetWindow = reusable
+            } else {
+                let created = WebExtensionWindowAdapter(
+                    session: session,
+                    groupKey: targetKey,
+                    isPopupWindow: browserController.isPopup
+                )
+                windowAdapters[targetKey] = created
+                controller.didOpenWindow(created)
+                targetWindow = created
+            }
+
+            for tab in orderedTabs where tab.windowAdapter !== targetWindow {
+                let oldWindow = tab.windowAdapter
+                let oldIndex = oldWindow?.tabs.firstIndex(where: { $0 === tab }) ?? 0
+                oldWindow?.tabs.removeAll { $0 === tab }
+                tab.windowAdapter = targetWindow
+                targetWindow.tabs.append(tab)
+                controller.didMoveTab(tab, from: oldIndex, in: oldWindow)
+                if let oldWindow, oldWindow.tabs.isEmpty {
+                    windowAdapters.removeValue(forKey: oldWindow.groupKey)
+                    controller.didCloseWindow(oldWindow)
+                }
+            }
+
+            if !orderedTabs.isEmpty {
+                let remaining = targetWindow.tabs.filter { !groupTabSet.contains(ObjectIdentifier($0)) }
+                targetWindow.tabs = orderedTabs + remaining
+            }
+
+            if let selectedWindow = tabGroup.selectedWindow,
+               let selectedTab = orderedTabs.first(where: { $0.controller?.window === selectedWindow }) {
+                let shouldNotifyActivation = selectedWindow.isKeyWindow
+                    || lastActiveTab?.windowAdapter === targetWindow
+                if shouldNotifyActivation, lastActiveTab !== selectedTab {
+                    let previous = lastActiveTab
+                    lastActiveTab = selectedTab
+                    controller.didActivateTab(selectedTab, previousActiveTab: previous)
+                }
+            }
+            return
+        }
+
+        // 单标签独立窗口场景
+        let targetKey = ObjectIdentifier(browserController.window)
+        guard let oldWindow = primaryTab.windowAdapter, oldWindow.groupKey != targetKey else { return }
+
+        if oldWindow.tabs.count == 1, oldWindow.tabs.first === primaryTab {
+            windowAdapters.removeValue(forKey: oldWindow.groupKey)
+            oldWindow.groupKey = targetKey
+            windowAdapters[targetKey] = oldWindow
+        } else {
+            let oldIndex = oldWindow.tabs.firstIndex(where: { $0 === primaryTab }) ?? 0
+            let newWindow = windowAdapters[targetKey] ?? WebExtensionWindowAdapter(
+                session: session,
+                groupKey: targetKey,
+                isPopupWindow: browserController.isPopup
+            )
+            let isNewWindow = windowAdapters[targetKey] == nil
+            windowAdapters[targetKey] = newWindow
+            if isNewWindow {
+                controller.didOpenWindow(newWindow)
+            }
+            oldWindow.tabs.removeAll { $0 === primaryTab }
+            primaryTab.windowAdapter = newWindow
+            if !newWindow.tabs.contains(where: { $0 === primaryTab }) {
+                newWindow.tabs.append(primaryTab)
+            }
+            controller.didMoveTab(primaryTab, from: oldIndex, in: oldWindow)
+            if oldWindow.tabs.isEmpty {
+                windowAdapters.removeValue(forKey: oldWindow.groupKey)
+                controller.didCloseWindow(oldWindow)
+            }
+        }
+
+        if browserController.window.isKeyWindow, lastActiveTab !== primaryTab {
+            let previous = lastActiveTab
+            lastActiveTab = primaryTab
+            controller.didActivateTab(primaryTab, previousActiveTab: previous)
+        }
     }
 
     func unregisterController(_ browserController: BrowserWindowController) {
@@ -293,6 +442,17 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping ((any WKWebExtensionWindow)?, Error?) -> Void
     ) {
+        if configuration.shouldBePrivate && session.profile.mode != .ephemeral {
+            let error = NSError(
+                domain: "Safarier.WebExtension",
+                code: 1001,
+                userInfo: [
+                    NSLocalizedDescriptionKey: L10n.text("当前为持久环境，已拒绝扩展打开无痕窗口的请求；请在临时无痕环境中使用该功能。")
+                ]
+            )
+            completionHandler(nil, error)
+            return
+        }
         let firstURL = configuration.tabURLs.first
         let ctrl = session.openWindow(url: firstURL, background: !configuration.shouldBeFocused)
         for extraURL in configuration.tabURLs.dropFirst() {
@@ -321,7 +481,8 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
 
     private func confirmDynamicPermission(
         extensionName: String,
-        detail: String,
+        summary: String,
+        items: [String],
         in tab: (any WKWebExtensionTab)?,
         completion: @escaping @MainActor (Bool) -> Void
     ) {
@@ -334,7 +495,35 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = L10n.text("扩展「%@」请求额外权限", extensionName)
-        alert.informativeText = detail
+
+        if items.count <= 5 {
+            let joined = items.joined(separator: "\n")
+            alert.informativeText = joined.isEmpty ? summary : "\(summary)\n\(joined)"
+        } else {
+            alert.informativeText = L10n.text("%@（共 %lld 项，请完整核对以下全部待授权范围）：", summary, Int64(items.count))
+            let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 150))
+            scrollView.hasVerticalScroller = true
+            scrollView.hasHorizontalScroller = false
+            scrollView.autohidesScrollers = false
+            scrollView.borderType = .bezelBorder
+
+            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 364, height: 150))
+            textView.isEditable = false
+            textView.isSelectable = true
+            textView.drawsBackground = true
+            textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            textView.textContainerInset = NSSize(width: 6, height: 6)
+            textView.isVerticallyResizable = true
+            textView.isHorizontallyResizable = false
+            textView.autoresizingMask = [.width]
+            textView.textContainer?.containerSize = NSSize(width: 352, height: CGFloat.greatestFiniteMagnitude)
+            textView.textContainer?.widthTracksTextView = true
+            textView.string = items.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+
+            scrollView.documentView = textView
+            alert.accessoryView = scrollView
+        }
+
         alert.addButton(withTitle: L10n.text("拒绝"))
         alert.addButton(withTitle: L10n.text("允许"))
         alert.beginSheetModal(for: hostWindow) { response in
@@ -351,10 +540,11 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
     ) {
         guard !permissions.isEmpty else { completionHandler([], nil); return }
         let name = extensionContext.webExtension.displayName ?? extensionContext.webExtension.displayShortName ?? L10n.text("扩展")
-        let list = permissions.map(\.rawValue).sorted().joined(separator: ", ")
+        let items = permissions.map(\.rawValue).sorted()
         confirmDynamicPermission(
             extensionName: name,
-            detail: L10n.text("请求 API 权限：%@", list),
+            summary: L10n.text("请求 API 权限："),
+            items: items,
             in: tab
         ) { allowed in
             completionHandler(allowed ? permissions : [], nil)
@@ -370,10 +560,11 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
     ) {
         guard !urls.isEmpty else { completionHandler([], nil); return }
         let name = extensionContext.webExtension.displayName ?? extensionContext.webExtension.displayShortName ?? L10n.text("扩展")
-        let hosts = Set(urls.compactMap(\.host)).sorted().prefix(5).joined(separator: ", ")
+        let items = urls.map(\.absoluteString).sorted()
         confirmDynamicPermission(
             extensionName: name,
-            detail: L10n.text("请求访问网站：%@", hosts.isEmpty ? L10n.text("指定网址") : hosts),
+            summary: L10n.text("请求访问网站："),
+            items: items,
             in: tab
         ) { allowed in
             completionHandler(allowed ? urls : [], nil)
@@ -389,10 +580,11 @@ final class WebExtensionSessionBridge: NSObject, WKWebExtensionControllerDelegat
     ) {
         guard !matchPatterns.isEmpty else { completionHandler([], nil); return }
         let name = extensionContext.webExtension.displayName ?? extensionContext.webExtension.displayShortName ?? L10n.text("扩展")
-        let patterns = matchPatterns.map(\.string).sorted().prefix(5).joined(separator: ", ")
+        let items = matchPatterns.map(\.string).sorted()
         confirmDynamicPermission(
             extensionName: name,
-            detail: L10n.text("请求匹配网站范围：%@", patterns),
+            summary: L10n.text("请求匹配网站范围："),
+            items: items,
             in: tab
         ) { allowed in
             completionHandler(allowed ? matchPatterns : [], nil)

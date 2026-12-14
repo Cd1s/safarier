@@ -1002,6 +1002,7 @@ extension ManagerModel {
             try workspace.enableExtension(record.id, for: profile.id)
             reload()
             broadcastProfilesSync()
+            notifyRunningProfilesReloadExtensions([profile.id], failureTitle: L10n.text("扩展加载失败"))
         } catch {
             report(L10n.text("扩展加载失败"), error)
         }
@@ -1016,6 +1017,7 @@ extension ManagerModel {
             }
             reload()
             broadcastProfilesSync()
+            notifyRunningProfilesReloadExtensions([profile.id], failureTitle: L10n.text("更新扩展状态失败"))
         } catch {
             report(L10n.text("更新扩展状态失败"), error)
         }
@@ -1025,7 +1027,9 @@ extension ManagerModel {
         do {
             try workspace.setExtensionPrivateBrowsing(ext.id, allowed: allowed)
             reload()
-            ProfilesSyncNotification.post(scope: ProfilesSyncNotification.workspaceScope(for: workspace.root))
+            broadcastProfilesSync()
+            let affectedIDs = extensions.first(where: { $0.id == ext.id })?.enabledProfileIDs ?? ext.enabledProfileIDs
+            notifyRunningProfilesReloadExtensions(Array(affectedIDs), failureTitle: L10n.text("更新扩展状态失败"))
         } catch {
             report(L10n.text("更新扩展状态失败"), error)
         }
@@ -1036,6 +1040,7 @@ extension ManagerModel {
             _ = try workspace.removeExtension(id: ext.id)
             reload()
             broadcastProfilesSync()
+            notifyRunningProfilesReloadExtensions(Array(running), failureTitle: L10n.text("删除扩展失败"))
         } catch {
             report(L10n.text("删除扩展失败"), error)
         }
@@ -1072,6 +1077,44 @@ extension ManagerModel {
                 self.message = Message(
                     title: L10n.text("更新油猴脚本状态失败"),
                     detail: L10n.text("配置已保存，但运行中环境（%@）热重载未响应，请在该浏览器窗口点击「重载并刷新」。", names)
+                )
+            }
+        }
+    }
+
+    private func notifyRunningProfilesReloadExtensions(_ profileIDs: [UUID], failureTitle: String) {
+        let targets = profileIDs.filter { runState($0) == .running }
+        guard !targets.isEmpty else { return }
+        let workspace = self.workspace
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var failures: [(id: UUID, profileName: String?, reason: String)] = []
+            for id in targets {
+                let socketURL = workspace.agentSocketURL(for: id)
+                do {
+                    let response = try AgentIPCClient.send(
+                        AgentRequest(action: .reloadExtensions),
+                        to: socketURL,
+                        timeout: 10
+                    )
+                    if !response.ok {
+                        let reason = response.error ?? response.message ?? L10n.text("扩展同步失败")
+                        failures.append((id, response.profileName, reason))
+                    }
+                } catch {
+                    failures.append((id, nil, DisplayText.describe(error)))
+                }
+            }
+            guard !failures.isEmpty else { return }
+            let snapshot = failures
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                let details = snapshot.map { item in
+                    let name = item.profileName ?? self.profile(item.id)?.name ?? item.id.uuidString
+                    return "\(name)：\(item.reason)"
+                }.joined(separator: "\n")
+                self.message = Message(
+                    title: failureTitle,
+                    detail: L10n.text("配置已保存，但运行中环境的扩展同步未完全生效，可能需要重启对应环境：\n%@", details)
                 )
             }
         }

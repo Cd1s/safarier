@@ -8,21 +8,78 @@ import SafarierCore
 /// 仅在当前 Profile 存在已启用脚本时才向 `WKUserContentController` 注册脚本与消息处理器，
 /// 零脚本时保持完全零注入、零指纹面。
 @MainActor
-public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply {
+public final class UserScriptRuntime: NSObject {
     public static let messageHandlerName = "safarierGM"
-    /// 特权油猴脚本（非 `@grant none`）运行的隔离世界，确保网页 `.page` 脚本无法触达 `safarierGM` 桥接。
+    /// 特权油猴脚本（非 `@grant none`）运行的默认隔离世界（向后兼容，供不指定脚本的默认场景使用）。
     public static let isolatedContentWorld: WKContentWorld = .world(name: "com.safarier.userscript")
+
+    /// 为指定特权油猴脚本返回独立的隔离 `WKContentWorld`，避免不同特权脚本共享全局状态或原生桥接身份。
+    public static func contentWorld(for scriptID: UUID) -> WKContentWorld {
+        .world(name: "com.safarier.userscript.\(scriptID.uuidString.lowercased())")
+    }
+
+    private struct ScriptBinding {
+        let scriptID: UUID
+        let world: WKContentWorld
+        let sessionToken: String
+        let generation: UInt64
+        let record: SafarierUserScriptRecord
+        let handler: ScriptMessageHandlerProxy
+    }
+
+    @MainActor
+    private final class ScriptMessageHandlerProxy: NSObject, WKScriptMessageHandlerWithReply {
+        private weak var runtime: UserScriptRuntime?
+        let scriptID: UUID
+        let boundWorld: WKContentWorld
+        let sessionToken: String
+        let generation: UInt64
+
+        init(
+            runtime: UserScriptRuntime,
+            scriptID: UUID,
+            boundWorld: WKContentWorld,
+            sessionToken: String,
+            generation: UInt64
+        ) {
+            self.runtime = runtime
+            self.scriptID = scriptID
+            self.boundWorld = boundWorld
+            self.sessionToken = sessionToken
+            self.generation = generation
+            super.init()
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage,
+            replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
+        ) {
+            guard let runtime else {
+                replyHandler(nil, "Safarier GM runtime stopped")
+                return
+            }
+            runtime.handleScriptMessage(
+                message,
+                boundScriptID: scriptID,
+                boundWorld: boundWorld,
+                boundToken: sessionToken,
+                boundGeneration: generation,
+                replyHandler: replyHandler
+            )
+        }
+    }
 
     public let profileID: UUID
     public let workspace: SafarierWorkspace
     public let userContentController: WKUserContentController
     public private(set) var loadedScripts: [SafarierUserScriptRecord] = []
+    public private(set) var generation: UInt64 = 0
     public var onOpenTab: (@MainActor (URL, Bool) -> Void)?
 
     private let valueStore: UserScriptValueStore
-    private let bridgeToken = UUID().uuidString
     private let urlSession: URLSession
-    private var handlerRegistered = false
+    private var activeBindings: [UUID: ScriptBinding] = [:]
 
     public init(
         profileID: UUID,
@@ -58,11 +115,18 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
         return components.string ?? "<redacted-url>"
     }
 
-    public func stop() {
-        if handlerRegistered {
-            userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: Self.isolatedContentWorld)
-            handlerRegistered = false
+    private func invalidateActiveBindings() {
+        generation &+= 1
+        for binding in activeBindings.values {
+            userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: binding.world)
         }
+        activeBindings.removeAll()
+    }
+
+    public func stop() {
+        invalidateActiveBindings()
+        userContentController.removeAllUserScripts()
+        loadedScripts = []
         urlSession.invalidateAndCancel()
     }
 
@@ -79,81 +143,114 @@ public final class UserScriptRuntime: NSObject, WKScriptMessageHandlerWithReply 
     }
 
     /// 重新从磁盘加载当前 Profile 启用的油猴脚本，并刷新 `WKUserContentController`。
+    /// 每次重载都会递增 `generation`、移除旧脚本 world 的消息处理器并使旧 token 立即失效。
     @discardableResult
     public func reload() -> [SafarierUserScriptRecord] {
-        let records = (try? workspace.enabledUserScripts(for: profileID)) ?? []
+        invalidateActiveBindings()
         userContentController.removeAllUserScripts()
 
+        let records = (try? workspace.enabledUserScripts(for: profileID)) ?? []
         if records.isEmpty {
-            if handlerRegistered {
-                userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: Self.isolatedContentWorld)
-                handlerRegistered = false
-            }
             loadedScripts = []
             return []
         }
 
+        let currentGeneration = generation
         var injected: [SafarierUserScriptRecord] = []
-        var hasPrivilegedScript = false
         for record in records {
             guard let source = try? workspace.userScriptSource(for: record.id) else {
                 log("skip unreadable script \(record.name) (\(record.id.uuidString))")
                 continue
             }
             let privileged = record.requiresIsolatedWorld
-            if privileged { hasPrivilegedScript = true }
-            let initialValues = privileged ? valueStore.allValues(profileID: profileID, scriptID: record.id) : [:]
-            let token = privileged ? bridgeToken : ""
-            let wrapped = Self.wrapScript(record: record, source: source, initialValues: initialValues, bridgeToken: token)
             let injectionTime: WKUserScriptInjectionTime = record.runAt == .documentStart ? .atDocumentStart : .atDocumentEnd
-            let targetWorld: WKContentWorld = privileged ? Self.isolatedContentWorld : .page
-            let userScript = WKUserScript(
-                source: wrapped,
-                injectionTime: injectionTime,
-                forMainFrameOnly: record.noFrames,
-                in: targetWorld
-            )
-            userContentController.addUserScript(userScript)
+            if privileged {
+                let world = Self.contentWorld(for: record.id)
+                let sessionToken = UUID().uuidString
+                let initialValues = valueStore.allValues(profileID: profileID, scriptID: record.id)
+                let wrapped = Self.wrapScript(record: record, source: source, initialValues: initialValues, bridgeToken: sessionToken)
+                let userScript = WKUserScript(
+                    source: wrapped,
+                    injectionTime: injectionTime,
+                    forMainFrameOnly: record.noFrames,
+                    in: world
+                )
+                userContentController.addUserScript(userScript)
+                if activeBindings[record.id] != nil {
+                    userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: world)
+                }
+                let proxy = ScriptMessageHandlerProxy(
+                    runtime: self,
+                    scriptID: record.id,
+                    boundWorld: world,
+                    sessionToken: sessionToken,
+                    generation: currentGeneration
+                )
+                userContentController.addScriptMessageHandler(proxy, contentWorld: world, name: Self.messageHandlerName)
+                activeBindings[record.id] = ScriptBinding(
+                    scriptID: record.id,
+                    world: world,
+                    sessionToken: sessionToken,
+                    generation: currentGeneration,
+                    record: record,
+                    handler: proxy
+                )
+            } else {
+                let wrapped = Self.wrapScript(record: record, source: source, initialValues: [:], bridgeToken: "")
+                let userScript = WKUserScript(
+                    source: wrapped,
+                    injectionTime: injectionTime,
+                    forMainFrameOnly: record.noFrames,
+                    in: .page
+                )
+                userContentController.addUserScript(userScript)
+            }
             injected.append(record)
         }
 
-        if hasPrivilegedScript {
-            if !handlerRegistered {
-                userContentController.addScriptMessageHandler(self, contentWorld: Self.isolatedContentWorld, name: Self.messageHandlerName)
-                handlerRegistered = true
-            }
-        } else if handlerRegistered {
-            userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: Self.isolatedContentWorld)
-            handlerRegistered = false
-        }
         loadedScripts = injected
         let summary = injected.map { "\($0.name)@\($0.version) (\($0.runAt.rawValue))" }.joined(separator: ", ")
-        log("loaded \(injected.count) script(s) for profile \(profileID.uuidString): \(summary)")
+        log("loaded \(injected.count) script(s) for profile \(profileID.uuidString) (gen=\(currentGeneration)): \(summary)")
         return injected
     }
 
-    // MARK: - WKScriptMessageHandlerWithReply
+    // MARK: - Per-Script Isolated Bridge Handling
 
-    public func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage,
+    private func handleScriptMessage(
+        _ message: WKScriptMessage,
+        boundScriptID: UUID,
+        boundWorld: WKContentWorld,
+        boundToken: String,
+        boundGeneration: UInt64,
         replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
     ) {
         guard message.name == Self.messageHandlerName,
-              message.world == Self.isolatedContentWorld,
+              message.world == boundWorld,
+              boundGeneration == generation,
+              let binding = activeBindings[boundScriptID],
+              binding.generation == generation,
+              binding.world == boundWorld,
+              binding.sessionToken == boundToken,
               let payload = message.body as? [String: Any],
               let token = payload["token"] as? String,
-              token == bridgeToken,
-              let action = payload["action"] as? String,
-              let rawScriptID = payload["scriptId"] as? String,
-              let scriptID = UUID(uuidString: rawScriptID) else {
+              token == binding.sessionToken,
+              let action = payload["action"] as? String else {
             replyHandler(nil, "Unauthorized Safarier GM bridge request")
             return
         }
 
-        guard let record = loadedScripts.first(where: { $0.id == scriptID }),
-              record.requiresIsolatedWorld else {
-            log("denied \(action) for unloaded/disabled/unprivileged script \(rawScriptID)")
+        // 严禁信任 JS 载荷中自报的 scriptId；身份与权限仅由原生 Handler 绑定的 binding 决定。
+        if let rawScriptID = payload["scriptId"] as? String,
+           UUID(uuidString: rawScriptID) != boundScriptID {
+            log("denied \(action): mismatched payload scriptId \(rawScriptID) for bound script \(boundScriptID.uuidString)")
+            replyHandler(nil, "Unauthorized Safarier GM bridge request")
+            return
+        }
+
+        let scriptID = binding.scriptID
+        let record = binding.record
+        guard record.requiresIsolatedWorld else {
+            log("denied \(action) for unprivileged script \(scriptID.uuidString)")
             replyHandler(nil, "Script is not enabled for privileged GM bridge")
             return
         }

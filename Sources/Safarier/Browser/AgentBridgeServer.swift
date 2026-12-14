@@ -474,14 +474,42 @@ final class AgentBridgeServer {
                     message: "reloaded \(loaded.count) userscript(s)"
                 )
             case .reloadExtensions:
-                let states = await session.extensionRuntime?.reloadAll() ?? [:]
-                session.refreshOpenUserScriptsPopovers()
-                let loadedCount = states.values.filter { $0 == .loaded }.count
+                guard let report = try await session.syncExtensionsFromDisk() else {
+                    return AgentResponse(
+                        ok: true,
+                        profileID: session.profile.id.uuidString,
+                        profileName: session.profile.name,
+                        message: "reloaded 0/0 extension(s)"
+                    )
+                }
+                let loadedCount = report.states.values.filter { $0 == .loaded }.count
+                let summary = "synced \(loadedCount)/\(report.states.count) extension(s), unloaded \(report.unloadedIDs.count)"
+                if report.hasFailures {
+                    var details: [String] = []
+                    for id in report.unloadFailures.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+                        if let reason = report.unloadFailures[id] {
+                            details.append("unload \(id.uuidString): \(reason)")
+                        }
+                    }
+                    for id in report.loadFailures.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+                        if let reason = report.loadFailures[id] {
+                            details.append("load \(id.uuidString): \(reason)")
+                        }
+                    }
+                    let errorDetail = details.isEmpty ? "extension sync failed" : details.joined(separator: "; ")
+                    return AgentResponse(
+                        ok: false,
+                        profileID: session.profile.id.uuidString,
+                        profileName: session.profile.name,
+                        message: summary,
+                        error: errorDetail
+                    )
+                }
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
                     profileName: session.profile.name,
-                    message: "reloaded \(loadedCount)/\(states.count) extension(s)"
+                    message: summary
                 )
             case .tabClose:
                 let controller = try resolveController(tab: request.tab)

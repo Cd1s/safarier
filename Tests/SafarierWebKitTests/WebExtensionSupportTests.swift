@@ -10,7 +10,7 @@ final class WebExtensionSupportTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("source", isDirectory: true)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try Data(#"{"manifest_version":3,"name":"Runtime Test","version":"1.0","permissions":["storage"],"host_permissions":["https://example.com/*"],"content_scripts":[{"matches":["https://example.com/*"],"js":["content.js"]}]}"#.utf8)
+        try Data(#"{"manifest_version":3,"name":"Runtime Test","version":"1.0","permissions":["storage"],"host_permissions":["https://example.com/*"],"externally_connectable":{"matches":["https://external.example.org/*"]},"content_scripts":[{"matches":["https://example.com/*"],"js":["content.js"]}]}"#.utf8)
             .write(to: source.appendingPathComponent("manifest.json"))
         try Data("document.documentElement.dataset.extInjected = 'yes';".utf8).write(to: source.appendingPathComponent("content.js"))
 
@@ -32,6 +32,46 @@ final class WebExtensionSupportTests: XCTestCase {
             XCTAssertFalse(context.isInspectable)
             let targetURL = URL(string: "https://example.com/hello")!
             XCTAssertEqual(context.permissionStatus(for: targetURL), .grantedExplicitly)
+            let externalURL = URL(string: "https://external.example.org/hello")!
+            XCTAssertNotEqual(context.permissionStatus(for: externalURL), .grantedExplicitly)
+        } else {
+            XCTAssertNil(mount.runtime)
+            XCTAssertEqual(mount.state.name, "unavailable")
+        }
+    }
+
+    func testSyncExtensionsRevokesAndReloadsOnConfigChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("webextension-sync-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data(#"{"manifest_version":3,"name":"Sync Test","version":"1.0","permissions":["storage"],"host_permissions":["https://example.com/*"]}"#.utf8)
+            .write(to: source.appendingPathComponent("manifest.json"))
+
+        let workspace = SafarierWorkspace(root: root.appendingPathComponent("store", isDirectory: true))
+        let profile = Profile(name: "sync-ext", mode: .ephemeral)
+        var record = try workspace.importExtension(from: source)
+        try workspace.enableExtension(record.id, for: profile.id)
+        let configuration = WKWebViewConfiguration()
+        let mount = WebExtensionSupport.attach(profile: profile, workspace: workspace, to: configuration)
+        if #available(macOS 15.4, *) {
+            let runtime = try XCTUnwrap(mount.runtime as? WebExtensionRuntime)
+            await runtime.waitUntilSettled()
+            XCTAssertEqual(runtime.states[record.id], .loaded)
+            XCTAssertEqual(runtime.context(for: record.id)?.hasAccessToPrivateData, false)
+
+            record.allowInPrivateBrowsing = true
+            let reloadReport = await runtime.syncExtensions([record])
+            XCTAssertFalse(reloadReport.hasFailures)
+            XCTAssertTrue(reloadReport.unloadedIDs.contains(record.id))
+            XCTAssertEqual(reloadReport.states[record.id], .loaded)
+            XCTAssertEqual(runtime.context(for: record.id)?.hasAccessToPrivateData, true)
+
+            let revokeReport = await runtime.syncExtensions([])
+            XCTAssertFalse(revokeReport.hasFailures)
+            XCTAssertTrue(revokeReport.unloadedIDs.contains(record.id))
+            XCTAssertNil(runtime.context(for: record.id))
+            XCTAssertNil(runtime.states[record.id])
         } else {
             XCTAssertNil(mount.runtime)
             XCTAssertEqual(mount.state.name, "unavailable")
@@ -44,9 +84,14 @@ final class WebExtensionSupportTests: XCTestCase {
         let workspace = SafarierWorkspace(root: root)
         let configuration = WKWebViewConfiguration()
         let mount = WebExtensionSupport.attach(profile: Profile(name: "empty", mode: .ephemeral), workspace: workspace, to: configuration)
-        XCTAssertNotNil(mount.runtime)
-        XCTAssertEqual(mount.state.name, "notRequested")
-        if #available(macOS 15.4, *) { XCTAssertNotNil(configuration.webExtensionController) }
+        if #available(macOS 15.4, *) {
+            XCTAssertNotNil(mount.runtime)
+            XCTAssertEqual(mount.state.name, "notRequested")
+            XCTAssertNotNil(configuration.webExtensionController)
+        } else {
+            XCTAssertNil(mount.runtime)
+            XCTAssertEqual(mount.state.name, "unavailable")
+        }
     }
 
     func testUserScriptInjectsIntoWKWebViewWithGMAPIs() async throws {
@@ -90,7 +135,7 @@ final class WebExtensionSupportTests: XCTestCase {
             "return window.__sfrUserScriptRan;",
             arguments: [:],
             in: nil,
-            contentWorld: UserScriptRuntime.isolatedContentWorld
+            contentWorld: UserScriptRuntime.contentWorld(for: record.id)
         ) as? String
         XCTAssertEqual(value, "WK Inject Test:v1")
         let pageBridgeExposed = try await webView.evaluateJavaScript(

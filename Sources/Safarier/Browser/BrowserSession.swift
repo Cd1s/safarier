@@ -65,6 +65,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 当前会话脚本热重载代数，用来判断已打开的页面是否在最近一次热重载之后才提交导航。
     private(set) var userScriptReloadGeneration: UInt64 = 0
     private var profilesSyncObserver: NSObjectProtocol?
+    private var activeExtensionSyncTask: Task<WebExtensionSyncReport, Never>?
+    private var scheduledExtensionSyncTask: Task<Void, Never>?
 
     /// 和管理器里环境头像一样的配色（按 id 固定），方便认出窗口属于哪个环境。
     private static let palette: [NSColor] = [.systemBlue, .systemPurple, .systemPink, .systemOrange, .systemTeal, .systemGreen, .systemIndigo, .systemMint, .systemBrown]
@@ -135,7 +137,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.refreshOpenUserScriptsPopovers()
+                self?.scheduleExtensionSyncFromDisk()
             }
         }
     }
@@ -145,6 +147,43 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
             self.profilesSyncObserver = nil
         }
+    }
+
+    private func scheduleExtensionSyncFromDisk() {
+        let previous = scheduledExtensionSyncTask
+        scheduledExtensionSyncTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            do {
+                _ = try await self.syncExtensionsFromDisk()
+            } catch {
+                self.refreshOpenUserScriptsPopovers()
+            }
+        }
+    }
+
+    /// 从磁盘重新读取当前 profile 启用扩展列表并真实同步运行中的扩展上下文（含卸载已禁用扩展与重载无痕权限变更），
+    /// 同步完成后再刷新打开的面板 UI。
+    @discardableResult
+    func syncExtensionsFromDisk() async throws -> WebExtensionSyncReport? {
+        while let pending = activeExtensionSyncTask {
+            _ = await pending.value
+        }
+        guard let runtime = extensionRuntime else {
+            refreshOpenUserScriptsPopovers()
+            return nil
+        }
+        let targetRecords = try workspace.enabledExtensions(for: profile.id)
+        let task = Task { @MainActor in
+            await runtime.syncExtensions(targetRecords)
+        }
+        activeExtensionSyncTask = task
+        let syncReport = await task.value
+        if activeExtensionSyncTask == task {
+            activeExtensionSyncTask = nil
+        }
+        refreshOpenUserScriptsPopovers()
+        return syncReport
     }
 
     @discardableResult
@@ -211,6 +250,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private func appendStartupTab(after host: BrowserWindowController, url: URL?) -> BrowserWindowController {
         let controller = makeController(configuration: nil, contentSize: host.window.contentLayoutRect.size)
         attachTab(controller, after: host)
+        registerExtensionController(controller, activate: false)
         show(controller, url: url, popup: false, background: true)
         return controller
     }
@@ -227,9 +267,11 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             let ids = Set(tabbed.map(ObjectIdentifier.init))
             for controller in controllers where ids.contains(ObjectIdentifier(controller.window)) {
                 controller.updateKnownTabGroup(group)
+                syncExtensionTabGrouping(for: controller)
             }
-        } else {
-            controllers.first { $0.window === window }?.updateKnownTabGroup(nil)
+        } else if let controller = controllers.first(where: { $0.window === window }) {
+            controller.updateKnownTabGroup(nil)
+            syncExtensionTabGrouping(for: controller)
         }
     }
 
@@ -253,6 +295,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             controller.window.makeKeyAndOrderFront(nil)
         }
         controller.window.tabbingMode = .automatic
+        registerExtensionController(controller, activate: !background)
         show(controller, url: url, popup: popupConfiguration != nil, background: background)
         return controller
     }
@@ -265,6 +308,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         attachTab(controller, after: host)
         // 显式设选中的标签：后台打开时留在原标签，前台打开时切到新标签。
         host.window.tabGroup?.selectedWindow = background ? host.window : controller.window
+        registerExtensionController(controller, activate: !background)
         if background {
             if host.window.isKeyWindow {
                 host.window.makeKeyAndOrderFront(nil)
@@ -301,9 +345,6 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             for line in report.lines() { print("[capability] \(line)") }
         }
         controllers.append(controller)
-        if #available(macOS 15.4, *), let bridge = webExtensionBridge as? WebExtensionSessionBridge {
-            bridge.registerController(controller)
-        }
         if !downloads.items.isEmpty { controller.downloadsChanged() }
         return controller
     }
@@ -397,6 +438,18 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             bridge.unregisterController(controller)
         }
         controllers.removeAll { $0 === controller }
+    }
+
+    private func registerExtensionController(_ controller: BrowserWindowController, activate: Bool) {
+        if #available(macOS 15.4, *), let bridge = webExtensionBridge as? WebExtensionSessionBridge {
+            bridge.registerController(controller, activate: activate)
+        }
+    }
+
+    private func syncExtensionTabGrouping(for controller: BrowserWindowController) {
+        if #available(macOS 15.4, *), let bridge = webExtensionBridge as? WebExtensionSessionBridge {
+            bridge.syncTabGrouping(controller)
+        }
     }
 
     func notifyExtensionTabActivated(_ controller: BrowserWindowController) {
@@ -516,6 +569,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         let active = restored[selectedIndex]
         if restored.count > 1 {
             first.window.tabGroup?.selectedWindow = active.window
+        }
+        for (index, controller) in restored.enumerated() {
+            registerExtensionController(controller, activate: index == selectedIndex)
         }
         active.window.makeKeyAndOrderFront(nil)
         active.load(closedWindow.urls[selectedIndex])

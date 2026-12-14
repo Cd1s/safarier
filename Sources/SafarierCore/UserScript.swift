@@ -502,6 +502,27 @@ public final class UserScriptValueStore: @unchecked Sendable {
     }
 }
 
+/// 油猴脚本导入或原地更新的结构化结果，记录是否发生原地更新及所有受影响的已启用环境 ID。
+public struct UserScriptImportResult: Equatable, Sendable {
+    public let record: SafarierUserScriptRecord
+    public let replacedExisting: Bool
+    public let previousVersion: String?
+    /// 此次导入/更新影响的所有已启用该脚本的环境 ID（含显式启用及全局启用模式下未排除的环境）。
+    public let affectedProfileIDs: Set<UUID>
+
+    public init(
+        record: SafarierUserScriptRecord,
+        replacedExisting: Bool,
+        previousVersion: String? = nil,
+        affectedProfileIDs: Set<UUID> = []
+    ) {
+        self.record = record
+        self.replacedExisting = replacedExisting
+        self.previousVersion = previousVersion
+        self.affectedProfileIDs = affectedProfileIDs
+    }
+}
+
 public extension SafarierWorkspace {
     /// 已导入的油猴脚本源码目录（`<id>.user.js`）。
     var userScriptsDirectory: URL { root.appendingPathComponent("userscripts", isDirectory: true) }
@@ -517,10 +538,23 @@ public extension SafarierWorkspace {
         try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).load()
     }
 
-    /// 导入 `.user.js` 文件并解析 `==UserScript==` 元数据。
-    /// 若同名同 namespace 的脚本已存在且 `replaceExisting` 为 true，则原地更新代码与元数据，保留 ID 和启用状态。
+    /// 返回指定油猴脚本当前实际启用的所有环境 ID 集合：
+    /// - 包含 `enabledProfileIDs` 中显式启用且未被 `disabledProfileIDs` 排除的环境；
+    /// - 若 `enabledForAllProfiles` 为 true，还包含工作区中所有未被 `disabledProfileIDs` 排除的环境。
+    func affectedProfileIDs(for record: SafarierUserScriptRecord) -> Set<UUID> {
+        var ids = record.enabledProfileIDs.subtracting(record.disabledProfileIDs)
+        if record.enabledForAllProfiles, let allProfiles = try? profiles.all() {
+            for profile in allProfiles where !record.disabledProfileIDs.contains(profile.id) {
+                ids.insert(profile.id)
+            }
+        }
+        return ids
+    }
+
+    /// 导入 `.user.js` 文件并解析 `==UserScript==` 元数据，返回包含更新状态与受影响环境集合的详细结果。
+    /// 若同名同 namespace 的脚本已存在且 `replaceExisting` 为 true，则原子切换代码与元数据，保留 ID 和启用状态。
     @discardableResult
-    func importUserScript(from source: URL, replaceExisting: Bool = true) throws -> SafarierUserScriptRecord {
+    func importUserScriptWithReport(from source: URL, replaceExisting: Bool = true) throws -> UserScriptImportResult {
         let standardized = source.standardizedFileURL
         guard FileManager.default.fileExists(atPath: standardized.path) else {
             throw UserScriptError.sourceNotFound(standardized.path)
@@ -540,6 +574,7 @@ public extension SafarierWorkspace {
                $0.name.caseInsensitiveCompare(metadata.name) == .orderedSame && $0.namespace == metadata.namespace
            }) {
             var updated = records[existingIndex]
+            let previousVersion = updated.version
             updated.name = metadata.name
             updated.namespace = metadata.namespace
             updated.version = metadata.version
@@ -552,10 +587,26 @@ public extension SafarierWorkspace {
             updated.grants = metadata.grants
             updated.noFrames = metadata.noFrames
             updated.requires = metadata.requires
-            try Data(code.utf8).write(to: userScriptFileURL(for: updated.id), options: .atomic)
+
+            let destination = userScriptFileURL(for: updated.id)
+            let previousData = try? Data(contentsOf: destination)
+            try Data(code.utf8).write(to: destination, options: .atomic)
             records[existingIndex] = updated
-            try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
-            return updated
+            do {
+                try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
+            } catch {
+                if let previousData {
+                    try? previousData.write(to: destination, options: .atomic)
+                }
+                throw error
+            }
+            let affected = affectedProfileIDs(for: updated)
+            return UserScriptImportResult(
+                record: updated,
+                replacedExisting: true,
+                previousVersion: previousVersion,
+                affectedProfileIDs: affected
+            )
         }
 
         let record = SafarierUserScriptRecord(metadata: metadata)
@@ -568,7 +619,19 @@ public extension SafarierWorkspace {
             try? FileManager.default.removeItem(at: destination)
             throw error
         }
-        return record
+        return UserScriptImportResult(
+            record: record,
+            replacedExisting: false,
+            previousVersion: nil,
+            affectedProfileIDs: []
+        )
+    }
+
+    /// 导入 `.user.js` 文件并解析 `==UserScript==` 元数据。
+    /// 若同名同 namespace 的脚本已存在且 `replaceExisting` 为 true，则原地更新代码与元数据，保留 ID 和启用状态。
+    @discardableResult
+    func importUserScript(from source: URL, replaceExisting: Bool = true) throws -> SafarierUserScriptRecord {
+        try importUserScriptWithReport(from: source, replaceExisting: replaceExisting).record
     }
 
     func resolveUserScript(_ identifierOrName: String) throws -> SafarierUserScriptRecord {

@@ -35,6 +35,8 @@ public enum PrivacyFeature: String, CaseIterable, Codable, CodingKeyRepresentabl
     case fontAllowlist
     /// Native WebExtension controller and per-Profile extension contexts.
     case webExtensions
+    /// Userscripts (.user.js) injected via WKUserScript with GM_* bridge.
+    case userScripts
 }
 
 public enum CapabilityState: Equatable, Codable, Sendable {

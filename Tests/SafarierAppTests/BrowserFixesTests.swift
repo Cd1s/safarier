@@ -550,6 +550,166 @@ final class BrowserFixesTests: XCTestCase {
         guard case .unavailable = BrowserSession.deviceModelState(simulation: .unavailable("没有接口"), fit: fit) else { return XCTFail() }
         guard case .degraded = BrowserSession.deviceModelState(simulation: nil, fit: fit) else { return XCTFail() }
     }
+
+    // MARK: - 外部应用自定义协议跳转
+
+    func testExternalAppURLClassificationResolutionAndAlertSanitization() throws {
+        typealias C = BrowserWindowController
+        for external in [
+            "claude://example.invalid/magic-link#secret-token-123",
+            "CLAUDE://example.invalid/open",
+            "mailto:user@example.invalid",
+            "tel:+1234567890",
+            "zoommtg://example.invalid/join?confno=42",
+        ] {
+            let url = try XCTUnwrap(URL(string: external))
+            XCTAssertTrue(C.isExternalAppURL(url), "应识别为外部应用协议：\(external)")
+        }
+
+        for internalURL in [
+            "http://example.invalid/",
+            "https://example.invalid/path",
+            "about:blank",
+            "file:///tmp/demo.html",
+            "data:text/html,<h1>ok</h1>",
+            "blob:https://example.invalid/1234",
+            "javascript:void(0)",
+            "webkit-extension://ext-id/popup.html",
+        ] {
+            let url = try XCTUnwrap(URL(string: internalURL))
+            XCTAssertFalse(C.isExternalAppURL(url), "浏览器内置协议不得误交由外部应用：\(internalURL)")
+        }
+
+        let claudeURL = try XCTUnwrap(URL(string: "claude://example.invalid/magic-link?code=top-secret#frag-secret"))
+        let mailtoURL = try XCTUnwrap(URL(string: "mailto:user@example.invalid"))
+        XCTAssertEqual(C.externalSchemeDisplay(for: claudeURL), "claude://")
+        XCTAssertEqual(C.externalSchemeDisplay(for: mailtoURL), "mailto:")
+
+        let fakeAppURL = URL(fileURLWithPath: "/Applications/FakeDesktopApp.app")
+        let selfAppURL = URL(fileURLWithPath: "/Applications/Safarier.app")
+        let target = C.resolveExternalApp(
+            for: claudeURL,
+            appURLResolver: { _ in fakeAppURL },
+            currentBundleURL: selfAppURL
+        )
+        XCTAssertEqual(target?.appURL, fakeAppURL)
+        XCTAssertFalse(target?.displayName.isEmpty ?? true)
+
+        XCTAssertNil(
+            C.resolveExternalApp(for: claudeURL, appURLResolver: { _ in selfAppURL }, currentBundleURL: selfAppURL),
+            "协议解析回 Safarier 自身时必须拒绝，防止自循环"
+        )
+        XCTAssertNil(
+            C.resolveExternalApp(for: try XCTUnwrap(URL(string: "file:///tmp/demo.html")), appURLResolver: { _ in fakeAppURL }, currentBundleURL: selfAppURL),
+            "file:// 不得走外部应用解析"
+        )
+
+        let confirmAlert = C.makeExternalAppAlert(
+            url: claudeURL,
+            sourceHost: "example.invalid",
+            target: C.ExternalAppTarget(appURL: fakeAppURL, displayName: "Claude")
+        )
+        XCTAssertTrue(confirmAlert.messageText.contains("example.invalid"))
+        XCTAssertTrue(confirmAlert.messageText.contains("Claude"))
+        XCTAssertTrue(confirmAlert.informativeText.contains("claude://"))
+        XCTAssertFalse(confirmAlert.informativeText.contains("top-secret"), "确认弹窗不得回显 query 令牌")
+        XCTAssertFalse(confirmAlert.informativeText.contains("frag-secret"), "确认弹窗不得回显 fragment 令牌")
+        XCTAssertEqual(confirmAlert.buttons.count, 2)
+
+        let missingAlert = C.makeExternalAppAlert(url: claudeURL, sourceHost: "example.invalid", target: nil)
+        XCTAssertTrue(missingAlert.messageText.contains("claude://"))
+        XCTAssertFalse(missingAlert.messageText.contains("frag-secret"))
+        XCTAssertEqual(missingAlert.buttons.count, 1)
+    }
+
+    /// 真实网页通过 JS 重定向到自定义协议（如 claude://）：应拦截并询问用户，保留原页面且不显示「无法打开页面」出错页。
+    func testExternalAppNavigationInterceptsMainFrameAndPreventsErrorPage() throws {
+        let html = """
+        <!doctype html><html><head><meta charset="utf-8"><title>Magic Link</title></head>
+        <body><p>Opening app…</p>
+        <script>setTimeout(function(){ window.location.href = 'claude://example.invalid/magic-link#secret-token'; }, 50);</script>
+        </body></html>
+        """
+        let server = try LoopbackHTTPServer(routes: [
+            "/magic-link": .init(status: 200, headers: ["Content-Type": "text/html; charset=utf-8"], body: html),
+        ])
+        defer { server.stop() }
+        XCTAssertTrue(spin(until: { server.port != nil }))
+        let port = try XCTUnwrap(server.port)
+
+        let controller = session.openWindow(url: nil)
+        defer { controller.window.close() }
+
+        let fakeAppURL = URL(fileURLWithPath: "/Applications/FakeDesktopApp.app")
+        let target = BrowserWindowController.ExternalAppTarget(appURL: fakeAppURL, displayName: "Claude")
+        controller.externalAppResolver = { url in
+            url.scheme?.lowercased() == "claude" ? target : nil
+        }
+
+        var presented: [(url: URL, sourceHost: String?, target: BrowserWindowController.ExternalAppTarget?)] = []
+        var opened: [(URL, URL)] = []
+        var pendingDecision: ((Bool) -> Void)?
+        controller.externalAppConfirmationPresenter = { url, sourceHost, resolved, completion in
+            presented.append((url, sourceHost, resolved))
+            pendingDecision = completion
+        }
+        controller.externalAppOpener = { url, appURL in
+            opened.append((url, appURL))
+        }
+
+        let startURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/magic-link"))
+        controller.openURL(startURL)
+
+        XCTAssertTrue(spin(until: { !presented.isEmpty }, timeout: 15), "应拦截自定义协议跳转并弹出外部应用确认")
+        XCTAssertEqual(presented.count, 1)
+        XCTAssertEqual(presented[0].url.scheme, "claude")
+        XCTAssertEqual(presented[0].sourceHost, "127.0.0.1")
+        XCTAssertEqual(presented[0].target, target)
+        XCTAssertNil(controller.failedURL, "取消外部协议加载后不得渲染出错页")
+        XCTAssertNotEqual(controller.webView.title, "无法打开页面")
+        XCTAssertEqual(controller.webView.title, "Magic Link", "原页面内容应保持完整")
+
+        // 防堆叠：确认框未关闭期间重复触发外部协议应直接丢弃。
+        let secondURL = try XCTUnwrap(URL(string: "claude://example.invalid/second"))
+        controller.handleExternalAppURL(secondURL, sourceHost: "127.0.0.1", isSubframe: false)
+        XCTAssertEqual(presented.count, 1, "已有确认框时不得堆叠第二个确认框")
+
+        // 模拟用户点击「允许」后拉起目标应用。
+        pendingDecision?(true)
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(opened[0].0.scheme, "claude")
+        XCTAssertEqual(opened[0].1, fakeAppURL)
+        XCTAssertFalse(controller.isPresentingExternalAppConfirmation)
+
+        // 用户拒绝时不拉起目标应用。
+        controller.externalAppConfirmationPresenter = { url, sourceHost, resolved, completion in
+            presented.append((url, sourceHost, resolved))
+            completion(false)
+        }
+        controller.openURL(secondURL)
+        XCTAssertEqual(presented.count, 2)
+        XCTAssertEqual(opened.count, 1, "用户取消后不得打开外部应用")
+    }
+
+    func testExternalAppMissingHandlerSubframeIsSilentAndMainFramePrompts() throws {
+        let controller = session.openWindow(url: nil)
+        defer { controller.window.close() }
+
+        controller.externalAppResolver = { _ in nil }
+        var presented: [(URL, BrowserWindowController.ExternalAppTarget?)] = []
+        controller.externalAppConfirmationPresenter = { url, _, target, completion in
+            presented.append((url, target))
+            completion(false)
+        }
+
+        let probeURL = try XCTUnwrap(URL(string: "unknown-app://example.invalid/check"))
+        controller.handleExternalAppURL(probeURL, sourceHost: "example.invalid", isSubframe: true)
+        XCTAssertTrue(presented.isEmpty, "隐藏子框架探测未安装协议时应静默忽略，不打扰用户")
+
+        controller.handleExternalAppURL(probeURL, sourceHost: "example.invalid", isSubframe: false)
+        XCTAssertEqual(presented.count, 1, "主框架或用户主动触发未安装协议时应给出明确提示")
+        XCTAssertNil(presented[0].1)
+    }
 }
 
 /// 只监听 127.0.0.1 的极简 HTTP 服务：按路径（不含 query）返回固定响应，每个连接只答一次。测试用，不出本机。

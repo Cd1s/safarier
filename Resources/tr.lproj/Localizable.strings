@@ -1002,3 +1002,8 @@
 "在系统 Safari 中打开当前页面？" = "Bu sayfa sistem Safari'sinde açılsın mı?";
 "Apple Pay 需要 Apple 的支付授权，Safarier 内无法完成支付。系统 Safari 不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态，网站会看到你的真实网络。" = "Apple Pay için Apple'ın ödeme yetkisi gerekir; Safarier içinde ödeme yapılamaz. Sistem Safari bu ortamın proxy, saat dilimi ve dil ayarlarını kullanmaz, çerezlerini ve oturumlarını paylaşmaz; siteler gerçek ağınızı görür.";
 "在 Safari 中打开" = "Safari'de Aç";
+"允许「%@」打开「%@」吗？" = "“%@”, “%@” uygulamasını açsın mı?";
+"要在「%@」中打开此链接吗？" = "Bu bağlantı “%@” içinde açılsın mı?";
+"将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。" = "Harici “%@” protokolü ile “%@” uygulaması açılacak. Harici uygulamalar bu ortamın proxy, saat dilimi ve dil ayarlarını kullanmaz, çerezlerini ve oturumlarını paylaşmaz.";
+"没有可打开「%@」链接的应用" = "“%@” Bağlantılarını Açabilecek Uygulama Yok";
+"本机未安装可处理此协议的应用程序，原页面已保留。" = "Bu Mac'te bu URL protokolünü işleyecek bir uygulama yüklü değil. Mevcut sayfa korundu.";

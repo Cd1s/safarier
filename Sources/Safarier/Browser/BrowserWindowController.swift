@@ -53,12 +53,27 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var historyPage: HistoryPageView?
     /// 当前标签正显示历史记录（盖在网页上，下面的网页保留）。
     private(set) var showingHistory = false
-    /// 正在显示的关闭确认 / 清除历史确认 / 添加启动页签表单（测试用）。
+    /// 正在显示的关闭确认 / 清除历史确认 / 外部应用打开确认 / 添加启动页签表单（测试用）。
     private(set) var closeConfirmation: NSAlert?
     private(set) var clearHistoryConfirmation: NSAlert?
+    private(set) var externalAppConfirmation: NSAlert?
+    private(set) var isPresentingExternalAppConfirmation = false
     private(set) var addStartupTabSheet: AddStartupTabSheetController?
     private(set) var startupTabToast: StartupTabToastView?
     private var toastDismissWorkItem: DispatchWorkItem?
+    /// 可注入的外部应用解析与拉起回调（单测使用，避免依赖本机已安装应用或真实唤起外部程序）。
+    var externalAppResolver: (URL) -> ExternalAppTarget? = { BrowserWindowController.resolveExternalApp(for: $0) }
+    var externalAppOpener: (URL, URL) -> Void = { url, appURL in
+        let schemeDisplay = BrowserWindowController.externalSchemeDisplay(for: url)
+        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            guard let error else { return }
+            let nsError = error as NSError
+            FileHandle.standardError.write(Data("[external-url] 打开外部协议 \(schemeDisplay) 失败：\(nsError.domain) \(nsError.code)\n".utf8))
+            DispatchQueue.main.async { NSSound.beep() }
+        }
+    }
+    /// 可注入的外部应用确认提示钩子（单测使用，避免卡在模态 NSAlert Sheet）。
+    var externalAppConfirmationPresenter: ((URL, String?, ExternalAppTarget?, @escaping (Bool) -> Void) -> Void)?
 
     struct NavigationDiagnostics: Equatable {
         /// 最近一次主框架响应的 HTTP 状态码；新导航开始时清空，非 HTTP 响应（about:、出错页）没有。
@@ -319,6 +334,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func openURL(_ url: URL) { open(url) }
 
     private func open(_ url: URL) {
+        if Self.isExternalAppURL(url) {
+            handleExternalAppURL(url, sourceHost: nil, isSubframe: false)
+            return
+        }
         hideHistory()
         clearPendingPageState()
         showingHome = false
@@ -1149,6 +1168,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let forcedBackground = self.webView.openNextInBackgroundTab
         self.webView.openNextAsWindow = false
         self.webView.openNextInBackgroundTab = false
+        if let targetURL = navigationAction.request.url, Self.isExternalAppURL(targetURL) {
+            let sourceHost = Self.externalRequestSourceHost(navigationAction: navigationAction, fallbackURL: displayURL ?? pendingNavigationURL)
+            Task { @MainActor [weak self] in
+                self?.handleExternalAppURL(targetURL, sourceHost: sourceHost, isSubframe: false)
+            }
+            return nil
+        }
         if forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil {
             let size = NSSize(
                 width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),
@@ -1255,6 +1281,17 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             decisionHandler(.download)
             return
         }
+        // 非浏览器内置协议（如 claude://、mailto:、zoommtg://）：立即取消 WebView 加载，
+        // 改为询问用户后交由本机注册的外部应用处理，避免 WKWebView 报 -1002 unsupported URL 覆盖当前页。
+        if let url = navigationAction.request.url, Self.isExternalAppURL(url) {
+            decisionHandler(.cancel)
+            let sourceHost = Self.externalRequestSourceHost(navigationAction: navigationAction, fallbackURL: displayURL ?? pendingNavigationURL)
+            let isSubframe = navigationAction.targetFrame?.isMainFrame == false
+            Task { @MainActor [weak self] in
+                self?.handleExternalAppURL(url, sourceHost: sourceHost, isSubframe: isSubframe)
+            }
+            return
+        }
         // ⌘点按 / 中键点按链接：后台新标签（加 ⇧ 切过去）；⌥点按：下载。和 Safari 一样。
         // 只管在本页里点的链接：新窗口 / 新标签的第一次载入也带着打开它的那次点击（右键菜单、⌘点按）的信息，不能再分流一次。
         let flags = navigationAction.modifierFlags
@@ -1294,6 +1331,128 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
         if targetIsMainFrame != false, flags.contains(.option) { return .download }
         return .allow
+    }
+
+    // MARK: - 外部应用协议跳转
+
+    /// 已解析的本机外部应用目标。
+    struct ExternalAppTarget: Equatable {
+        let appURL: URL
+        let displayName: String
+    }
+
+    /// 浏览器自身或 WebKit 原生处理的协议集合，绝不转交系统外部应用（特别是 `file:`，防止网页触发打开本地文件）。
+    private static let internalWebSchemes: Set<String> = [
+        "http",
+        "https",
+        "about",
+        "file",
+        "data",
+        "blob",
+        "javascript",
+        "webkit-extension",
+    ]
+
+    /// 判断 `url` 是否为应由本机外部应用处理的自定义协议（如 `claude://`、`mailto:`、`zoommtg://`）。
+    static func isExternalAppURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
+        if internalWebSchemes.contains(scheme) { return false }
+        if WKWebView.handlesURLScheme(scheme) { return false }
+        return true
+    }
+
+    /// 查询可处理该自定义协议的本机外部应用；若解析回 Safarier 自身则拒绝，防止拉起死循环。
+    static func resolveExternalApp(
+        for url: URL,
+        appURLResolver: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) },
+        currentBundleURL: URL = Bundle.main.bundleURL
+    ) -> ExternalAppTarget? {
+        guard isExternalAppURL(url), let appURL = appURLResolver(url) else { return nil }
+        let resolvedApp = appURL.standardizedFileURL.resolvingSymlinksInPath()
+        let selfApp = currentBundleURL.standardizedFileURL.resolvingSymlinksInPath()
+        guard resolvedApp != selfApp else { return nil }
+        let bundle = Bundle(url: appURL)
+        let bundleNames = [
+            bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+            bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String,
+            FileManager.default.displayName(atPath: appURL.path),
+            appURL.deletingPathExtension().lastPathComponent,
+        ]
+        let displayName = bundleNames
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? appURL.lastPathComponent
+        return ExternalAppTarget(appURL: appURL, displayName: displayName)
+    }
+
+    /// 格式化协议展示文本（如 `claude://`、`mailto:`），只暴露协议名，绝不包含路径、查询参数或令牌。
+    static func externalSchemeDisplay(for url: URL) -> String {
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return "" }
+        return url.absoluteString.lowercased().hasPrefix("\(scheme)://") ? "\(scheme)://" : "\(scheme):"
+    }
+
+    /// 提取触发外部协议跳转的来源域名（优先安全源域名，其次来源帧 URL，最后兜底当前/待加载地址）。
+    static func externalRequestSourceHost(navigationAction: WKNavigationAction, fallbackURL: URL?) -> String? {
+        let originHost = navigationAction.sourceFrame.securityOrigin.host
+        if !originHost.isEmpty { return originHost }
+        if let sourceHost = navigationAction.sourceFrame.request.url?.host, !sourceHost.isEmpty { return sourceHost }
+        if let fallbackHost = fallbackURL?.host, !fallbackHost.isEmpty { return fallbackHost }
+        return nil
+    }
+
+    /// 构建外部应用确认 / 缺失提示弹窗（纯展示文案，不回显链接中的敏感查询参数或令牌）。
+    static func makeExternalAppAlert(url: URL, sourceHost: String?, target: ExternalAppTarget?) -> NSAlert {
+        let alert = NSAlert()
+        let scheme = externalSchemeDisplay(for: url)
+        if let target {
+            if let sourceHost, !sourceHost.isEmpty {
+                alert.messageText = L10n.text("允许「%@」打开「%@」吗？", sourceHost, target.displayName)
+            } else {
+                alert.messageText = L10n.text("要在「%@」中打开此链接吗？", target.displayName)
+            }
+            alert.informativeText = L10n.text(
+                "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。",
+                scheme,
+                target.displayName
+            )
+            alert.addButton(withTitle: L10n.text("允许"))
+            alert.addButton(withTitle: L10n.text("取消"))
+        } else {
+            alert.messageText = L10n.text("没有可打开「%@」链接的应用", scheme)
+            alert.informativeText = L10n.text("本机未安装可处理此协议的应用程序，原页面已保留。")
+            alert.addButton(withTitle: L10n.text("好"))
+        }
+        return alert
+    }
+
+    /// 统一处理网页或地址栏触发的外部应用协议：
+    /// 同一窗口已有弹窗时丢弃重复触发防止堆叠；子框架探测未安装协议时静默忽略以免干扰原页面。
+    func handleExternalAppURL(_ url: URL, sourceHost: String?, isSubframe: Bool) {
+        guard Self.isExternalAppURL(url) else { return }
+        guard !isPresentingExternalAppConfirmation, externalAppConfirmation == nil, window.attachedSheet == nil else { return }
+        let target = externalAppResolver(url)
+        if target == nil, isSubframe { return }
+
+        if let presenter = externalAppConfirmationPresenter {
+            isPresentingExternalAppConfirmation = true
+            presenter(url, sourceHost, target) { [weak self] allowed in
+                guard let self else { return }
+                self.isPresentingExternalAppConfirmation = false
+                guard allowed, let target else { return }
+                self.externalAppOpener(url, target.appURL)
+            }
+            return
+        }
+
+        let alert = Self.makeExternalAppAlert(url: url, sourceHost: sourceHost, target: target)
+        isPresentingExternalAppConfirmation = true
+        externalAppConfirmation = alert
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.isPresentingExternalAppConfirmation = false
+            self.externalAppConfirmation = nil
+            guard let target, response == .alertFirstButtonReturn else { return }
+            self.externalAppOpener(url, target.appURL)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {

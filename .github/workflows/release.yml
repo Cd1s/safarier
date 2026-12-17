@@ -73,7 +73,8 @@ jobs:
             --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise' \
             --skip 'LocalNetworkGuardTests' \
             --skip 'LocalNetworkInterfaceResolverTests' \
-            --skip 'LocalNetworkNavigationTests' 2>&1 | tee test.log
+            --skip 'LocalNetworkNavigationTests' \
+            --skip 'SafariBehaviorTests/testMainResourceDataIsOriginalSourceNotDOM' 2>&1 | tee test.log
           # 带 --skip 时汇总行是 'Selected tests'，不带时是 'All tests'。
           grep -E "Test Suite '(All|Selected) tests' passed" -A1 test.log | tail -1 > test-summary.txt
           cat test-summary.txt

@@ -124,10 +124,28 @@ public final class DataStoreManager {
         }
     }
 
-    /// 删除该 profile 的持久数据。
+    /// 删除该 profile 的持久数据：网站数据存储，以及扩展的存储（storage.local、状态、规则）。
     public func removePersistentData(for profileID: UUID) async throws {
         Self.ensureWebKitInitialized()
         try await WKWebsiteDataStore.remove(forIdentifier: profileID)
+        do {
+            try FileManager.default.removeItem(at: Self.extensionStorageDirectory(for: profileID))
+        } catch CocoaError.fileNoSuchFile {
+            // 这个环境没有用过扩展。
+        }
+    }
+
+    /// 环境的扩展存储目录（`WKWebExtensionController.Configuration(identifier:)`）。路径规则照 WebKit 的
+    /// WebExtensionControllerConfiguration::createStorageDirectoryPath（非沙盒进程）：
+    /// ~/Library/WebKit/<主 Bundle 标识，没有时用进程名>/WebExtensions/<大写的环境 ID>。
+    public static func extensionStorageDirectory(for profileID: UUID) -> URL {
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let app = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        return library
+            .appendingPathComponent("WebKit", isDirectory: true)
+            .appendingPathComponent(app, isDirectory: true)
+            .appendingPathComponent("WebExtensions", isDirectory: true)
+            .appendingPathComponent(profileID.uuidString.uppercased(), isDirectory: true)
     }
 
     /// 将解析好的 Cookie 写入持久 profile 的 `WKHTTPCookieStore`。

@@ -81,6 +81,16 @@ public final class RecordRepository<Record: ValidatableRecord>: @unchecked Senda
         }
     }
 
+    /// 一次修改多条记录（同一把文件锁内读取、修改、校验并保存）；修改或校验失败不写回。
+    @discardableResult
+    public func mutateAll<T>(_ body: (inout [Record]) throws -> T) throws -> T {
+        try mutate { records in
+            let result = try body(&records)
+            for record in records { try record.validate() }
+            return result
+        }
+    }
+
     /// 在同一把文件锁内完成读取、修改和保存；修改失败不写回。
     /// JSON 原子替换会改变 inode，因此锁独立文件，且不在解锁后删除它。
     private func mutate<T>(_ body: (inout [Record]) throws -> T) throws -> T {

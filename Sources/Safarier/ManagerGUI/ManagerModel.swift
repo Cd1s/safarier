@@ -71,6 +71,7 @@ final class ManagerModel: ObservableObject {
         case purgeProfile(Profile)
         case deleteSubscription(Subscription)
         case deleteProxy(ProxySettings)
+        case removeExtension(SafarierExtensionRecord)
     }
 
     struct Message: Identifiable {
@@ -96,6 +97,8 @@ final class ManagerModel: ObservableObject {
     @Published var localNetworkSnapshot: NetworkStateSnapshot = NetworkStateSnapshot()
     @Published var isRefreshingLocalNetworks = false
     @Published var localNetworkExitIPs: [String: LocalNetworkExitIPState] = [:]
+    /// 已安装的扩展（所有环境共用一份文件，每个环境单独启用）。
+    @Published private(set) var extensions: [SafarierExtensionRecord] = []
     @Published private(set) var running: Set<UUID> = []
     @Published private(set) var starting: Set<UUID> = []
     /// 正在拉取的订阅。
@@ -236,6 +239,8 @@ final class ManagerModel: ObservableObject {
                 }
                 self.subscriptions = subscriptions
             }
+            let extensions = try workspace.extensionRecords()
+            if extensions != self.extensions { self.extensions = extensions }
         } catch {
             report(L10n.text("读取数据失败"), error)
         }
@@ -768,7 +773,14 @@ final class ManagerModel: ObservableObject {
         let name = Profile.duplicateName(for: profile.name, existing: Set(profiles.map(\.name)))
         let copy = profile.duplicated(name: name)
         do {
-            try workspace.profiles.insert(copy)
+            // 先给新 ID 写好扩展关联再发布环境：任一步失败都不会出现设置没复制全的环境（指向不存在环境的关联不起作用）。
+            try workspace.copyExtensionEnablement(from: profile.id, to: copy.id)
+            do {
+                try workspace.profiles.insert(copy)
+            } catch {
+                try? workspace.forgetExtensions(for: copy.id)
+                throw error
+            }
         } catch {
             report(L10n.text("复制「%@」失败", profile.name), error)
             return nil
@@ -790,6 +802,8 @@ final class ManagerModel: ObservableObject {
                 }
                 try workspace.profiles.delete(id: profile.id)
                 workspace.removeRunnerArtifacts(for: profile.id)
+                // 环境已经删掉：清理扩展里的启用记录失败也不影响结果，遗留的 ID 不会再匹配任何环境。
+                try? workspace.forgetExtensions(for: profile.id)
                 reload()
             } catch {
                 report(L10n.text("删除「%@」失败", profile.name), error)
@@ -915,6 +929,63 @@ final class ManagerModel: ObservableObject {
             reload()
         } catch {
             report(L10n.text("删除订阅「%@」失败", subscription.name), error)
+        }
+    }
+
+    // MARK: - 扩展
+
+    /// 启用且权限确认过（升级前启用、没确认过权限的记录显示为关闭，打开时重新确认）。
+    func isExtension(_ record: SafarierExtensionRecord, enabledFor profileID: UUID) -> Bool {
+        workspace.isExtensionEnabled(record, for: profileID)
+    }
+
+    func extensionPermissions(_ record: SafarierExtensionRecord) -> ExtensionPermissionSummary {
+        (try? workspace.extensionPermissions(for: record)) ?? ExtensionPermissionSummary(permissions: [], hosts: [], optional: [])
+    }
+
+    /// `summary` 是界面上让用户确认过的那一份权限。运行中的环境下次启动时生效。
+    func enableExtension(_ record: SafarierExtensionRecord, for profile: Profile, consentedTo summary: ExtensionPermissionSummary) {
+        do {
+            try workspace.enableExtension(record.id, for: profile.id, consentedTo: summary)
+        } catch {
+            report(L10n.text("启用「%@」失败", record.name), error)
+        }
+        reload()
+    }
+
+    func disableExtension(_ record: SafarierExtensionRecord, for profile: Profile) {
+        do {
+            try workspace.disableExtension(record.id, for: profile.id)
+        } catch {
+            report(L10n.text("停用「%@」失败", record.name), error)
+        }
+        reload()
+    }
+
+    /// 从所有环境删除扩展和它的文件；各环境里的扩展数据在环境下次启动时清除。
+    func removeExtension(_ record: SafarierExtensionRecord) {
+        do {
+            try workspace.removeExtension(id: record.id)
+        } catch {
+            report(L10n.text("删除「%@」失败", record.name), error)
+        }
+        reload()
+    }
+
+    /// 本机 App 自带、还没安装的 Safari 扩展。
+    func notInstalled(_ found: [InstalledSafariExtension]) -> [InstalledSafariExtension] {
+        found.filter { !workspace.isInstalled($0, among: extensions) }
+    }
+
+    /// 安装后返回记录，由界面接着询问是否在当前环境启用。
+    func installExtension(from url: URL) -> SafarierExtensionRecord? {
+        do {
+            let record = try workspace.importExtension(from: url)
+            reload()
+            return record
+        } catch {
+            report(L10n.text("安装扩展失败"), error)
+            return nil
         }
     }
 

@@ -1,5 +1,5 @@
 cask "safarier" do
-  version "1.6.1"
+  version "1.7.0"
 
   on_arm do
     sha256 "6598a0ce4abc15cef3a5a3fa12be8d2a7407f8e8f23ed1b92f417840c57d3830"

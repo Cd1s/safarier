@@ -20,8 +20,9 @@ final class WebExtensionWorkspaceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.extensionsDirectory.appendingPathComponent(record.id.uuidString).appendingPathComponent("manifest.json").path))
         XCTAssertTrue(try workspace.enabledExtensions(for: profileID).isEmpty)
 
-        try workspace.enableExtension(record.id, for: profileID)
-        XCTAssertEqual(try workspace.enabledExtensions(for: profileID), [record.withProfile(profileID)])
+        let summary = try workspace.extensionPermissions(for: record)
+        try workspace.enableExtension(record.id, for: profileID, consentedTo: summary)
+        XCTAssertEqual(try workspace.enabledExtensions(for: profileID), [record.withProfile(profileID, consent: summary)])
         try workspace.disableExtension(record.id, for: profileID)
         XCTAssertTrue(try workspace.enabledExtensions(for: profileID).isEmpty)
         XCTAssertEqual(try workspace.removeExtension(name: "example tools"), record)
@@ -76,9 +77,10 @@ final class WebExtensionWorkspaceTests: XCTestCase {
 }
 
 private extension SafarierExtensionRecord {
-    func withProfile(_ profileID: UUID) -> SafarierExtensionRecord {
+    func withProfile(_ profileID: UUID, consent: ExtensionPermissionSummary) -> SafarierExtensionRecord {
         var copy = self
         copy.enabledProfileIDs.insert(profileID)
+        copy.consents[profileID.uuidString] = consent.fingerprint
         return copy
     }
 }

@@ -1158,3 +1158,15 @@
 "允许在临时无痕环境运行" = "Allow in Ephemeral/Private Profiles";
 "更多扩展操作" = "More extension actions";
 "已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and extensions, and refreshed the page.";
+"搜索环境、账号或备注" = "Search profiles, accounts, or notes";
+"没有匹配的环境" = "No matching profiles";
+"在当前环境启用「%@」？" = "Enable “%@” in this profile?";
+"扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。" = "The extension will receive the permissions declared in its manifest. You can disable it later in the Userscripts & Extensions panel.";
+"已安装并启用扩展：%@" = "Installed and enabled extension: %@";
+"已原地更新油猴脚本 %@（%@ → %@，%@）" = "Updated userscript %@ (%@ → %@, %@)";
+"已原地更新油猴脚本 %@ %@（%@）" = "Updated userscript %@ %@ (%@)";
+"此次原地更新影响 %lld 个已启用环境：%@" = "This in-place update affects %lld enabled profiles: %@";
+"已通知 %lld 个运行中环境重载脚本：%@" = "Notified %lld running profiles to reload scripts: %@";
+"警告：以下运行中环境重载脚本失败，请手动执行 reload-scripts：%@" = "Warning: failed to reload scripts in the following profiles; run reload-scripts manually: %@";
+"扩展同步失败" = "Extension sync failed";
+"配置已保存，但运行中环境的扩展同步未完全生效，可能需要重启对应环境：\n%@" = "Configuration saved, but some running profiles did not apply extension changes. Restart the affected profiles if needed:\n%@";

@@ -115,6 +115,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
 
     private let workspace: SafarierWorkspace
     private let profileID: UUID
+    private let profileIsEphemeral: Bool
     public private(set) var contexts: [UUID: WKWebExtensionContext] = [:]
     private var loadedSnapshots: [UUID: LoadedSnapshot] = [:]
     private var operationGenerations: [UUID: UInt64] = [:]
@@ -126,10 +127,11 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
     private var loadTask: Task<Void, Never>?
     private let defaultDelegate = DefaultWebExtensionControllerDelegate()
 
-    init(controller: WKWebExtensionController, workspace: SafarierWorkspace, profileID: UUID, records: [SafarierExtensionRecord]) {
+    init(controller: WKWebExtensionController, workspace: SafarierWorkspace, profileID: UUID, profileIsEphemeral: Bool = false, records: [SafarierExtensionRecord]) {
         self.controller = controller
         self.workspace = workspace
         self.profileID = profileID
+        self.profileIsEphemeral = profileIsEphemeral
         if controller.delegate == nil {
             controller.delegate = defaultDelegate
         }
@@ -533,7 +535,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
 
             let context = WKWebExtensionContext(for: extensionObject)
             context.isInspectable = inspectable
-            context.hasAccessToPrivateData = record.allowInPrivateBrowsing
+            context.hasAccessToPrivateData = record.allowInPrivateBrowsing || profileIsEphemeral
 
             // 仅显式授予 manifest 中声明的必需 API 权限与必需网站权限匹配模式；
             // 严禁使用 allRequestedMatchPatterns（其包含 externally_connectable），也不默认授予 optional_* 或私有浏览数据访问。
@@ -557,6 +559,17 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             )
             grantedPermissionCounts[record.id] = permissions.count
             grantedMatchPatternCounts[record.id] = matchPatterns.count
+            if extensionObject.hasBackgroundContent {
+                let backgroundError = await withCheckedContinuation { continuation in
+                    context.loadBackgroundContent { continuation.resume(returning: $0) }
+                }
+                if let backgroundError {
+                    let detail = Self.describe(backgroundError)
+                    states[record.id] = .failed("background: " + detail)
+                    Self.log("failed background (record.name) v\(record.version): \(detail)")
+                    return .failed("background: " + detail)
+                }
+            }
             states[record.id] = .loaded
             Self.log("loaded \(record.name) v\(record.version) (mv\(Int(record.manifestVersion))): granted \(permissions.count) required permission(s), \(matchPatterns.count) required match pattern(s), privateData=\(record.allowInPrivateBrowsing)")
             return .loaded
@@ -645,7 +658,7 @@ public enum WebExtensionSupport {
         }
         let controller = WKWebExtensionController()
         configuration.webExtensionController = controller
-        let runtime = WebExtensionRuntime(controller: controller, workspace: workspace, profileID: profile.id, records: records)
+        let runtime = WebExtensionRuntime(controller: controller, workspace: workspace, profileID: profile.id, profileIsEphemeral: profile.mode == .ephemeral, records: records)
         runtime.start()
         let state: CapabilityState = records.isEmpty
             ? .notRequested

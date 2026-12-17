@@ -549,7 +549,11 @@ final class AgentBridgeServer {
         let active = session.frontmostController
         return session.openControllers.enumerated().map { idx, controller in
             let title = controller.webView.title?.isEmpty == false ? controller.webView.title! : controller.window.title
-            let url = controller.displayURL?.absoluteString ?? controller.webView.url?.absoluteString ?? "about:blank"
+            let displayURL = controller.displayURL ?? controller.webView.url
+            let candidate = (controller.requestedURL?.scheme?.lowercased() == "about" && displayURL?.scheme?.lowercased() == "about")
+                ? controller.requestedURL
+                : displayURL
+            let url = candidate?.absoluteString ?? "about:blank"
             return AgentTabInfo(index: idx + 1, title: title, url: url, isActive: controller === active)
         }
     }

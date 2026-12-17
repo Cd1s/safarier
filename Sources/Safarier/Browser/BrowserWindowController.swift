@@ -38,6 +38,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private var privacyReportPopover: NSPopover?
     /// 后台恢复标签尚未加载时的待载入网址：切换激活或刷新时才真正触发 webView.load。
     private(set) var deferredURL: URL?
+    /// URL requested by the browser before WebKit normalizes special about: URLs.
+    private(set) var requestedURL: URL?
     /// 记录最近已知的多标签 tabGroup（由 BrowserSession 统一维护），避免 AppKit 在 windowWillClose 前拆离造成误判。
     private(set) weak var knownTabGroup: NSWindowTabGroup?
     private var userScriptsPopover: NSPopover?
@@ -314,6 +316,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     @discardableResult
     func load(_ url: URL?, initiator: BrowserSession.NavigationInitiator = .browser) -> Bool {
         clearPendingPageState()
+        requestedURL = url
         guard let url else {
             updateState()
             wantsAddressFocus = true
@@ -331,6 +334,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 为整窗恢复中的后台标签预置目标网址：暂不发起网络加载，但立刻显示域名与地址栏，也不构建起始页。
     func prepareDeferredLoad(_ url: URL) {
+        requestedURL = url
         deferredURL = url
         failedURL = nil
         showingHome = false
@@ -361,6 +365,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func openURL(_ url: URL) { open(url) }
 
     private func open(_ url: URL) {
+        requestedURL = url
         if Self.isExternalAppURL(url) {
             handleExternalAppURL(url, sourceHost: nil, isSubframe: false)
             return

@@ -306,11 +306,15 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     }
 
     /// 新窗口。`configuration` 来自网页的 window.open（必须用它，opener 关系才在）；`contentSize` 是弹窗要求的尺寸。
+    /// `extensionPage` 是扩展打开自己页面时用的配置（见 `WebExtensionBridge.pageConfiguration`），照常载入 `url`。
     @discardableResult
-    func openWindow(url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, contentSize: NSSize? = nil, background: Bool = false, initiator: NavigationInitiator = .browser) -> BrowserWindowController {
+    func openWindow(
+        url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, extensionPage: WKWebViewConfiguration? = nil,
+        contentSize: NSSize? = nil, background: Bool = false, initiator: NavigationInitiator = .browser
+    ) -> BrowserWindowController {
         // 级联的参照窗口要在新窗口建出来之前取；当前是源代码窗口时退回最前面的浏览窗口，一个都没有就居中。
         let anchor = (keyController ?? frontmostController)?.window
-        let controller = makeController(configuration: popupConfiguration, contentSize: contentSize ?? newWindowContentSize())
+        let controller = makeController(configuration: popupConfiguration, extensionPage: extensionPage, contentSize: contentSize ?? newWindowContentSize())
         if let anchor {
             controller.window.setFrameTopLeftPoint(anchor.cascadeTopLeft(from: NSPoint(x: anchor.frame.minX, y: anchor.frame.maxY)))
         } else {
@@ -332,13 +336,16 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 在 `host` 所在窗口里加一个标签。`background` 为 true 时不切过去（⌘点按链接）。
     @discardableResult
-    func openTab(in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false, initiator: NavigationInitiator = .browser) -> BrowserWindowController {
+    func openTab(
+        in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil,
+        extensionPage: WKWebViewConfiguration? = nil, background: Bool = false, initiator: NavigationInitiator = .browser
+    ) -> BrowserWindowController {
         guard let host else {
-            let controller = openWindow(url: nil, configuration: popupConfiguration, background: background)
+            let controller = openWindow(url: nil, configuration: popupConfiguration, extensionPage: extensionPage, background: background)
             _ = controller.load(url, initiator: initiator)
             return controller
         }
-        let controller = makeController(configuration: popupConfiguration, contentSize: host.window.contentLayoutRect.size)
+        let controller = makeController(configuration: popupConfiguration, extensionPage: extensionPage, contentSize: host.window.contentLayoutRect.size)
         attachTab(controller, after: host)
         // 显式设选中的标签：后台打开时留在原标签，前台打开时切到新标签。
         host.window.tabGroup?.selectedWindow = background ? host.window : controller.window
@@ -356,6 +363,21 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         return controller
     }
 
+    /// 扩展页面的标签要去普通网页：WebKit 要求换成普通配置的 web view，这里在它后面开普通标签载入，再关掉扩展页，
+    /// 用户看到的是原位置换了页面（扩展看到的是关掉一个标签、新开一个）。
+    func replaceTab(_ tab: BrowserWindowController, url: URL, initiator: NavigationInitiator) {
+        let selected = tab.window.tabGroup?.selectedWindow ?? tab.window
+        let wasKey = tab.window.isKeyWindow
+        let replacement = makeController(configuration: nil, contentSize: tab.window.contentLayoutRect.size)
+        attachTab(replacement, after: tab)
+        // 只顶替原标签：它选中时选中新标签，否则留在用户当前的标签；不把没有焦点的窗口提到前面。
+        replacement.window.tabGroup?.selectedWindow = selected === tab.window ? replacement.window : selected
+        if wasKey { replacement.window.makeKeyAndOrderFront(nil) }
+        registerExtensionController(replacement, activate: selected === tab.window)
+        show(replacement, url: url, popup: false, background: selected !== tab.window, initiator: initiator)
+        tab.window.close()
+    }
+
     /// 网页打开的视图（window.open、target=_blank、右键「在新标签页 / 新窗口中打开」）由 WebKit 自己载入：
     /// 不显示起始页，也不把焦点交给地址栏（否则地址栏停在空白编辑状态，后台标签切过去时还会被抢焦点）。
     private func show(_ controller: BrowserWindowController, url: URL?, popup: Bool, background: Bool, initiator: NavigationInitiator = .browser) {
@@ -364,9 +386,12 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         if !background { controller.window.makeFirstResponder(controller.webView) }
     }
 
-    private func makeController(configuration popupConfiguration: WKWebViewConfiguration?, contentSize: NSSize) -> BrowserWindowController {
-        let webView = makeWebView(configuration: popupConfiguration)
+    private func makeController(
+        configuration popupConfiguration: WKWebViewConfiguration?, extensionPage: WKWebViewConfiguration? = nil, contentSize: NSSize
+    ) -> BrowserWindowController {
+        let webView = makeWebView(configuration: popupConfiguration, extensionPage: extensionPage)
         let controller = BrowserWindowController(session: self, webView: webView, contentSize: contentSize, isPopup: popupConfiguration != nil)
+        controller.isExtensionPage = extensionPage != nil
         if let deviceSimulation {
             let state = deviceSimulation.apply(to: webView)
             if deviceSimulationState == nil {
@@ -383,10 +408,13 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         return controller
     }
 
-    private func makeWebView(configuration popupConfiguration: WKWebViewConfiguration?) -> BrowserWebView {
+    private func makeWebView(configuration popupConfiguration: WKWebViewConfiguration?, extensionPage: WKWebViewConfiguration?) -> BrowserWebView {
         // 网页打开的视图必须原样用 WebKit 交来的配置（window.opener 在里面），只在它上面补齐页面级设置。
+        // 扩展页面的配置由 WebKit 从本环境的配置复制而来，不用再补。
         if let popupConfiguration { alignPopupConfiguration(popupConfiguration) }
-        let webView = BrowserWebView(frame: NSRect(origin: .zero, size: Self.defaultContentSize), configuration: popupConfiguration ?? configuration)
+        let webView = BrowserWebView(
+            frame: NSRect(origin: .zero, size: Self.defaultContentSize), configuration: popupConfiguration ?? extensionPage ?? configuration
+        )
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         webView.isInspectable = inspectable

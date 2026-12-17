@@ -535,11 +535,13 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
 
             let context = WKWebExtensionContext(for: extensionObject)
             context.isInspectable = inspectable
-            context.hasAccessToPrivateData = record.allowInPrivateBrowsing || profileIsEphemeral
+            let requestedPermissions = extensionObject.requestedPermissions
+            let privateDataForTabs = profileIsEphemeral && requestedPermissions.contains(WKWebExtension.Permission(rawValue: "tabs"))
+            context.hasAccessToPrivateData = record.allowInPrivateBrowsing || privateDataForTabs
 
             // 仅显式授予 manifest 中声明的必需 API 权限与必需网站权限匹配模式；
             // 严禁使用 allRequestedMatchPatterns（其包含 externally_connectable），也不默认授予 optional_* 或私有浏览数据访问。
-            let permissions = extensionObject.requestedPermissions
+            let permissions = requestedPermissions
             for permission in permissions {
                 context.setPermissionStatus(.grantedExplicitly, for: permission)
             }
@@ -656,7 +658,13 @@ public enum WebExtensionSupport {
         } catch {
             return (nil, .degraded("Extension metadata could not be read"))
         }
-        let controller = WKWebExtensionController()
+        let persistent = profile.mode == .persistent && configuration.websiteDataStore.isPersistent
+        let controllerConfiguration: WKWebExtensionController.Configuration = persistent
+            ? WKWebExtensionController.Configuration(identifier: profile.id)
+            : .nonPersistent()
+        controllerConfiguration.webViewConfiguration = configuration
+        controllerConfiguration.defaultWebsiteDataStore = configuration.websiteDataStore
+        let controller = WKWebExtensionController(configuration: controllerConfiguration)
         configuration.webExtensionController = controller
         let runtime = WebExtensionRuntime(controller: controller, workspace: workspace, profileID: profile.id, profileIsEphemeral: profile.mode == .ephemeral, records: records)
         runtime.start()

@@ -24,6 +24,10 @@ To uninstall an extension from all environments, click the trash button next to 
 
 Changes take effect the next time the environment launches. Extensions enabled from a running browser window load immediately when that window already has extensions. Environments with at least one extension show an **Extensions** toolbar button; choose an extension there to open its popup.
 
+Pages an extension opens itself in a tab or window, such as a pop-out popup, an unlock prompt or a password manager's passkey prompt, load in that environment like its popup. Going to a website from such a tab replaces it with an ordinary tab in the same place; a form such a page posts to a website is refused. These tabs are not kept in recently closed tabs, and opening an extension page any other way (typing its address or duplicating its tab) shows an error page.
+
+Passkeys stored in a password manager extension such as Bitwarden work: the extension answers the site itself. Passkeys from iCloud Keychain, Touch ID, security keys or a phone, including the extension's **Use your device or hardware key** option, do not: WebKit only lets an app use them for any website after Apple grants it the `com.apple.developer.web-browser.public-key-credential` entitlement, which Safarier does not have.
+
 ## Safari extensions from the Mac App Store
 
 Safari extensions are distributed inside apps, mostly through the Mac App Store. Safarier finds the ones included with apps in `/Applications`, `~/Applications` and their direct subfolders, so install the app first, then pick its extension in Safarier. Safarier copies the extension's files when you install it, which means:

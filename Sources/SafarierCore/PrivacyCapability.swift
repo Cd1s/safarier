@@ -35,8 +35,10 @@ public enum PrivacyFeature: String, CaseIterable, Codable, CodingKeyRepresentabl
     case fontAllowlist
     /// Native WebExtension controller and per-Profile extension contexts.
     case webExtensions
-    /// 拦截公网网页和扩展对本机、局域网地址的请求（这些地址不走环境代理，可被用来扫描端口）。
+    /// Content rules that block public pages and extensions from reaching the local network.
     case localNetworkGuard
+    /// Userscripts (.user.js) injected via WKUserScript with GM_* bridge.
+    case userScripts
 }
 
 public enum CapabilityState: Equatable, Codable, Sendable {

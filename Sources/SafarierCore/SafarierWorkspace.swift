@@ -38,9 +38,23 @@ public struct SafarierWorkspace: Sendable {
     /// Imports an unpacked extension directory or an app-extension bundle's Resources directory.
     /// The copied resource is addressed by a generated ID; the source path is never persisted.
     @discardableResult
-    public func importExtension(from source: URL) throws -> SafarierExtensionRecord {
+    public func importExtension(from source: URL, replaceExisting: Bool = false) throws -> SafarierExtensionRecord {
         let resourceRoot = try Self.extensionResourceRoot(source)
         let manifest = try ExtensionManifestInfo(resourceRoot: resourceRoot)
+        let records = try extensionRecords()
+        if let existing = records.first(where: { isSameExtension($0, as: manifest.name, rawName: manifest.rawName, version: manifest.version) }) {
+            guard replaceExisting else { throw WorkspaceError.extensionAlreadyInstalled(manifest.name) }
+            let destination = extensionsDirectory.appendingPathComponent(existing.id.uuidString, isDirectory: true)
+            let staging = extensionsDirectory.appendingPathComponent(".\(existing.id.uuidString).staging", isDirectory: true)
+            try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: staging)
+            try FileManager.default.copyItem(at: resourceRoot, to: staging)
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: staging, to: destination)
+            try sanitizeExtensionManifest(for: existing)
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
+            return existing
+        }
         let id = UUID()
         let destination = extensionsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
@@ -48,11 +62,7 @@ public struct SafarierWorkspace: Sendable {
         let record = SafarierExtensionRecord(id: id, name: manifest.name, version: manifest.version, manifestVersion: manifest.manifestVersion)
         do {
             try sanitizeExtensionManifest(for: record)
-            try extensionRepository.insert(record) { records in
-                if records.contains(where: { isSameExtension($0, as: manifest.name, rawName: manifest.rawName, version: manifest.version) }) {
-                    throw WorkspaceError.extensionAlreadyInstalled(manifest.name)
-                }
-            }
+            try extensionRepository.insert(record)
         } catch {
             try? FileManager.default.removeItem(at: destination)
             throw error
@@ -80,6 +90,19 @@ public struct SafarierWorkspace: Sendable {
         try mutateExtension(id) { record in
             record.enabledProfileIDs.insert(profileID)
             record.consents[profileID.uuidString] = summary.fingerprint
+        }
+    }
+
+    /// Compatibility overload used by the manager and CLI: enabling an extension records
+    /// the current manifest permissions as the user's consent.
+    public func enableExtension(_ id: UUID, for profileID: UUID) throws {
+        let record = try extensionRecord(matching: id.uuidString)
+        try enableExtension(id, for: profileID, consentedTo: try extensionPermissions(for: record))
+    }
+
+    public func setExtensionPrivateBrowsing(_ id: UUID, allowed: Bool) throws {
+        try mutateExtension(id) { record in
+            record.allowInPrivateBrowsing = allowed
         }
     }
 
@@ -392,14 +415,17 @@ public struct SafarierExtensionRecord: Codable, Equatable, Identifiable, Sendabl
     /// 每个环境里用户确认过的权限（环境 ID → `ExtensionPermissionSummary.fingerprint`）。
     /// 早期版本只记 `enabledProfileIDs`、从没让用户确认权限，这些记录在重新确认前不生效。
     public var consents: [String: String]
+    /// Whether this extension may access private/ephemeral profile data.
+    public var allowInPrivateBrowsing: Bool
 
-    public init(id: UUID = UUID(), name: String, version: String, manifestVersion: Double, enabledProfileIDs: Set<UUID> = [], consents: [String: String] = [:]) {
+    public init(id: UUID = UUID(), name: String, version: String, manifestVersion: Double, enabledProfileIDs: Set<UUID> = [], consents: [String: String] = [:], allowInPrivateBrowsing: Bool = false) {
         self.id = id
         self.name = name
         self.version = version
         self.manifestVersion = manifestVersion
         self.enabledProfileIDs = enabledProfileIDs
         self.consents = consents
+        self.allowInPrivateBrowsing = allowInPrivateBrowsing
     }
 
     public init(from decoder: Decoder) throws {
@@ -410,7 +436,12 @@ public struct SafarierExtensionRecord: Codable, Equatable, Identifiable, Sendabl
         manifestVersion = try container.decode(Double.self, forKey: .manifestVersion)
         enabledProfileIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .enabledProfileIDs) ?? []
         consents = try container.decodeIfPresent([String: String].self, forKey: .consents) ?? [:]
+        allowInPrivateBrowsing = try container.decodeIfPresent(Bool.self, forKey: .allowInPrivateBrowsing) ?? false
     }
 
     public func validate() throws {}
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, version, manifestVersion, enabledProfileIDs, consents, allowInPrivateBrowsing
+    }
 }

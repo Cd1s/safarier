@@ -71,7 +71,6 @@ final class ManagerModel: ObservableObject {
         case purgeProfile(Profile)
         case deleteSubscription(Subscription)
         case deleteProxy(ProxySettings)
-        case removeExtension(SafarierExtensionRecord)
     }
 
     struct Message: Identifiable {
@@ -97,7 +96,7 @@ final class ManagerModel: ObservableObject {
     @Published var localNetworkSnapshot: NetworkStateSnapshot = NetworkStateSnapshot()
     @Published var isRefreshingLocalNetworks = false
     @Published var localNetworkExitIPs: [String: LocalNetworkExitIPState] = [:]
-    /// 已安装的扩展（所有环境共用一份文件，每个环境单独启用）。
+    @Published private(set) var userScripts: [SafarierUserScriptRecord] = []
     @Published private(set) var extensions: [SafarierExtensionRecord] = []
     @Published private(set) var running: Set<UUID> = []
     @Published private(set) var starting: Set<UUID> = []
@@ -239,8 +238,10 @@ final class ManagerModel: ObservableObject {
                 }
                 self.subscriptions = subscriptions
             }
-            let extensions = try workspace.extensionRecords()
-            if extensions != self.extensions { self.extensions = extensions }
+            let scripts = (try? workspace.userScriptRecords()) ?? []
+            if scripts != self.userScripts { self.userScripts = scripts }
+            let exts = (try? workspace.extensionRecords()) ?? []
+            if exts != self.extensions { self.extensions = exts }
         } catch {
             report(L10n.text("读取数据失败"), error)
         }
@@ -347,6 +348,25 @@ final class ManagerModel: ObservableObject {
     }
 
     func profile(_ id: UUID) -> Profile? { profiles.first { $0.id == id } }
+
+    /// Search profiles by the labels people use to identify accounts: name, notes,
+    /// bound proxy/subscription/node, and startup URLs.
+    func profiles(matching query: String) -> [Profile] {
+        let tokens = query.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map { $0.lowercased() }
+        guard !tokens.isEmpty else { return profiles }
+        return profiles.filter { profile in
+            var fields = [profile.name, profile.notes, profile.nodeName ?? ""]
+            fields.append(contentsOf: profile.startupURLs.map(\.absoluteString))
+            if let proxyID = profile.proxyID, let proxy = proxy(proxyID) { fields.append(proxy.name) }
+            if let subscriptionID = profile.subscriptionID, let subscription = subscription(subscriptionID) {
+                fields.append(subscription.name)
+                fields.append(contentsOf: subscription.nodes.filter { $0.name == profile.nodeName }.map(\.name))
+            }
+            let haystack = fields.joined(separator: " ").lowercased()
+            return tokens.allSatisfy { haystack.localizedCaseInsensitiveContains($0) }
+        }
+    }
+
     func subscription(_ id: UUID) -> Subscription? { subscriptions.first { $0.id == id } }
     func proxy(_ id: UUID) -> ProxySettings? { proxies.first { $0.id == id } }
 
@@ -773,14 +793,7 @@ final class ManagerModel: ObservableObject {
         let name = Profile.duplicateName(for: profile.name, existing: Set(profiles.map(\.name)))
         let copy = profile.duplicated(name: name)
         do {
-            // 先给新 ID 写好扩展关联再发布环境：任一步失败都不会出现设置没复制全的环境（指向不存在环境的关联不起作用）。
-            try workspace.copyExtensionEnablement(from: profile.id, to: copy.id)
-            do {
-                try workspace.profiles.insert(copy)
-            } catch {
-                try? workspace.forgetExtensions(for: copy.id)
-                throw error
-            }
+            try workspace.profiles.insert(copy)
         } catch {
             report(L10n.text("复制「%@」失败", profile.name), error)
             return nil
@@ -802,8 +815,6 @@ final class ManagerModel: ObservableObject {
                 }
                 try workspace.profiles.delete(id: profile.id)
                 workspace.removeRunnerArtifacts(for: profile.id)
-                // 环境已经删掉：清理扩展里的启用记录失败也不影响结果，遗留的 ID 不会再匹配任何环境。
-                try? workspace.forgetExtensions(for: profile.id)
                 reload()
             } catch {
                 report(L10n.text("删除「%@」失败", profile.name), error)
@@ -932,9 +943,210 @@ final class ManagerModel: ObservableObject {
         }
     }
 
-    // MARK: - 扩展
+    private func report(_ title: String, _ error: Error) {
+        message = Message(title: title, detail: DisplayText.describe(error))
+    }
+}
 
-    /// 启用且权限确认过（升级前启用、没确认过权限的记录显示为关闭，打开时重新确认）。
+
+// MARK: - 扩展与油猴脚本管理
+
+extension ManagerModel {
+    func importUserScript(for profile: Profile) {
+        let panel = NSOpenPanel()
+        panel.title = L10n.text("加载油猴脚本")
+        panel.message = L10n.text("选择包含 ==UserScript== 元数据的 .user.js 脚本文件")
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let result = try workspace.importUserScriptWithReport(from: url)
+            try workspace.enableUserScript(result.record.id, for: profile.id)
+            reload()
+            broadcastProfilesSync()
+            var notifyIDs = Set(result.affectedProfileIDs)
+            notifyIDs.insert(profile.id)
+            notifyRunningProfilesReloadScripts(Array(notifyIDs))
+        } catch {
+            report(L10n.text("油猴脚本加载失败"), error)
+        }
+    }
+
+    func setUserScriptEnabled(_ script: SafarierUserScriptRecord, enabled: Bool, for profile: Profile) {
+        do {
+            if enabled {
+                try workspace.enableUserScript(script.id, for: profile.id)
+            } else {
+                try workspace.disableUserScript(script.id, for: profile.id)
+            }
+            reload()
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadScripts([profile.id])
+        } catch {
+            report(L10n.text("更新油猴脚本状态失败"), error)
+        }
+    }
+
+    func setUserScriptGlobal(_ script: SafarierUserScriptRecord, enabled: Bool) {
+        do {
+            try workspace.setUserScriptGlobal(script.id, enabled: enabled)
+            reload()
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadScripts(Array(running))
+        } catch {
+            report(L10n.text("更新油猴脚本状态失败"), error)
+        }
+    }
+
+    func removeUserScript(_ script: SafarierUserScriptRecord) {
+        do {
+            _ = try workspace.removeUserScript(script.id.uuidString)
+            reload()
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadScripts(Array(running))
+        } catch {
+            report(L10n.text("删除油猴脚本失败"), error)
+        }
+    }
+
+    func importExtension(for profile: Profile) {
+        let panel = NSOpenPanel()
+        panel.title = L10n.text("加载扩展")
+        panel.message = L10n.text("选择包含 manifest.json 的扩展目录或 .appex 扩展包")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let record = try workspace.importExtension(from: url)
+            try workspace.enableExtension(record.id, for: profile.id)
+            reload()
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadExtensions(
+                Array(record.enabledProfileIDs.union([profile.id])),
+                failureTitle: L10n.text("扩展加载失败")
+            )
+        } catch {
+            report(L10n.text("扩展加载失败"), error)
+        }
+    }
+
+    func setExtensionEnabled(_ ext: SafarierExtensionRecord, enabled: Bool, for profile: Profile) {
+        do {
+            if enabled {
+                try workspace.enableExtension(ext.id, for: profile.id)
+            } else {
+                try workspace.disableExtension(ext.id, for: profile.id)
+            }
+            reload()
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadExtensions([profile.id], failureTitle: L10n.text("更新扩展状态失败"))
+        } catch {
+            report(L10n.text("更新扩展状态失败"), error)
+        }
+    }
+
+    func setExtensionPrivateBrowsing(_ ext: SafarierExtensionRecord, allowed: Bool) {
+        do {
+            try workspace.setExtensionPrivateBrowsing(ext.id, allowed: allowed)
+            reload()
+            broadcastProfilesSync()
+            let affectedIDs = extensions.first(where: { $0.id == ext.id })?.enabledProfileIDs ?? ext.enabledProfileIDs
+            notifyRunningProfilesReloadExtensions(Array(affectedIDs), failureTitle: L10n.text("更新扩展状态失败"))
+        } catch {
+            report(L10n.text("更新扩展状态失败"), error)
+        }
+    }
+
+    func removeExtension(_ ext: SafarierExtensionRecord) {
+        do {
+            _ = try workspace.removeExtension(id: ext.id)
+            reload()
+            broadcastProfilesSync()
+            notifyRunningProfilesReloadExtensions(Array(running), failureTitle: L10n.text("删除扩展失败"))
+        } catch {
+            report(L10n.text("删除扩展失败"), error)
+        }
+    }
+
+    private func broadcastProfilesSync() {
+        ProfilesSyncNotification.post(scope: ProfilesSyncNotification.workspaceScope(for: workspace.root))
+    }
+
+    private func notifyRunningProfilesReloadScripts(_ profileIDs: [UUID]) {
+        let targets = profileIDs.filter { runState($0) == .running }
+        guard !targets.isEmpty else { return }
+        let workspace = self.workspace
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var failedNames: [String] = []
+            for id in targets {
+                let socketURL = workspace.agentSocketURL(for: id)
+                do {
+                    let response = try AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 3)
+                    if !response.ok {
+                        failedNames.append(response.profileName ?? id.uuidString)
+                    }
+                } catch {
+                    failedNames.append(id.uuidString)
+                }
+            }
+            guard !failedNames.isEmpty else { return }
+            let snapshot = failedNames
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                let names = snapshot.map { raw in
+                    UUID(uuidString: raw).flatMap { self.profile($0)?.name } ?? raw
+                }.joined(separator: "、")
+                self.message = Message(
+                    title: L10n.text("更新油猴脚本状态失败"),
+                    detail: L10n.text("配置已保存，但运行中环境（%@）热重载未响应，请在该浏览器窗口点击「重载并刷新」。", names)
+                )
+            }
+        }
+    }
+
+    private func notifyRunningProfilesReloadExtensions(_ profileIDs: [UUID], failureTitle: String) {
+        let targets = profileIDs.filter { runState($0) == .running }
+        guard !targets.isEmpty else { return }
+        let workspace = self.workspace
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var failures: [(id: UUID, profileName: String?, reason: String)] = []
+            for id in targets {
+                let socketURL = workspace.agentSocketURL(for: id)
+                do {
+                    let response = try AgentIPCClient.send(
+                        AgentRequest(action: .reloadExtensions),
+                        to: socketURL,
+                        timeout: 10
+                    )
+                    if !response.ok {
+                        let reason = response.error ?? response.message ?? L10n.text("扩展同步失败")
+                        failures.append((id, response.profileName, reason))
+                    }
+                } catch {
+                    failures.append((id, nil, DisplayText.describe(error)))
+                }
+            }
+            guard !failures.isEmpty else { return }
+            let snapshot = failures
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                let details = snapshot.map { item in
+                    let name = item.profileName ?? self.profile(item.id)?.name ?? item.id.uuidString
+                    return "\(name)：\(item.reason)"
+                }.joined(separator: "\n")
+                self.message = Message(
+                    title: failureTitle,
+                    detail: L10n.text("配置已保存，但运行中环境的扩展同步未完全生效，可能需要重启对应环境：\n%@", details)
+                )
+            }
+        }
+    }
+}
+
+// Compatibility surface used by the Safari extension catalog UI and its tests.
+extension ManagerModel {
     func isExtension(_ record: SafarierExtensionRecord, enabledFor profileID: UUID) -> Bool {
         workspace.isExtensionEnabled(record, for: profileID)
     }
@@ -943,41 +1155,19 @@ final class ManagerModel: ObservableObject {
         (try? workspace.extensionPermissions(for: record)) ?? ExtensionPermissionSummary(permissions: [], hosts: [], optional: [])
     }
 
-    /// `summary` 是界面上让用户确认过的那一份权限。运行中的环境下次启动时生效。
     func enableExtension(_ record: SafarierExtensionRecord, for profile: Profile, consentedTo summary: ExtensionPermissionSummary) {
         do {
             try workspace.enableExtension(record.id, for: profile.id, consentedTo: summary)
+            reload()
         } catch {
             report(L10n.text("启用「%@」失败", record.name), error)
         }
-        reload()
     }
 
-    func disableExtension(_ record: SafarierExtensionRecord, for profile: Profile) {
-        do {
-            try workspace.disableExtension(record.id, for: profile.id)
-        } catch {
-            report(L10n.text("停用「%@」失败", record.name), error)
-        }
-        reload()
-    }
-
-    /// 从所有环境删除扩展和它的文件；各环境里的扩展数据在环境下次启动时清除。
-    func removeExtension(_ record: SafarierExtensionRecord) {
-        do {
-            try workspace.removeExtension(id: record.id)
-        } catch {
-            report(L10n.text("删除「%@」失败", record.name), error)
-        }
-        reload()
-    }
-
-    /// 本机 App 自带、还没安装的 Safari 扩展。
     func notInstalled(_ found: [InstalledSafariExtension]) -> [InstalledSafariExtension] {
         found.filter { !workspace.isInstalled($0, among: extensions) }
     }
 
-    /// 安装后返回记录，由界面接着询问是否在当前环境启用。
     func installExtension(from url: URL) -> SafarierExtensionRecord? {
         do {
             let record = try workspace.importExtension(from: url)
@@ -987,9 +1177,5 @@ final class ManagerModel: ObservableObject {
             report(L10n.text("安装扩展失败"), error)
             return nil
         }
-    }
-
-    private func report(_ title: String, _ error: Error) {
-        message = Message(title: title, detail: DisplayText.describe(error))
     }
 }

@@ -7,7 +7,7 @@ import SafarierWebKit
 /// 标签概览都是系统现成的；只有一个标签时不显示标签栏，和 Safari 的「分离」布局一样。
 @MainActor
 final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSToolbarItemValidation,
-    NSMenuItemValidation, NSSharingServicePickerToolbarItemDelegate, WKNavigationDelegate, WKUIDelegate, BrowserActions {
+    NSMenuItemValidation, NSSharingServicePickerToolbarItemDelegate, NSPopoverDelegate, WKNavigationDelegate, WKUIDelegate, BrowserActions {
     /// 统一工具栏（标题栏 + 工具栏）的高度。真 Safari 单标签窗口实测 outerHeight − innerHeight = 52。
     static let chromeHeight: CGFloat = 52
     /// Safari 的缩放档位。
@@ -26,14 +26,24 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// webView 的父视图；停靠的网页检查器也放在这里。
     let pageArea = NSView()
     private var observations: [NSKeyValueObservation] = []
-    /// 扩展按钮：弹出面板和扩展菜单的锚点。
     private(set) weak var extensionsButton: NSButton?
+    private(set) var externalAppConfirmation: NSAlert?
+    private(set) var isPresentingExternalAppConfirmation = false
+    var externalAppResolver: (URL) -> ExternalAppTarget? = { BrowserWindowController.resolveExternalApp(for: $0) }
+    var externalAppOpener: (URL, URL) -> Void = { url, appURL in
+        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+    var externalAppConfirmationPresenter: ((URL, String?, ExternalAppTarget?, @escaping (Bool) -> Void) -> Void)?
     private var downloadsPopover: NSPopover?
     private var privacyReportPopover: NSPopover?
     /// 后台恢复标签尚未加载时的待载入网址：切换激活或刷新时才真正触发 webView.load。
     private(set) var deferredURL: URL?
     /// 记录最近已知的多标签 tabGroup（由 BrowserSession 统一维护），避免 AppKit 在 windowWillClose 前拆离造成误判。
     private(set) weak var knownTabGroup: NSWindowTabGroup?
+    private var userScriptsPopover: NSPopover?
+    private var userScriptsPopoverController: UserScriptsPopoverController?
+    private var lastPopoverURL: URL?
+    private(set) var committedScriptGeneration: UInt64 = 0
     /// 当前显示的是我们自己的出错页时，记下原本要打开的网址（重新载入时重试它）。
     private(set) var failedURL: URL?
     /// 主框架这次导航要去的网址（导航决策时记下，服务器重定向后更新，提交后清空）。
@@ -41,18 +51,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var pendingNavigationURL: URL?
     /// 最近一次提交的网址：用来分辨重定向后 webView.url 是新地址还是旧页面。
     private var committedURL: URL?
-    /// 我们发起（`load`、浏览器的重新载入）、还没提交的载入。公开 API 分不清它的重定向和网页同时发起的导航，所以：
-    /// 去往同一地址（协议、主机、端口）的主框架决策按它的发起方判断，包括同一地址内的重定向（路由器 /redirect → /login）；
-    /// 去往别的地址的一律当作不可信，既不看当前页面，也不沿用发起方给的来源：网页借这段时间连不到别的端口，
-    /// 扩展、本地网页里 ⌘点按的公网链接也不能借公网重定向跳到本地地址。代价是这段时间里本地网页自己的跳转可能被多拦一次。
-    /// 提交、失败或被取消后清空。
-    private struct PendingLoad {
-        let navigation: WKNavigation?
-        let url: URL
-        let initiator: NavigationInitiator
-        var matched = false
-    }
-    private var pendingLoad: PendingLoad?
     /// 正在载入我们自己的出错页：这次载入再失败就不再生成出错页，避免来回循环。
     private(set) var isLoadingErrorPage = false
     /// 新标签 / 新窗口要在成为 key window 之后再把焦点放进地址栏，早了会被系统重置。
@@ -67,27 +65,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var historyPage: HistoryPageView?
     /// 当前标签正显示历史记录（盖在网页上，下面的网页保留）。
     private(set) var showingHistory = false
-    /// 正在显示的关闭确认 / 清除历史确认 / 外部应用打开确认 / 添加启动页签表单（测试用）。
+    /// 正在显示的关闭确认 / 清除历史确认 / 添加启动页签表单（测试用）。
     private(set) var closeConfirmation: NSAlert?
     private(set) var clearHistoryConfirmation: NSAlert?
-    private(set) var externalAppConfirmation: NSAlert?
-    private(set) var isPresentingExternalAppConfirmation = false
     private(set) var addStartupTabSheet: AddStartupTabSheetController?
     private(set) var startupTabToast: StartupTabToastView?
     private var toastDismissWorkItem: DispatchWorkItem?
-    /// 可注入的外部应用解析与拉起回调（单测使用，避免依赖本机已安装应用或真实唤起外部程序）。
-    var externalAppResolver: (URL) -> ExternalAppTarget? = { BrowserWindowController.resolveExternalApp(for: $0) }
-    var externalAppOpener: (URL, URL) -> Void = { url, appURL in
-        let schemeDisplay = BrowserWindowController.externalSchemeDisplay(for: url)
-        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-            guard let error else { return }
-            let nsError = error as NSError
-            FileHandle.standardError.write(Data("[external-url] 打开外部协议 \(schemeDisplay) 失败：\(nsError.domain) \(nsError.code)\n".utf8))
-            DispatchQueue.main.async { NSSound.beep() }
-        }
-    }
-    /// 可注入的外部应用确认提示钩子（单测使用，避免卡在模态 NSAlert Sheet）。
-    var externalAppConfirmationPresenter: ((URL, String?, ExternalAppTarget?, @escaping (Bool) -> Void) -> Void)?
 
     struct NavigationDiagnostics: Equatable {
         /// 最近一次主框架响应的 HTTP 状态码；新导航开始时清空，非 HTTP 响应（about:、出错页）没有。
@@ -105,11 +88,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         static let forward = NSToolbarItem.Identifier("forward")
         static let privacyReport = NSToolbarItem.Identifier("privacyReport")
         static let address = NSToolbarItem.Identifier("address")
+        static let userScripts = NSToolbarItem.Identifier("userScripts")
         static let share = NSToolbarItem.Identifier("share")
         static let downloads = NSToolbarItem.Identifier("downloads")
         static let newTab = NSToolbarItem.Identifier("newTab")
         static let tabOverview = NSToolbarItem.Identifier("tabOverview")
-        static let extensions = NSToolbarItem.Identifier("extensions")
     }
 
     init(session: BrowserSession, webView: BrowserWebView, contentSize: NSSize, isPopup: Bool = false) {
@@ -123,6 +106,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             backing: .buffered,
             defer: false
         )
+        self.committedScriptGeneration = session.userScriptReloadGeneration
         super.init()
         buildWindow(contentSize: contentSize)
         observe()
@@ -216,16 +200,19 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private func observe() {
         observations = [
             webView.observe(\.url, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
-                self?.updateState()
-                self?.notifyExtensions(url: true)
+                guard let self else { return }
+                self.updateState()
+                self.session.notifyExtensionTabChanged(url: true, for: self)
             } },
             webView.observe(\.title, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
-                self?.titleChanged()
-                self?.notifyExtensions(title: true)
+                guard let self else { return }
+                self.titleChanged()
+                self.session.notifyExtensionTabChanged(title: true, for: self)
             } },
             webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated {
-                self?.updateState()
-                self?.notifyExtensions(loading: true)
+                guard let self else { return }
+                self.updateState()
+                self.session.notifyExtensionTabChanged(loading: true, for: self)
             } },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateProgress() } },
             webView.observe(\.hasOnlySecureContent, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
@@ -290,6 +277,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
         addressBar.update(url: url, isLoading: webView.isLoading && !showingHome, progress: webView.estimatedProgress, secure: webView.hasOnlySecureContent)
         updateTitle()
+        if userScriptsPopover?.isShown == true, lastPopoverURL != url {
+            refreshUserScriptsPopoverIfShown()
+        }
+    }
+
+    func refreshUserScriptsPopoverIfShown() {
+        guard let popover = userScriptsPopover, popover.isShown else { return }
+        lastPopoverURL = displayURL
+        userScriptsPopoverController?.rebuildContent()
     }
 
     private func updateProgress() {
@@ -315,17 +311,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     // MARK: - 打开网页
 
-    /// 谁让这个标签打开网址。本地网络拦截只信任浏览器自己的操作。
-    enum NavigationInitiator {
-        /// 用户在浏览器里的操作：地址栏、历史、启动页签、Agent。
-        case browser
-        /// 网页（⌘点按、中键点按链接开新标签）或扩展；`source` 是发起它的网页地址，扩展为 nil。
-        case content(source: URL?)
-    }
-
-    /// 返回 false 表示本地网络拦截没让打开（网页、扩展要去本地地址）：不调 `webView.load`，连接不会发起。
     @discardableResult
-    func load(_ url: URL?, initiator: NavigationInitiator = .browser) -> Bool {
+    func load(_ url: URL?, initiator: BrowserSession.NavigationInitiator = .browser) -> Bool {
         clearPendingPageState()
         guard let url else {
             updateState()
@@ -333,7 +320,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             if window.isKeyWindow { focusAddressIfWanted() }
             return true
         }
-        return start(URLRequest(url: url), initiator: initiator)
+        if case .content(let source) = initiator, session.blocksLocalNetwork,
+           !LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source, browserInitiated: false, revisitsHistory: false) {
+            FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8))
+            return false
+        }
+        webView.load(URLRequest(url: url))
+        return true
     }
 
     /// 为整窗恢复中的后台标签预置目标网址：暂不发起网络加载，但立刻显示域名与地址栏，也不构建起始页。
@@ -349,7 +342,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func loadDeferredIfNeeded() -> Bool {
         guard let url = deferredURL else { return false }
         deferredURL = nil
-        start(URLRequest(url: url), initiator: .browser)
+        webView.load(URLRequest(url: url))
         return true
     }
 
@@ -375,54 +368,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         hideHistory()
         clearPendingPageState()
         showingHome = false
-        start(URLRequest(url: url), initiator: .browser)
+        webView.load(URLRequest(url: url))
         window.makeFirstResponder(webView)
-    }
-
-    /// 重新载入当前页，记下发起方：浏览器的按钮和菜单，或扩展（按当前页的地址判断）。
-    func reload(fromOrigin: Bool, initiator: NavigationInitiator) {
-        let navigation = fromOrigin ? webView.reloadFromOrigin() : webView.reload()
-        if let url = webView.url { pendingLoad = PendingLoad(navigation: navigation, url: url, initiator: initiator) }
-    }
-
-    @discardableResult
-    private func start(_ request: URLRequest, initiator: NavigationInitiator) -> Bool {
-        guard let url = request.url else { return false }
-        if case .content(let source) = initiator, session.blocksLocalNetwork,
-           !LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source, browserInitiated: false, revisitsHistory: false) {
-            FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8))
-            return false
-        }
-        pendingLoad = PendingLoad(navigation: webView.load(request), url: url, initiator: initiator)
-        return true
-    }
-
-    /// 主框架导航去本地地址时按发起方判断（见 `LocalNetworkGuard.allowsTopLevelNavigation`）。环境没装拦截规则时不拦。
-    private func allowsTopLevelNavigation(_ navigationAction: WKNavigationAction, to url: URL) -> Bool {
-        // 网页在这段时间抢着导航到同一地址（含 http→https 升级后的 443）也会算作这次载入：它只能连到用户正在打开的地址，
-        // 选不了别的端口，构不成扫描，接受这个窗口。
-        let sameEndpoint = pendingLoad.map { LocalNetworkGuard.continues(loading: $0.url, at: url) } ?? false
-        if sameEndpoint { pendingLoad?.matched = true }
-        guard session.blocksLocalNetwork else { return true }
-        let source: URL?
-        var browserInitiated = false
-        switch pendingLoad?.initiator {
-        case .browser?:
-            browserInitiated = sameEndpoint
-            source = nil
-        case .content(let origin)?:
-            source = sameEndpoint ? origin : nil
-        case nil:
-            // API 发起的载入 sourceFrame 可能是 nil（头文件标的非空不可靠）。
-            let frame: WKFrameInfo? = navigationAction.sourceFrame
-            source = frame?.request.url
-        }
-        let list = webView.backForwardList
-        let revisits = navigationAction.navigationType == .backForward
-            && ([list.currentItem].compactMap { $0 } + list.backList + list.forwardList).contains { $0.url == url }
-        let allowed = LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source, browserInitiated: browserInitiated, revisitsHistory: revisits)
-        if !allowed { FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8)) }
-        return allowed
     }
 
     private func find(_ text: String, backwards: Bool) {
@@ -585,123 +532,113 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         panel.allowsMultipleSelection = false
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            self.installExtension(from: url)
+            do {
+                let record = try self.session.workspace.importExtension(from: url)
+                try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
+                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let runtime = self.session.extensionRuntime {
+                        let state = await runtime.load(record)
+                        self.userScriptsPopoverController?.rebuildContent()
+                        switch state {
+                        case .loaded:
+                            self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
+                        case .failed(let reason):
+                            self.presentExtensionMessage(L10n.text("扩展加载失败：%@（%@）", record.name, reason))
+                        case .pending:
+                            self.presentExtensionMessage(L10n.text("扩展正在加载：%@", record.name))
+                        }
+                    } else {
+                        self.userScriptsPopoverController?.rebuildContent()
+                        self.presentExtensionMessage(L10n.text("已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。", record.name))
+                    }
+                }
+            } catch {
+                self.presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
+            }
         }
     }
 
-    /// 「开发 → 安装本机的 Safari 扩展」里的一项，`representedObject` 是 `.appex` 地址。
+    @objc func manageExtensions(_ sender: Any?) {
+        showUserScriptsPopover(sender)
+    }
+
     @objc func installSafariExtension(_ sender: Any?) {
         guard let url = (sender as? NSMenuItem)?.representedObject as? URL else { return }
-        installExtension(from: url)
-    }
-
-    private func installExtension(from url: URL) {
         do {
             let record = try session.workspace.importExtension(from: url)
-            // 等打开面板的表单或菜单完全收起再弹确认框。
-            DispatchQueue.main.async { self.confirmEnabling([record]) }
-        } catch {
-            presentExtensionMessage(L10n.text("扩展加载失败：%@", DisplayText.describe(error)))
-        }
-    }
-
-    /// 本环境启用哪些已安装的扩展。停用立即生效；启用要先确认权限。
-    @objc func manageExtensions(_ sender: Any?) {
-        let records: [SafarierExtensionRecord]
-        let enabled: Set<UUID>
-        do {
-            records = try session.workspace.extensionRecords()
-            enabled = Set(try session.workspace.enabledExtensions(for: session.profile.id).map(\.id))
-        } catch {
-            presentExtensionMessage(L10n.text("无法读取扩展列表：%@", DisplayText.describe(error)))
-            return
-        }
-        guard !records.isEmpty else {
-            presentExtensionMessage(L10n.text("当前没有已安装扩展。"))
-            return
-        }
-        let list = NSStackView()
-        list.orientation = .vertical
-        list.alignment = .leading
-        list.spacing = 6
-        let boxes = records.map { record -> NSButton in
-            let box = NSButton(checkboxWithTitle: "\(record.name) \(record.version)", target: nil, action: nil)
-            box.state = enabled.contains(record.id) ? .on : .off
-            list.addArrangedSubview(box)
-            return box
-        }
-        list.frame = NSRect(origin: .zero, size: list.fittingSize)
-        let alert = NSAlert()
-        alert.messageText = L10n.text("「%@」启用的扩展", session.profile.name)
-        alert.informativeText = L10n.text("扩展数据只保存在这个环境里，其他环境看不到。")
-        alert.accessoryView = list
-        alert.addButton(withTitle: L10n.text("完成"))
-        alert.addButton(withTitle: L10n.text("取消"))
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .alertFirstButtonReturn else { return }
-            var toEnable: [SafarierExtensionRecord] = []
-            for (record, box) in zip(records, boxes) {
-                let wanted = box.state == .on
-                if wanted, !enabled.contains(record.id) { toEnable.append(record) }
-                if !wanted, enabled.contains(record.id) { self.disable(record) }
-            }
-            DispatchQueue.main.async { self.confirmEnabling(toEnable) }
-        }
-    }
-
-    private func disable(_ record: SafarierExtensionRecord) {
-        do {
-            try session.workspace.disableExtension(record.id, for: session.profile.id)
-            session.extensionRuntime?.unload(record)
-        } catch {
-            presentExtensionMessage(L10n.text("停用「%@」失败：%@", record.name, DisplayText.describe(error)))
-        }
-    }
-
-    /// 逐个列出权限请用户确认，确认的在本环境启用。会话已经挂着扩展时立即载入，否则下次启动这个环境时生效。
-    private func confirmEnabling(_ records: [SafarierExtensionRecord], needsRestart: [String] = []) {
-        guard let record = records.first else {
-            if !needsRestart.isEmpty {
-                presentExtensionMessage(L10n.text("已在这个环境启用「%@」，重新启动这个环境后生效。", needsRestart.joined(separator: L10n.text("、"))))
-            }
-            return
-        }
-        let rest = Array(records.dropFirst())
-        let summary = (try? session.workspace.extensionPermissions(for: record)) ?? ExtensionPermissionSummary(permissions: [], hosts: [], optional: [])
-        let alert = NSAlert()
-        alert.messageText = L10n.text("在「%@」启用「%@」？", session.profile.name, record.name)
-        alert.informativeText = (ExtensionConsentText.lines(summary, ephemeral: session.isPrivate) + [L10n.text("扩展数据只保存在这个环境里。")]).joined(separator: "\n")
-        alert.addButton(withTitle: L10n.text("启用"))
-        alert.addButton(withTitle: L10n.text("取消"))
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self else { return }
-            guard response == .alertFirstButtonReturn else {
-                DispatchQueue.main.async { self.confirmEnabling(rest, needsRestart: needsRestart) }
-                return
-            }
-            do {
-                try self.session.workspace.enableExtension(record.id, for: self.session.profile.id, consentedTo: summary)
-            } catch {
-                self.presentExtensionMessage(L10n.text("启用「%@」失败：%@", record.name, DisplayText.describe(error)))
-                return
-            }
-            guard let runtime = self.session.extensionRuntime else {
-                DispatchQueue.main.async { self.confirmEnabling(rest, needsRestart: needsRestart + [record.name]) }
-                return
-            }
-            Task { @MainActor in
-                await runtime.load(record)
-                if case .failed(let reason) = runtime.states[record.id] {
-                    self.presentExtensionMessage(L10n.text("「%@」没有完全载入：%@", record.name, reason))
+            let alert = NSAlert()
+            alert.messageText = L10n.text("在当前环境启用「%@」？", record.name)
+            alert.informativeText = L10n.text("扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。")
+            alert.addButton(withTitle: L10n.text("启用"))
+            alert.addButton(withTitle: L10n.text("取消"))
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self, response == .alertFirstButtonReturn else { return }
+                do {
+                    try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
+                    self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let runtime = self.session.extensionRuntime { _ = await runtime.load(record) }
+                        self.presentExtensionMessage(L10n.text("已安装并启用扩展：%@", record.name))
+                    }
+                } catch {
+                    self.presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
                 }
-                self.confirmEnabling(rest, needsRestart: needsRestart)
+            }
+        } catch {
+            presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
+        }
+    }
+
+    @objc func loadUserScript(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = L10n.text("加载油猴脚本")
+        panel.message = L10n.text("选择包含 ==UserScript== 元数据的 .user.js 脚本文件")
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            do {
+                let result = try self.session.workspace.importUserScriptWithReport(from: url)
+                let record = result.record
+                try self.session.workspace.enableUserScript(record.id, for: self.session.profile.id)
+                _ = self.session.reloadUserScripts()
+                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
+                let otherAffectedIDs = result.affectedProfileIDs.filter { $0 != self.session.profile.id }
+                if !otherAffectedIDs.isEmpty {
+                    let workspace = self.session.workspace
+                    Task.detached(priority: .userInitiated) {
+                        for id in otherAffectedIDs where workspace.isRunning(id) {
+                            let socketURL = workspace.agentSocketURL(for: id)
+                            _ = try? AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 3)
+                        }
+                    }
+                }
+                self.presentUserScriptMessage(L10n.text("已加载油猴脚本：%@ %@（刷新网页后生效）", record.name, record.version))
+            } catch {
+                self.presentUserScriptMessage(L10n.text("油猴脚本加载失败：%@", error.localizedDescription))
             }
         }
+    }
+
+    @objc func manageUserScripts(_ sender: Any?) {
+        showUserScriptsPopover(sender)
     }
 
     private func presentExtensionMessage(_ text: String) {
         let alert = NSAlert()
         alert.messageText = L10n.text("Safarier 扩展")
+        alert.informativeText = text
+        alert.addButton(withTitle: L10n.text("好"))
+        alert.beginSheetModal(for: window)
+    }
+
+    private func presentUserScriptMessage(_ text: String) {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("Safarier 油猴脚本")
         alert.informativeText = text
         alert.addButton(withTitle: L10n.text("好"))
         alert.beginSheetModal(for: window)
@@ -725,14 +662,22 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
     }
     @objc func stopLoading(_ sender: Any?) { webView.stopLoading() }
+    func reload(fromOrigin: Bool, initiator: BrowserSession.NavigationInitiator = .browser) {
+        if fromOrigin {
+            webView.reloadFromOrigin()
+        } else {
+            webView.reload()
+        }
+    }
+
     @objc func reloadPage(_ sender: Any?) {
         hideHistory()
         if loadDeferredIfNeeded() { return }
         if let failedURL {
             self.failedURL = nil
-            start(URLRequest(url: failedURL), initiator: .browser)
+            webView.load(URLRequest(url: failedURL))
         } else {
-            reload(fromOrigin: false, initiator: .browser)
+            webView.reload()
         }
     }
     /// ⌥⌘R：不用缓存，从服务器重新载入。
@@ -740,9 +685,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if loadDeferredIfNeeded() { return }
         if let failedURL {
             self.failedURL = nil
-            start(URLRequest(url: failedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData), initiator: .browser)
+            webView.load(URLRequest(url: failedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
         } else {
-            reload(fromOrigin: true, initiator: .browser)
+            webView.reloadFromOrigin()
         }
     }
     /// ⌘0：页面缩放和文本缩放都回到 100%。
@@ -1087,8 +1032,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     @objc private func showTabOverview(_ sender: Any?) { window.toggleTabOverview(sender) }
 
-    @objc private func showExtensions(_ sender: Any?) { session.extensionHooks?.showExtensions(for: self) }
-
     /// ⌥⌘L：显示 / 收起下载列表。
     @objc func toggleDownloads(_ sender: Any?) {
         if let popover = downloadsPopover, popover.isShown {
@@ -1135,6 +1078,38 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             popover.show(relativeTo: addressBar.bounds, of: addressBar, preferredEdge: .minY)
         }
         privacyReportPopover = popover
+    }
+
+    @objc func showUserScriptsPopover(_ sender: Any?) {
+        if let popover = userScriptsPopover, popover.isShown {
+            popover.performClose(sender)
+            userScriptsPopover = nil
+            userScriptsPopoverController = nil
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        let controller = UserScriptsPopoverController(windowController: self)
+        popover.contentViewController = controller
+        lastPopoverURL = displayURL
+        if let view = sender as? NSView {
+            popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.userScripts }) {
+            popover.show(relativeTo: item)
+        } else {
+            popover.show(relativeTo: addressBar.bounds, of: addressBar, preferredEdge: .minY)
+        }
+        userScriptsPopover = popover
+        userScriptsPopoverController = controller
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if (notification.object as? NSPopover) === userScriptsPopover {
+            userScriptsPopover = nil
+            userScriptsPopoverController = nil
+            lastPopoverURL = nil
+        }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -1195,10 +1170,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        // 扩展按钮只在本环境启用了扩展时出现。
-        let extensions = session.extensionHooks == nil ? [] : [Item.extensions]
-        return [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace]
-            + extensions + [Item.share, Item.newTab, Item.tabOverview]
+        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace, Item.userScripts, Item.share, Item.newTab, Item.tabOverview]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1227,6 +1199,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             item.label = L10n.text("地址")
             item.visibilityPriority = .high
             return item
+        case Item.userScripts:
+            return button(identifier, symbol: "puzzlepiece.extension", label: L10n.text("油猴脚本与扩展"), action: #selector(showUserScriptsPopover(_:)))
         case Item.share:
             let item = NSSharingServicePickerToolbarItem(itemIdentifier: identifier)
             item.delegate = self
@@ -1239,19 +1213,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             return button(identifier, symbol: "plus", label: L10n.text("新建标签页"), action: #selector(newTab(_:)))
         case Item.tabOverview:
             return button(identifier, symbol: "square.on.square", label: L10n.text("显示所有标签页"), action: #selector(showTabOverview(_:)))
-        case Item.extensions:
-            // 用真实的按钮视图，弹出面板才能明确贴在按钮下方。
-            let label = L10n.text("扩展")
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            let button = NSButton(image: NSImage(systemSymbolName: "puzzlepiece.extension", accessibilityDescription: label) ?? NSImage(),
-                                  target: self, action: #selector(showExtensions(_:)))
-            button.bezelStyle = .toolbar
-            button.setAccessibilityLabel(label)
-            item.view = button
-            item.label = label
-            item.toolTip = label
-            extensionsButton = button
-            return item
         default:
             return nil
         }
@@ -1278,11 +1239,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         session.syncTabGroupMembers(for: window)
         loadDeferredIfNeeded()
         focusAddressIfWanted()
-        session.extensionHooks?.tabActivated(self)
-    }
-
-    private func notifyExtensions(url: Bool = false, title: Bool = false, loading: Bool = false) {
-        session.extensionHooks?.tabChanged(self, url: url, title: title, loading: loading)
+        session.notifyExtensionTabActivated(self)
     }
 
     /// 只有空白的新标签 / 新窗口才把焦点放进地址栏；网页打开的视图、已经开始载入的标签不抢焦点。
@@ -1330,6 +1287,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func windowWillClose(_ notification: Notification) {
+        userScriptsPopover?.close()
+        userScriptsPopover = nil
+        userScriptsPopoverController = nil
+        lastPopoverURL = nil
         addStartupTabSheet?.dismiss(result: nil)
         addStartupTabSheet = nil
         dismissStartupTabToast()
@@ -1355,19 +1316,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let forcedBackground = self.webView.openNextInBackgroundTab
         self.webView.openNextAsWindow = false
         self.webView.openNextInBackgroundTab = false
-        let source: WKFrameInfo? = navigationAction.sourceFrame
-        if let url = navigationAction.request.url, session.blocksLocalNetwork,
-           !LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source?.request.url, browserInitiated: false, revisitsHistory: false) {
-            FileHandle.standardError.write(Data(LocalNetworkGuard.blockedWindowLog.utf8))
-            return nil
-        }
-        if let targetURL = navigationAction.request.url, Self.isExternalAppURL(targetURL) {
-            let sourceHost = Self.externalRequestSourceHost(navigationAction: navigationAction, fallbackURL: displayURL ?? pendingNavigationURL)
-            Task { @MainActor [weak self] in
-                self?.handleExternalAppURL(targetURL, sourceHost: sourceHost, isSubframe: false)
-            }
-            return nil
-        }
         if forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil {
             let size = NSSize(
                 width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),
@@ -1469,26 +1417,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         decideNavigation(navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
-    private func decideNavigation(_ navigationAction: WKNavigationAction, in webView: WKWebView, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let decisionHandler: (WKNavigationActionPolicy) -> Void = { [weak self] policy in
-            // 我们发起的载入被取消或转成下载后不会再提交，不能让它的放行留给之后的导航；拒绝的是别的导航时保留它。
-            if policy != .allow, navigationAction.targetFrame?.isMainFrame == true, let self, let pending = self.pendingLoad,
-               let url = navigationAction.request.url, LocalNetworkGuard.continues(loading: pending.url, at: url) {
-                self.pendingLoad = nil
-            }
-            decisionHandler(policy)
-        }
-        if navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url,
-           !allowsTopLevelNavigation(navigationAction, to: url) {
-            decisionHandler(.cancel)
-            return
-        }
-        if navigationAction.shouldPerformDownload {
-            decisionHandler(.download)
-            return
-        }
-        // 非浏览器内置协议（如 claude://、mailto:、zoommtg://）：立即取消 WebView 加载，
-        // 改为询问用户后交由本机注册的外部应用处理，避免 WKWebView 报 -1002 unsupported URL 覆盖当前页。
+    private func decideNavigation(_ navigationAction: WKNavigationAction, in webView: WKWebView, decisionHandler: (WKNavigationActionPolicy) -> Void) {
         if let url = navigationAction.request.url, Self.isExternalAppURL(url) {
             decisionHandler(.cancel)
             let sourceHost = Self.externalRequestSourceHost(navigationAction: navigationAction, fallbackURL: displayURL ?? pendingNavigationURL)
@@ -1496,6 +1425,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             Task { @MainActor [weak self] in
                 self?.handleExternalAppURL(url, sourceHost: sourceHost, isSubframe: isSubframe)
             }
+            return
+        }
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
             return
         }
         // ⌘点按 / 中键点按链接：后台新标签（加 ⇧ 切过去）；⌥点按：下载。和 Safari 一样。
@@ -1506,9 +1439,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             case .openTab(let background):
                 if let url = navigationAction.request.url {
                     decisionHandler(.cancel)
-                    // 新标签仍算这个网页发起的，不因为换成新标签就当作浏览器直接打开。
-                    let source: WKFrameInfo? = navigationAction.sourceFrame
-                    session.openTab(in: self, url: url, background: background, initiator: .content(source: source?.request.url))
+                    session.openTab(in: self, url: url, background: background)
                     return
                 }
             case .download:
@@ -1539,128 +1470,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
         if targetIsMainFrame != false, flags.contains(.option) { return .download }
         return .allow
-    }
-
-    // MARK: - 外部应用协议跳转
-
-    /// 已解析的本机外部应用目标。
-    struct ExternalAppTarget: Equatable {
-        let appURL: URL
-        let displayName: String
-    }
-
-    /// 浏览器自身或 WebKit 原生处理的协议集合，绝不转交系统外部应用（特别是 `file:`，防止网页触发打开本地文件）。
-    private static let internalWebSchemes: Set<String> = [
-        "http",
-        "https",
-        "about",
-        "file",
-        "data",
-        "blob",
-        "javascript",
-        "webkit-extension",
-    ]
-
-    /// 判断 `url` 是否为应由本机外部应用处理的自定义协议（如 `claude://`、`mailto:`、`zoommtg://`）。
-    static func isExternalAppURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
-        if internalWebSchemes.contains(scheme) { return false }
-        if WKWebView.handlesURLScheme(scheme) { return false }
-        return true
-    }
-
-    /// 查询可处理该自定义协议的本机外部应用；若解析回 Safarier 自身则拒绝，防止拉起死循环。
-    static func resolveExternalApp(
-        for url: URL,
-        appURLResolver: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) },
-        currentBundleURL: URL = Bundle.main.bundleURL
-    ) -> ExternalAppTarget? {
-        guard isExternalAppURL(url), let appURL = appURLResolver(url) else { return nil }
-        let resolvedApp = appURL.standardizedFileURL.resolvingSymlinksInPath()
-        let selfApp = currentBundleURL.standardizedFileURL.resolvingSymlinksInPath()
-        guard resolvedApp != selfApp else { return nil }
-        let bundle = Bundle(url: appURL)
-        let bundleNames = [
-            bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-            bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String,
-            FileManager.default.displayName(atPath: appURL.path),
-            appURL.deletingPathExtension().lastPathComponent,
-        ]
-        let displayName = bundleNames
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty }) ?? appURL.lastPathComponent
-        return ExternalAppTarget(appURL: appURL, displayName: displayName)
-    }
-
-    /// 格式化协议展示文本（如 `claude://`、`mailto:`），只暴露协议名，绝不包含路径、查询参数或令牌。
-    static func externalSchemeDisplay(for url: URL) -> String {
-        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return "" }
-        return url.absoluteString.lowercased().hasPrefix("\(scheme)://") ? "\(scheme)://" : "\(scheme):"
-    }
-
-    /// 提取触发外部协议跳转的来源域名（优先安全源域名，其次来源帧 URL，最后兜底当前/待加载地址）。
-    static func externalRequestSourceHost(navigationAction: WKNavigationAction, fallbackURL: URL?) -> String? {
-        let originHost = navigationAction.sourceFrame.securityOrigin.host
-        if !originHost.isEmpty { return originHost }
-        if let sourceHost = navigationAction.sourceFrame.request.url?.host, !sourceHost.isEmpty { return sourceHost }
-        if let fallbackHost = fallbackURL?.host, !fallbackHost.isEmpty { return fallbackHost }
-        return nil
-    }
-
-    /// 构建外部应用确认 / 缺失提示弹窗（纯展示文案，不回显链接中的敏感查询参数或令牌）。
-    static func makeExternalAppAlert(url: URL, sourceHost: String?, target: ExternalAppTarget?) -> NSAlert {
-        let alert = NSAlert()
-        let scheme = externalSchemeDisplay(for: url)
-        if let target {
-            if let sourceHost, !sourceHost.isEmpty {
-                alert.messageText = L10n.text("允许「%@」打开「%@」吗？", sourceHost, target.displayName)
-            } else {
-                alert.messageText = L10n.text("要在「%@」中打开此链接吗？", target.displayName)
-            }
-            alert.informativeText = L10n.text(
-                "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。",
-                scheme,
-                target.displayName
-            )
-            alert.addButton(withTitle: L10n.text("允许"))
-            alert.addButton(withTitle: L10n.text("取消"))
-        } else {
-            alert.messageText = L10n.text("没有可打开「%@」链接的应用", scheme)
-            alert.informativeText = L10n.text("本机未安装可处理此协议的应用程序，原页面已保留。")
-            alert.addButton(withTitle: L10n.text("好"))
-        }
-        return alert
-    }
-
-    /// 统一处理网页或地址栏触发的外部应用协议：
-    /// 同一窗口已有弹窗时丢弃重复触发防止堆叠；子框架探测未安装协议时静默忽略以免干扰原页面。
-    func handleExternalAppURL(_ url: URL, sourceHost: String?, isSubframe: Bool) {
-        guard Self.isExternalAppURL(url) else { return }
-        guard !isPresentingExternalAppConfirmation, externalAppConfirmation == nil, window.attachedSheet == nil else { return }
-        let target = externalAppResolver(url)
-        if target == nil, isSubframe { return }
-
-        if let presenter = externalAppConfirmationPresenter {
-            isPresentingExternalAppConfirmation = true
-            presenter(url, sourceHost, target) { [weak self] allowed in
-                guard let self else { return }
-                self.isPresentingExternalAppConfirmation = false
-                guard allowed, let target else { return }
-                self.externalAppOpener(url, target.appURL)
-            }
-            return
-        }
-
-        let alert = Self.makeExternalAppAlert(url: url, sourceHost: sourceHost, target: target)
-        isPresentingExternalAppConfirmation = true
-        externalAppConfirmation = alert
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self else { return }
-            self.isPresentingExternalAppConfirmation = false
-            self.externalAppConfirmation = nil
-            guard let target, response == .alertFirstButtonReturn else { return }
-            self.externalAppOpener(url, target.appURL)
-        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
@@ -1730,12 +1539,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 真正打开了别的网页（点链接、手势后退等）：出错页记下的网址作废，⌘R 重新载入的是当前页。
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        // 别的导航先提交了也说明我们那次已经结束；还没对上决策的载入只认自己的提交。
-        if pendingLoad?.navigation === navigation || pendingLoad?.matched == true { pendingLoad = nil }
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
         committedURL = webView.url
+        committedScriptGeneration = session.userScriptReloadGeneration
         pendingNavigationURL = nil
         isLoadingErrorPage = false
+        refreshUserScriptsPopoverIfShown()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1745,8 +1554,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        // 只认自己的那次：新载入打断旧导航时，旧导航的失败回调可能晚于新载入到达。
-        if pendingLoad?.navigation === navigation { pendingLoad = nil }
         showErrorPage(error, provisional: true)
     }
 
@@ -1756,7 +1563,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         FileHandle.standardError.write(Data("[webcontent] 网页进程退出，重新载入\n".utf8))
-        reload(fromOrigin: false, initiator: .browser)
+        webView.reload()
     }
 
     /// 和 Safari 一样在页面里显示出错原因（不弹窗）。代理连不上时也走这里，不会改走直连。
@@ -1938,6 +1745,127 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private static func sizeJSON(_ size: CGSize) -> [Int] {
         [Int(size.width.rounded()), Int(size.height.rounded())]
     }
+    struct ExternalAppTarget: Equatable {
+        let appURL: URL
+        let displayName: String
+    }
+
+    /// 浏览器自身或 WebKit 原生处理的协议集合，绝不转交系统外部应用（特别是 `file:`，防止网页触发打开本地文件）。
+    private static let internalWebSchemes: Set<String> = [
+        "http",
+        "https",
+        "about",
+        "file",
+        "data",
+        "blob",
+        "javascript",
+        "webkit-extension",
+    ]
+
+    /// 判断 `url` 是否为应由本机外部应用处理的自定义协议（如 `claude://`、`mailto:`、`zoommtg://`）。
+    static func isExternalAppURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
+        if internalWebSchemes.contains(scheme) { return false }
+        if WKWebView.handlesURLScheme(scheme) { return false }
+        return true
+    }
+
+    /// 查询可处理该自定义协议的本机外部应用；若解析回 Safarier 自身则拒绝，防止拉起死循环。
+    static func resolveExternalApp(
+        for url: URL,
+        appURLResolver: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) },
+        currentBundleURL: URL = Bundle.main.bundleURL
+    ) -> ExternalAppTarget? {
+        guard isExternalAppURL(url), let appURL = appURLResolver(url) else { return nil }
+        let resolvedApp = appURL.standardizedFileURL.resolvingSymlinksInPath()
+        let selfApp = currentBundleURL.standardizedFileURL.resolvingSymlinksInPath()
+        guard resolvedApp != selfApp else { return nil }
+        let bundle = Bundle(url: appURL)
+        let bundleNames = [
+            bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+            bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String,
+            FileManager.default.displayName(atPath: appURL.path),
+            appURL.deletingPathExtension().lastPathComponent,
+        ]
+        let displayName = bundleNames
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? appURL.lastPathComponent
+        return ExternalAppTarget(appURL: appURL, displayName: displayName)
+    }
+
+    /// 格式化协议展示文本（如 `claude://`、`mailto:`），只暴露协议名，绝不包含路径、查询参数或令牌。
+    static func externalSchemeDisplay(for url: URL) -> String {
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return "" }
+        return url.absoluteString.lowercased().hasPrefix("\(scheme)://") ? "\(scheme)://" : "\(scheme):"
+    }
+
+    /// 提取触发外部协议跳转的来源域名（优先安全源域名，其次来源帧 URL，最后兜底当前/待加载地址）。
+    static func externalRequestSourceHost(navigationAction: WKNavigationAction, fallbackURL: URL?) -> String? {
+        let originHost = navigationAction.sourceFrame.securityOrigin.host
+        if !originHost.isEmpty { return originHost }
+        if let sourceHost = navigationAction.sourceFrame.request.url?.host, !sourceHost.isEmpty { return sourceHost }
+        if let fallbackHost = fallbackURL?.host, !fallbackHost.isEmpty { return fallbackHost }
+        return nil
+    }
+
+    /// 构建外部应用确认 / 缺失提示弹窗（纯展示文案，不回显链接中的敏感查询参数或令牌）。
+    static func makeExternalAppAlert(url: URL, sourceHost: String?, target: ExternalAppTarget?) -> NSAlert {
+        let alert = NSAlert()
+        let scheme = externalSchemeDisplay(for: url)
+        if let target {
+            if let sourceHost, !sourceHost.isEmpty {
+                alert.messageText = L10n.text("允许「%@」打开「%@」吗？", sourceHost, target.displayName)
+            } else {
+                alert.messageText = L10n.text("要在「%@」中打开此链接吗？", target.displayName)
+            }
+            alert.informativeText = L10n.text(
+                "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。",
+                scheme,
+                target.displayName
+            )
+            alert.addButton(withTitle: L10n.text("允许"))
+            alert.addButton(withTitle: L10n.text("取消"))
+        } else {
+            alert.messageText = L10n.text("没有可打开「%@」链接的应用", scheme)
+            alert.informativeText = L10n.text("本机未安装可处理此协议的应用程序，原页面已保留。")
+            alert.addButton(withTitle: L10n.text("好"))
+        }
+        return alert
+    }
+
+    /// 统一处理网页或地址栏触发的外部应用协议：
+    /// 同一窗口已有弹窗时丢弃重复触发防止堆叠；子框架探测未安装协议时静默忽略以免干扰原页面。
+    func handleExternalAppURL(_ url: URL, sourceHost: String?, isSubframe: Bool) {
+        guard Self.isExternalAppURL(url) else { return }
+        guard !isPresentingExternalAppConfirmation, externalAppConfirmation == nil, window.attachedSheet == nil else { return }
+        let target = externalAppResolver(url)
+        if target == nil, isSubframe { return }
+
+        if let presenter = externalAppConfirmationPresenter {
+            isPresentingExternalAppConfirmation = true
+            presenter(url, sourceHost, target) { [weak self] allowed in
+                guard let self else { return }
+                self.isPresentingExternalAppConfirmation = false
+                guard allowed, let target else { return }
+                self.externalAppOpener(url, target.appURL)
+            }
+            return
+        }
+
+        let alert = Self.makeExternalAppAlert(url: url, sourceHost: sourceHost, target: target)
+        isPresentingExternalAppConfirmation = true
+        externalAppConfirmation = alert
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.isPresentingExternalAppConfirmation = false
+            self.externalAppConfirmation = nil
+            guard let target, response == .alertFirstButtonReturn else { return }
+            self.externalAppOpener(url, target.appURL)
+        }
+    }
+
+
+
 }
 
 /// 工具栏左侧的环境标识：彩色首字母 + 环境名；无痕环境像 Safari 一样标「私密浏览」。

@@ -3,18 +3,42 @@ import WebKit
 import SafarierCore
 import SafarierWebKit
 
+private final class ManagedAtomicFlag: @unchecked Sendable {
+    private var value = false
+    private let lock = NSLock()
+    func take() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if value { return false }
+        value = true
+        return true
+    }
+}
+
 /// 一个 Runner 进程 = 一个环境的浏览会话。所有窗口和标签共用同一个 WKWebViewConfiguration：
 /// 同一个网站数据存储、同一个代理（或 sing-box）、同样的原生引擎接口设置和机型模拟。
 @MainActor
 final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     static let defaultContentSize = NSSize(width: 1280, height: 800)
 
+    static func runOnce(after ready: @escaping @MainActor () async -> Void, timeout: Double, _ action: @escaping @MainActor () -> Void) {
+        let gate = ManagedAtomicFlag()
+        Task { @MainActor in
+            await ready()
+            if gate.take() { action() }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(0, timeout)) {
+            Task { @MainActor in
+                if gate.take() { action() }
+            }
+        }
+    }
+
     private(set) var profile: Profile
     let workspace: SafarierWorkspace
     let outboundDescription: String
     let configuration: WKWebViewConfiguration
     let extensionRuntime: (any WebExtensionRuntimeProtocol)?
-    /// 本环境启用了扩展时，把标签和窗口交给扩展（macOS 15.4 起）。
+    let userScriptRuntime: UserScriptRuntime?
     private(set) var extensionHooks: (any BrowserExtensionHooks)?
     let device: MacDeviceModel?
     let isPrivate: Bool
@@ -22,7 +46,6 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     let startPageDetails: [String]
     let downloads = DownloadsController()
     private(set) var report: PrivacyCapabilityReport
-    /// 本地网络拦截规则装在了这个环境上：网页和扩展发起的顶层导航也要按发起方拦截。
     var blocksLocalNetwork: Bool { report[.localNetworkGuard].name == "active" }
     /// 网页打开的弹窗建 WebView 前补齐页面级隐私设置（本会话实际生效的那一套，见 `WebViewConfigurationFactory.Output.preparePopup`）。
     private let preparePopup: @MainActor (WKWebViewConfiguration) -> PrivacyCapabilityReport
@@ -41,9 +64,6 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private var reportPrinted = false
     private var didFinishLaunching = false
     private var pendingStartup: (urls: [URL], background: Bool)?
-    /// 启动页签要等扩展载入完成再打开（最多等 `extensionStartupTimeout` 秒），见 `start(urls:background:)`。
-    private var waitedForExtensions = false
-    static let extensionStartupTimeout: Double = 5
     /// 默认关闭：普通浏览时不向系统登记可远程检查的调试目标。「开发 → 允许检查网页元素」打开，
     /// ⌥⌘I / ⌥⌘C 打开检查器时也会自动打开（之后新开的窗口、网页弹窗都跟着这个值）。网页读不到它。
     private(set) var inspectable = false
@@ -67,6 +87,11 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     var onProfilesDidChange: (String) -> Void = { scope in
         ProfilesSyncNotification.post(scope: scope)
     }
+    /// 当前会话脚本热重载代数，用来判断已打开的页面是否在最近一次热重载之后才提交导航。
+    private(set) var userScriptReloadGeneration: UInt64 = 0
+    private var profilesSyncObserver: NSObjectProtocol?
+    private var activeExtensionSyncTask: Task<WebExtensionSyncReport, Never>?
+    private var scheduledExtensionSyncTask: Task<Void, Never>?
 
     /// 和管理器里环境头像一样的配色（按 id 固定），方便认出窗口属于哪个环境。
     private static let palette: [NSColor] = [.systemBlue, .systemPurple, .systemPink, .systemOrange, .systemTeal, .systemGreen, .systemIndigo, .systemMint, .systemBrown]
@@ -88,6 +113,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.outboundDescription = outboundDescription
         self.configuration = output.configuration
         self.extensionRuntime = output.extensionRuntime
+        self.userScriptRuntime = output.userScriptRuntime
         self.report = output.report
         self.preparePopup = output.preparePopup
         self.prepareNavigationPreferences = output.prepareNavigationPreferences
@@ -112,12 +138,99 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.startPageDetails = details
         super.init()
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
-        if #available(macOS 15.4, *), let runtime = output.extensionRuntime as? WebExtensionRuntime {
-            extensionHooks = WebExtensionBridge(session: self, runtime: runtime)
+        self.userScriptRuntime?.onOpenTab = { [weak self] url, active in
+            guard let self else { return }
+            self.openTab(in: self.frontmostController, url: url, background: !active)
+        }
+        if #available(macOS 15.4, *), let runtime = self.extensionRuntime as? WebExtensionRuntime {
+            self.extensionHooks = WebExtensionBridge(session: self, runtime: runtime)
+        }
+        startObservingProfilesSync()
+    }
+
+    deinit {
+        if let profilesSyncObserver {
+            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
+        }
+    }
+
+    func startObservingProfilesSync() {
+        stopObservingProfilesSync()
+        profilesSyncObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ProfilesSyncNotification.notificationName,
+            object: ProfilesSyncNotification.workspaceScope(for: workspace.root),
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.scheduleExtensionSyncFromDisk()
+            }
+        }
+    }
+
+    func stopObservingProfilesSync() {
+        if let profilesSyncObserver {
+            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
+            self.profilesSyncObserver = nil
+        }
+    }
+
+    private func scheduleExtensionSyncFromDisk() {
+        let previous = scheduledExtensionSyncTask
+        scheduledExtensionSyncTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            do {
+                _ = try await self.syncExtensionsFromDisk()
+            } catch {
+                self.refreshOpenUserScriptsPopovers()
+            }
+        }
+    }
+
+    /// 从磁盘重新读取当前 profile 启用扩展列表并真实同步运行中的扩展上下文（含卸载已禁用扩展与重载无痕权限变更），
+    /// 同步完成后再刷新打开的面板 UI。
+    @discardableResult
+    func syncExtensionsFromDisk(forceReload: Bool = false) async throws -> WebExtensionSyncReport? {
+        while let pending = activeExtensionSyncTask {
+            _ = await pending.value
+        }
+        guard let runtime = extensionRuntime else {
+            refreshOpenUserScriptsPopovers()
+            return nil
+        }
+        let targetRecords = try workspace.enabledExtensions(for: profile.id)
+        let task = Task { @MainActor in
+            await runtime.syncExtensions(targetRecords, forceReload: forceReload)
+        }
+        activeExtensionSyncTask = task
+        let syncReport = await task.value
+        if activeExtensionSyncTask == task {
+            activeExtensionSyncTask = nil
+        }
+        refreshOpenUserScriptsPopovers()
+        return syncReport
+    }
+
+    @discardableResult
+    func reloadUserScripts() -> [SafarierUserScriptRecord] {
+        let loaded = userScriptRuntime?.reload() ?? []
+        userScriptReloadGeneration &+= 1
+        refreshOpenUserScriptsPopovers()
+        return loaded
+    }
+
+    func refreshOpenUserScriptsPopovers() {
+        for controller in controllers {
+            controller.refreshUserScriptsPopoverIfShown()
         }
     }
 
     // MARK: - 窗口与标签
+
+    enum NavigationInitiator {
+        case browser
+        case content(source: URL?)
+    }
 
     @discardableResult
     func startAgentBridge() throws -> AgentBridgeServer {
@@ -139,15 +252,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 启动页签共用一个窗口，全部挂好后再统一选中第一项并决定前后台显示，避免中途切页和窗口闪烁。
     func start(urls: [URL], background: Bool = false) {
-        // 扩展的后台脚本还没注册好监听器时，起始页里的内容脚本发出的消息会丢失：等扩展载入，最多等这么久。
-        // Agent socket 也等到这之后：它一应答，Agent 就会把环境当作已经打开了启动页签。
-        if let runtime = extensionRuntime, !waitedForExtensions {
-            waitedForExtensions = true
-            Self.runOnce(after: { await runtime.waitUntilSettled() }, timeout: Self.extensionStartupTimeout) { [weak self] in
-                self?.start(urls: urls, background: background)
-            }
-            return
-        }
+        _ = try? startAgentBridge()
         let first = openWindow(url: urls.first, background: true)
         first.window.center()
         var anchor = first
@@ -159,8 +264,6 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             NSApp.activate(ignoringOtherApps: true)
             first.window.makeKeyAndOrderFront(nil)
         }
-        // 启动页签建好、选好之后再接受 Agent：它一应答，Agent 就会把环境当作已经打开。
-        _ = try? startAgentBridge()
     }
 
     /// Runner 入口在 `app.run()` 之前调这里：等 `applicationDidFinishLaunching` 完成再建窗并激活，
@@ -177,7 +280,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private func appendStartupTab(after host: BrowserWindowController, url: URL?) -> BrowserWindowController {
         let controller = makeController(configuration: nil, contentSize: host.window.contentLayoutRect.size)
         attachTab(controller, after: host)
-        show(controller, url: url, popup: false, background: true, initiator: .browser)
+        registerExtensionController(controller, activate: false)
+        show(controller, url: url, popup: false, background: true)
         return controller
     }
 
@@ -193,18 +297,17 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             let ids = Set(tabbed.map(ObjectIdentifier.init))
             for controller in controllers where ids.contains(ObjectIdentifier(controller.window)) {
                 controller.updateKnownTabGroup(group)
+                syncExtensionTabGrouping(controller)
             }
-        } else {
-            controllers.first { $0.window === window }?.updateKnownTabGroup(nil)
+        } else if let controller = controllers.first(where: { $0.window === window }) {
+            controller.updateKnownTabGroup(nil)
+            syncExtensionTabGrouping(controller)
         }
     }
 
     /// 新窗口。`configuration` 来自网页的 window.open（必须用它，opener 关系才在）；`contentSize` 是弹窗要求的尺寸。
     @discardableResult
-    func openWindow(
-        url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, contentSize: NSSize? = nil, background: Bool = false,
-        initiator: BrowserWindowController.NavigationInitiator = .browser
-    ) -> BrowserWindowController {
+    func openWindow(url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, contentSize: NSSize? = nil, background: Bool = false, initiator: NavigationInitiator = .browser) -> BrowserWindowController {
         // 级联的参照窗口要在新窗口建出来之前取；当前是源代码窗口时退回最前面的浏览窗口，一个都没有就居中。
         let anchor = (keyController ?? frontmostController)?.window
         let controller = makeController(configuration: popupConfiguration, contentSize: contentSize ?? newWindowContentSize())
@@ -222,21 +325,24 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             controller.window.makeKeyAndOrderFront(nil)
         }
         controller.window.tabbingMode = .automatic
+        registerExtensionController(controller, activate: !background)
         show(controller, url: url, popup: popupConfiguration != nil, background: background, initiator: initiator)
         return controller
     }
 
     /// 在 `host` 所在窗口里加一个标签。`background` 为 true 时不切过去（⌘点按链接）。
     @discardableResult
-    func openTab(
-        in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false,
-        initiator: BrowserWindowController.NavigationInitiator = .browser
-    ) -> BrowserWindowController {
-        guard let host else { return openWindow(url: url, configuration: popupConfiguration, background: background, initiator: initiator) }
+    func openTab(in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false, initiator: NavigationInitiator = .browser) -> BrowserWindowController {
+        guard let host else {
+            let controller = openWindow(url: nil, configuration: popupConfiguration, background: background)
+            _ = controller.load(url, initiator: initiator)
+            return controller
+        }
         let controller = makeController(configuration: popupConfiguration, contentSize: host.window.contentLayoutRect.size)
         attachTab(controller, after: host)
         // 显式设选中的标签：后台打开时留在原标签，前台打开时切到新标签。
         host.window.tabGroup?.selectedWindow = background ? host.window : controller.window
+        registerExtensionController(controller, activate: !background)
         if background {
             if host.window.isKeyWindow {
                 host.window.makeKeyAndOrderFront(nil)
@@ -252,13 +358,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 网页打开的视图（window.open、target=_blank、右键「在新标签页 / 新窗口中打开」）由 WebKit 自己载入：
     /// 不显示起始页，也不把焦点交给地址栏（否则地址栏停在空白编辑状态，后台标签切过去时还会被抢焦点）。
-    private func show(_ controller: BrowserWindowController, url: URL?, popup: Bool, background: Bool, initiator: BrowserWindowController.NavigationInitiator) {
-        // 标签已经放进窗口组，扩展看到的窗口归属才对。
-        extensionHooks?.tabOpened(controller)
-        guard popup else {
-            controller.load(url, initiator: initiator)
-            return
-        }
+    private func show(_ controller: BrowserWindowController, url: URL?, popup: Bool, background: Bool, initiator: NavigationInitiator = .browser) {
+        guard popup else { _ = controller.load(url, initiator: initiator); return }
         controller.updateState()
         if !background { controller.window.makeFirstResponder(controller.webView) }
     }
@@ -293,26 +394,6 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         return webView
     }
 
-    /// `ready` 完成或超时，先到的一方执行一次 `action`。两边各是独立任务：`ready` 一直不返回也不会挡住超时。
-    static func runOnce(after ready: @escaping @MainActor () async -> Void, timeout: Double, _ action: @escaping @MainActor () -> Void) {
-        final class Once { var fired = false }
-        let once = Once()
-        let fire: @MainActor () -> Void = {
-            guard !once.fired else { return }
-            once.fired = true
-            action()
-        }
-        Task { @MainActor in
-            await ready()
-            fire()
-        }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            fire()
-        }
-    }
-
-    /// 扩展的弹出面板由 WebKit 建，建好后补上和标签页一样的像素比。返回是否模拟了机型。
     @discardableResult
     func applyDeviceSimulation(to webView: WKWebView) -> Bool {
         guard let deviceSimulation else { return false }
@@ -394,8 +475,25 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     var openControllers: [BrowserWindowController] { controllers }
 
     func controllerClosed(_ controller: BrowserWindowController) {
-        controllers.removeAll { $0 === controller }
         extensionHooks?.tabClosed(controller)
+        controllers.removeAll { $0 === controller }
+    }
+
+    private func registerExtensionController(_ controller: BrowserWindowController, activate: Bool) {
+        extensionHooks?.tabOpened(controller)
+        if activate { extensionHooks?.tabActivated(controller) }
+    }
+
+    private func syncExtensionTabGrouping(_ controller: BrowserWindowController) {
+        // The legacy bridge observes native tab-group changes itself.
+    }
+
+    func notifyExtensionTabActivated(_ controller: BrowserWindowController) {
+        extensionHooks?.tabActivated(controller)
+    }
+
+    func notifyExtensionTabChanged(url: Bool = false, title: Bool = false, loading: Bool = false, for controller: BrowserWindowController) {
+        extensionHooks?.tabChanged(controller, url: url, title: title, loading: loading)
     }
 
     // MARK: - 最近关闭的窗口与标签
@@ -504,8 +602,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         if restored.count > 1 {
             first.window.tabGroup?.selectedWindow = active.window
         }
-        // 恢复的标签不经过 show()：放进窗口组后同样告诉扩展。
-        for controller in restored { extensionHooks?.tabOpened(controller) }
+        for (index, controller) in restored.enumerated() {
+            registerExtensionController(controller, activate: index == selectedIndex)
+        }
         active.window.makeKeyAndOrderFront(nil)
         active.load(closedWindow.urls[selectedIndex])
         return active
@@ -886,6 +985,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         // ⌘Q 时窗口都还开着：记下全部标签。关掉最后一个窗口时已经在关窗口那里记过了。
         if !controllers.isEmpty { saveLastSession(openTabURLs) }
         history.flush()
+        userScriptRuntime?.stop()
         stopAgentBridge()
         RunnerMain.stopSingbox()
     }

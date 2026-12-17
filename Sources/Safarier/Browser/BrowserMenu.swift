@@ -94,7 +94,6 @@ enum BrowserMenu {
         history.submenu?.delegate = HistoryMenuDelegate.shared
         main.addItem(history)
 
-        // 本机 App 自带的 Safari 扩展在子菜单打开前重新查找。
         let safariExtensions = submenu("安装本机的 Safari 扩展", [])
         safariExtensions.submenu?.delegate = SafariExtensionsMenuDelegate.shared
         main.addItem(submenu("开发", [
@@ -106,8 +105,11 @@ enum BrowserMenu {
             .separator(),
             item("拷贝环境诊断摘要", #selector(BrowserActions.copyDiagnostics(_:)), "d", [.command, .option, .shift]),
             item("加载扩展…", #selector(BrowserActions.loadExtension(_:))),
-            safariExtensions,
             item("管理已安装扩展…", #selector(BrowserActions.manageExtensions(_:))),
+            safariExtensions,
+            .separator(),
+            item("加载油猴脚本…", #selector(BrowserActions.loadUserScript(_:))),
+            item("管理油猴脚本…", #selector(BrowserActions.manageUserScripts(_:))),
         ]))
 
         let windowMenu = NSMenu(title: L10n.text("窗口"))
@@ -170,7 +172,6 @@ enum BrowserMenu {
     /// 动态加进去的菜单项（最近访问和它们下面的分隔线）用这个 tag 认出来，刷新时先删掉。
     static let recentHistoryTag = 7_311
 
-    /// 每个还没安装的扩展一项，菜单项带着它的 `.appex` 地址；没有时放一条灰色提示。
     static func updateSafariExtensions(in menu: NSMenu, available: [InstalledSafariExtension]) {
         menu.removeAllItems()
         for found in available {
@@ -178,7 +179,9 @@ enum BrowserMenu {
             entry.representedObject = found.bundleURL
             menu.addItem(entry)
         }
-        if available.isEmpty { menu.addItem(NSMenuItem(title: L10n.text("没有可安装的 Safari 扩展"), action: nil, keyEquivalent: "")) }
+        if available.isEmpty {
+            menu.addItem(NSMenuItem(title: L10n.text("没有可安装的 Safari 扩展"), action: nil, keyEquivalent: ""))
+        }
     }
 
     /// 把最近访问的网页填进「历史记录」菜单（放在「清除历史记录…」上面），点了交给响应链上的 `openHistoryEntry(_:)`。
@@ -264,6 +267,9 @@ enum BrowserMenu {
     @objc optional func loadExtension(_ sender: Any?)
     @objc optional func manageExtensions(_ sender: Any?)
     @objc optional func installSafariExtension(_ sender: Any?)
+    @objc optional func loadUserScript(_ sender: Any?)
+    @objc optional func manageUserScripts(_ sender: Any?)
+    @objc optional func showUserScriptsPopover(_ sender: Any?)
     @objc optional func cycleWindowsForward(_ sender: Any?)
     @objc optional func cycleWindowsBackward(_ sender: Any?)
     @objc optional func duplicateTab(_ sender: Any?)
@@ -291,15 +297,15 @@ final class HistoryMenuDelegate: NSObject, NSMenuDelegate {
     }
 }
 
-/// 「开发 → 安装本机的 Safari 扩展」打开前，列出本机 App 自带、当前工作目录还没安装的 Safari 扩展。
+
 @MainActor
 final class SafariExtensionsMenuDelegate: NSObject, NSMenuDelegate {
     static let shared = SafariExtensionsMenuDelegate()
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let session = NSApp.delegate as? BrowserSession else { return }
-        // shortcut: 打开菜单时同步扫描（本机实测约 30 ms），应用文件夹在慢速磁盘上会让菜单晚出现；需要时改成后台缓存。
         let records = (try? session.workspace.extensionRecords()) ?? []
-        BrowserMenu.updateSafariExtensions(in: menu, available: SafariExtensionCatalog.installed().filter { !session.workspace.isInstalled($0, among: records) })
+        let available = SafariExtensionCatalog.installed().filter { !session.workspace.isInstalled($0, among: records) }
+        BrowserMenu.updateSafariExtensions(in: menu, available: available)
     }
 }

@@ -51,4 +51,13 @@ public enum ProxyConfigurationBuilder {
         }
         store.proxyConfigurations = [try makeConfiguration(for: settings, password: password)]
     }
+
+    /// 将统一的 fail-closed ProxyConfiguration（`allowFailover = false`）应用到 `URLSessionConfiguration`。
+    public static func apply(_ settings: ProxySettings?, password: String?, to configuration: URLSessionConfiguration) throws {
+        guard let settings else {
+            configuration.proxyConfigurations = []
+            return
+        }
+        configuration.proxyConfigurations = [try makeConfiguration(for: settings, password: password)]
+    }
 }

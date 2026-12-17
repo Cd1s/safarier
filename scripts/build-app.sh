@@ -139,7 +139,7 @@ BUILD_ARGS=(
   -c release
   --arch arm64 --arch x86_64
   --sdk "$SDK_PATH"
-  -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VERSION"
+  -Xlinker=-platform_version -Xlinker=macos -Xlinker=14.0 -Xlinker="$SDK_VERSION"
 )
 
 verify_vtool() {

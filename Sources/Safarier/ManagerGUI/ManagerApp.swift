@@ -10,7 +10,8 @@ enum ManagerGUI {
 
     static func start() -> Never {
         // 保存的界面语言要在建窗口前套用：没按它启动过就带 -AppleLanguages 重启自己。
-        UILanguage.applyAtLaunch()
+        // 重启成功后直接退出，不能再往下拿单实例锁并启动管理器，否则新实例会误判双开而退出。
+        guard UILanguage.applyAtLaunch() else { exit(0) }
         let workspace: SafarierWorkspace
         do {
             workspace = try SafarierWorkspace.default()

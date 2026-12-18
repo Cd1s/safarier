@@ -51,29 +51,73 @@ enum UILanguage {
     }
 
     /// 启动时套用保存的选择：进程语言还不是选中的语言就重启自己。
+    /// 返回 false 表示已经拉起新实例，当前进程应直接退出，不能再拿单实例锁或建窗口；
+    /// 返回 true 表示按当前进程语言继续启动。
     /// 裸可执行文件（`scripts/dev.sh`）没法重新拉起自己，保存后继续运行。
     @MainActor
-    static func applyAtLaunch() {
-        guard let selected = stored() else { return }
+    static func applyAtLaunch(
+        saved: String? = stored(),
+        preferredLanguage: String? = Locale.preferredLanguages.first,
+        arguments: [String] = ProcessInfo.processInfo.arguments,
+        relaunch: @MainActor () -> Bool = { relaunchAtStartup() }
+    ) -> Bool {
+        guard let selected = saved else { return true }
         // 已经带着 -AppleLanguages 启动（就是我们重启的）：不再重启，避免系统把语言代码归一化后反复拉起。
-        guard !ProcessInfo.processInfo.arguments.contains("-AppleLanguages") else { return }
-        guard Locale.preferredLanguages.first != selected else { return }
-        relaunch()
+        guard !arguments.contains("-AppleLanguages") else { return true }
+        guard preferredLanguage != selected else { return true }
+        return relaunch()
+    }
+
+    /// 启动阶段不能像菜单切换那样边跑事件循环边等重启：这里同步等到新实例拉起，
+    /// 成功返回 false 让旧进程直接退出；失败时提示并返回 true，继续用当前语言启动。
+    @MainActor
+    private static func relaunchAtStartup() -> Bool {
+        let bundle = Bundle.main.bundleURL
+        guard let configuration = openConfiguration() else {
+            FileHandle.standardError.write(Data("语言设置已保存，打包成 .app 后重新启动生效\n".utf8))
+            return true
+        }
+        // 先释放单实例锁再拉新实例，避免新进程在旧进程退出前误判双开而退出。
+        ManagerGUI.releaseManagerLock()
+        let done = DispatchSemaphore(value: 0)
+        var launchFailed = false
+        NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { _, error in
+            launchFailed = error != nil
+            done.signal()
+        }
+        while done.wait(timeout: .now() + 0.02) == .timedOut {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        guard launchFailed else { return false }
+        _ = NSApplication.shared
+        let alert = NSAlert()
+        alert.messageText = L10n.text("无法重新启动 Safarier")
+        alert.informativeText = L10n.text("语言设置已保存，下次启动时生效。")
+        alert.addButton(withTitle: L10n.text("好"))
+        alert.runModal()
+        return true
     }
 
     @MainActor
-    private static func relaunch() {
+    private static func openConfiguration() -> NSWorkspace.OpenConfiguration? {
         let bundle = Bundle.main.bundleURL
-        guard bundle.pathExtension == "app" else {
-            FileHandle.standardError.write(Data("语言设置已保存，打包成 .app 后重新启动生效\n".utf8))
-            return
-        }
+        guard bundle.pathExtension == "app" else { return nil }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.arguments = launchArguments(for: stored())
         configuration.activates = true
         if let home = ProcessInfo.processInfo.environment["SAFARIER_HOME"], !home.isEmpty {
             configuration.environment = ["SAFARIER_HOME": home]
+        }
+        return configuration
+    }
+
+    @MainActor
+    private static func relaunch() {
+        let bundle = Bundle.main.bundleURL
+        guard let configuration = openConfiguration() else {
+            FileHandle.standardError.write(Data("语言设置已保存，打包成 .app 后重新启动生效\n".utf8))
+            return
         }
         // 先释放单实例锁再拉新实例，避免新进程在旧进程退出前误判双开而退出。
         let workspace = ManagerApp.workspace

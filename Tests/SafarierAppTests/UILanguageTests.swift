@@ -44,6 +44,50 @@ final class UILanguageTests: XCTestCase {
         }
     }
 
+    /// 启动时已按保存的语言运行（或带重启参数）就不该再拉起新实例，否则会陷入启动循环。
+    func testApplyAtLaunchContinuesWithoutRelaunchWhenLanguageAlreadyMatches() {
+        var relaunched = false
+        let relaunch = { relaunched = true; return false }
+
+        XCTAssertTrue(UILanguage.applyAtLaunch(
+            saved: nil, preferredLanguage: "ru", arguments: ["Safarier"], relaunch: relaunch
+        ))
+        XCTAssertTrue(UILanguage.applyAtLaunch(
+            saved: "en", preferredLanguage: "en", arguments: ["Safarier"], relaunch: relaunch
+        ))
+        XCTAssertTrue(UILanguage.applyAtLaunch(
+            saved: "en",
+            preferredLanguage: "ru",
+            arguments: ["Safarier", "-AppleLanguages", "(en)"],
+            relaunch: relaunch
+        ))
+        XCTAssertFalse(relaunched)
+    }
+
+    /// 重启成功时 applyAtLaunch 返回 false，让 ManagerGUI.start 直接退出而不去抢单实例锁；
+    /// 重启失败时返回 true，继续用当前语言启动。
+    func testApplyAtLaunchPropagatesRelaunchOutcome() {
+        var relaunchCount = 0
+
+        let launched = UILanguage.applyAtLaunch(
+            saved: "en",
+            preferredLanguage: "ru",
+            arguments: ["Safarier"],
+            relaunch: { relaunchCount += 1; return false }
+        )
+        XCTAssertFalse(launched)
+        XCTAssertEqual(relaunchCount, 1)
+
+        let failed = UILanguage.applyAtLaunch(
+            saved: "en",
+            preferredLanguage: "ru",
+            arguments: ["Safarier"],
+            relaunch: { relaunchCount += 1; return true }
+        )
+        XCTAssertTrue(failed)
+        XCTAssertEqual(relaunchCount, 2)
+    }
+
     /// 重启参数：跟随系统不带参数；显式语言带成对的 `-AppleLanguages` 和带括号的语言标签。
     func testLaunchArgumentsUseAppleLanguagesOnlyForExplicitChoice() {
         XCTAssertEqual(UILanguage.launchArguments(for: nil), [])

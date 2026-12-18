@@ -80,7 +80,7 @@ final class ManagerModel: ObservableObject {
     }
 
     let workspace: SafarierWorkspace
-    private let credentials: any CredentialStore
+    let credentials: any CredentialStore
     private let proxyTester: ProxyConnectionTester.Test
     private var proxyTestTasks: [UUID: Task<Void, Never>] = [:]
     @Published private(set) var proxyTests: [UUID: ProxyTestState] = [:]
@@ -552,12 +552,17 @@ final class ManagerModel: ObservableObject {
         proxy.host = proxy.host.trimmingCharacters(in: .whitespacesAndNewlines)
         proxy.username = proxy.username?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !proxy.name.isEmpty else { throw ProxyManagementError.emptyName }
+        guard !proxy.host.isEmpty else { throw ProxyManagementError.emptyHost }
         if proxy.username?.isEmpty == true { throw ProxyManagementError.emptyUsername }
         try workspace.validateProxyChain(proxy)
         if case .custom(let json) = proxy.upstream {
             proxy.upstream = .custom(try CustomOutbound.encoded(CustomOutbound.parse(json)))
         }
-        let previous = try credentials.password(forKey: proxy.credentialKey)
+        // 仅在编辑已有且开启了认证的代理时读取旧密码，避免无认证代理触碰钥匙串。
+        let existing = isNew ? nil : try workspace.proxies.record(id: proxy.id)
+        let previous: String? = existing?.username?.isEmpty == false
+            ? try credentials.password(forKey: proxy.credentialKey)
+            : nil
         let next = proxy.username == nil ? nil : password ?? previous
         if proxy.username != nil, next?.isEmpty != false { throw ProxyManagementError.missingPassword }
         try withProxyPassword(next, previous: previous, key: proxy.credentialKey) {

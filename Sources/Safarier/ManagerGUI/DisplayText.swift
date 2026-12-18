@@ -205,8 +205,311 @@ enum DisplayText {
                          result.nodes.count, result.skippedCount, detail)
     }
 
-    /// 错误说明。订阅解析错误里可能带着整行链接（含密码），这里只显示协议名。
+    /// 错误说明。订阅解析错误里可能带着整行链接（含密码），统一经 `sanitizeDiagnosticText` 脱敏后再返回。
     static func describe(_ error: Error) -> String {
+        sanitizeDiagnosticText(rawDescribe(error))
+    }
+
+    /// 跨模块错误与诊断文本脱敏：隐藏 URL 认证凭据、常见敏感查询参数值以及本机用户/临时目录路径。
+    static func sanitizeDiagnosticText(_ raw: String) -> String {
+        guard !raw.isEmpty else { return raw }
+        var text = redactURLCredentials(in: raw)
+        text = replaceMatches(of: sensitiveQueryParamRegex, in: text, withTemplate: "$1$2=***")
+        text = replaceMatches(of: tempPathRegex, in: text, withTemplate: "<temp-path>")
+        text = replaceMatches(of: userHomePathRegex, in: text, withTemplate: "~")
+        return text
+    }
+
+    private static let urlCandidateRegex = try! NSRegularExpression(
+        pattern: #"([a-zA-Z][a-zA-Z0-9+.-]{1,15}://)([^\s"'`<>(){}「」『』【】（）《》，。；、：！？]+)"#
+    )
+
+    private static let sensitiveQueryParamRegex = try! NSRegularExpression(
+        pattern: #"([?&])(subscription_key|access_token|sub_key|api_key|apikey|password|passwd|secret|token|pass|auth|pwd|key)=([^&#\s"'`<>(){}「」『』【】（）《》，。；、：！？]+)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let tempPathRegex = try! NSRegularExpression(
+        pattern: #"(?:/private/var/folders|/var/folders|/private/tmp)(?:/[^\s"'<>(){}「」『』【】（）《》，。；、:]+)?"#
+    )
+
+    private static let userHomePathRegex = try! NSRegularExpression(
+        pattern: #"(?:/private)?/Users/[^/\s"'<>(){}「」『』【】（）《》，。；、:]+"#
+    )
+
+    private static func replaceMatches(
+        of regex: NSRegularExpression,
+        in text: String,
+        withTemplate template: String
+    ) -> String {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+    }
+
+    private static func redactURLCredentials(in text: String) -> String {
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        let matches = urlCandidateRegex.matches(in: text, options: [], range: fullRange)
+        guard !matches.isEmpty else { return text }
+
+        var result = text
+        for match in matches.reversed() {
+            guard let restRange = Range(match.range(at: 2), in: result) else { continue }
+            guard let atIndex = credentialAtIndex(in: result[restRange]) else { continue }
+            result.replaceSubrange(restRange.lowerBound..<atIndex, with: "***")
+        }
+        return result
+    }
+
+    /// 定位 URL 候选体（`scheme://` 之后）中真正的认证分隔 `@`，兼容密码含 `#`/`@`/`?`/`/`，同时不误伤无认证 URL 查询/备注里的 `@`。
+    private static func credentialAtIndex(in rest: Substring) -> String.Index? {
+        guard rest.contains("@") else { return nil }
+
+        let firstDelimiter = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
+        let authorityEnd = firstDelimiter ?? rest.endIndex
+        let authoritySegment = rest[..<authorityEnd]
+
+        // 1. 先在严格 RFC 权限段（第一个 `/`, `?`, `#` 之前）内倒序查找 `@`，
+        //    避免不含 `/` 的认证 URL 被 fragment/query 中的邮箱或标记（如 `#contact@ops.com`）误替换主机。
+        if let match = lastCredentialAtIndex(
+            in: authoritySegment,
+            fullSlice: authoritySegment,
+            requireExplicitHost: false,
+            requirePort: false
+        ) {
+            return match
+        }
+
+        // 无 `/`, `?`, `#` 时不存在可放宽的后续片段，直接结束。
+        guard firstDelimiter != nil else { return nil }
+
+        // 2. 若权限段本身已是严格的合法无认证主机（如 `https://sub.example.com/api?email=a@example.com`
+        //    或 `socks5://198.51.100.2:1080#HK@node:1`），不脱敏后续路径/查询/备注里的 `@`。
+        //    使用 `isExplicitHostAuthority` 可防止 `http://alice:2026/secret@proxy.example.com:8080` 漏脱敏。
+        let leadingAuthority = extractAuthorityToken(from: authoritySegment)
+        if isExplicitHostAuthority(leadingAuthority) {
+            return nil
+        }
+
+        // 2b. 若权限段为单标签无认证主机（含或不含端口，如 `http://intranet:8080/api?email=a@example.com`），
+        //     且 `/` 后首个 `?`/`#` 之前不存在任何 `@`，则查询/备注中无端口邮箱绝不应劫持主机。
+        let firstSlash = rest.firstIndex(of: "/")
+        let firstQueryOrHash = rest.firstIndex(where: { $0 == "?" || $0 == "#" })
+        let leadingIsSingleLabelHost = !leadingAuthority.contains(":") && isValidASCIIHostToken(leadingAuthority)
+        let leadingIsSingleLabelHostPort = isLikelyHostPortAuthority(leadingAuthority, requirePort: true)
+        if firstSlash != nil,
+           let queryOrHash = firstQueryOrHash,
+           firstSlash! < queryOrHash,
+           !rest[..<queryOrHash].contains("@"),
+           leadingIsSingleLabelHost || leadingIsSingleLabelHostPort {
+            return lastCredentialAtIndex(
+                in: rest[queryOrHash...],
+                fullSlice: rest,
+                requireExplicitHost: true,
+                requirePort: true
+            )
+        }
+
+        // 3. 兜底兼容密码含未转义 `?`/`#`（先扫首个 `/` 之前）或 `/`（再扫全串）的认证 URL。
+        let beforeSlashEnd = firstSlash ?? rest.endIndex
+        if beforeSlashEnd > authorityEnd,
+           let match = fallbackCredentialAtIndex(in: rest[..<beforeSlashEnd]) {
+            return match
+        }
+
+        if firstSlash != nil {
+            return fallbackCredentialAtIndex(in: rest)
+        }
+        return nil
+    }
+
+    private static func fallbackCredentialAtIndex(in slice: Substring) -> String.Index? {
+        // 3a. 优先在首个 `?`/`#` 之前的路径段内查找 `@explicitHost`，
+        //     防止 `https://alice:p/w@proxy.example.com/api?email=a@example.com` 被查询参数邮箱吞掉真实主机。
+        if let firstQueryOrHash = slice.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            let beforeQuery = slice[..<firstQueryOrHash]
+            if let match = lastCredentialAtIndex(in: beforeQuery, fullSlice: slice, requireExplicitHost: true, requirePort: true) {
+                return match
+            }
+            if let match = lastCredentialAtIndex(in: beforeQuery, fullSlice: slice, requireExplicitHost: true, requirePort: false) {
+                return match
+            }
+        }
+        if let match = lastCredentialAtIndex(in: slice, fullSlice: slice, requireExplicitHost: true, requirePort: true) {
+            return match
+        }
+        if let match = lastCredentialAtIndex(
+            in: slice,
+            fullSlice: slice,
+            requireExplicitHost: true,
+            requirePort: false,
+            skipQueryParameterEmail: true
+        ) {
+            return match
+        }
+        return lastCredentialAtIndex(in: slice, fullSlice: slice, requireExplicitHost: false, requirePort: true)
+    }
+
+    private static func lastCredentialAtIndex(
+        in searchSlice: Substring,
+        fullSlice: Substring,
+        requireExplicitHost: Bool,
+        requirePort: Bool,
+        skipQueryParameterEmail: Bool = false
+    ) -> String.Index? {
+        for index in searchSlice.indices.reversed() where searchSlice[index] == "@" {
+            guard index > fullSlice.startIndex else { continue }
+            if skipQueryParameterEmail, isLikelyQueryParameterEmail(at: index, in: fullSlice) {
+                continue
+            }
+            let afterAt = fullSlice[fullSlice.index(after: index)...]
+            let candidate = extractAuthorityToken(from: afterAt)
+            let matched = requireExplicitHost
+                ? isExplicitHostAuthority(candidate, requirePort: requirePort)
+                : isLikelyHostPortAuthority(candidate, requirePort: requirePort)
+            if matched {
+                return index
+            }
+        }
+        return nil
+    }
+
+    /// 判断无端口 `@` 是否位于查询参数值中（形如 `?email=alice@example.com` 或 `&contact=a@b.com`）。
+    private static func isLikelyQueryParameterEmail(at atIndex: String.Index, in fullSlice: Substring) -> Bool {
+        let prefix = fullSlice[..<atIndex]
+        guard let queryStart = prefix.firstIndex(of: "?") else { return false }
+        let queryPart = prefix[prefix.index(after: queryStart)...]
+        let lastParam = queryPart.split(separator: "&", omittingEmptySubsequences: false).last ?? queryPart
+        return lastParam.contains("=")
+    }
+
+    private static func extractAuthorityToken(from text: Substring) -> Substring {
+        var token: Substring
+        if let boundary = text.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" || $0 == "," || $0 == ";" || $0 == ")" }) {
+            token = text[..<boundary]
+        } else {
+            token = text
+        }
+        while let last = token.last {
+            if last == "." || last == ":" || last == "!" || last == "`" {
+                token = token.dropLast()
+            } else if last == "]" {
+                let openCount = token.filter { $0 == "[" }.count
+                let closeCount = token.filter { $0 == "]" }.count
+                if closeCount > openCount || !token.hasPrefix("[") {
+                    token = token.dropLast()
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+        return token
+    }
+
+    private static func isLikelyHostPortAuthority(_ token: Substring, requirePort: Bool = false) -> Bool {
+        guard !token.isEmpty else { return false }
+        if token.hasPrefix("[") {
+            guard let closeBracket = token.firstIndex(of: "]") else { return false }
+            let inner = token[token.index(after: token.startIndex)..<closeBracket]
+            guard isBracketedIPv6Literal(inner) else { return false }
+            let afterBracket = token[token.index(after: closeBracket)...]
+            if afterBracket.isEmpty {
+                return !requirePort
+            }
+            guard afterBracket.hasPrefix(":") else { return false }
+            return isValidPortNumber(afterBracket.dropFirst())
+        }
+
+        if let colonIndex = token.firstIndex(of: ":") {
+            let host = token[..<colonIndex]
+            let portPart = token[token.index(after: colonIndex)...]
+            guard !portPart.contains(":"),
+                  isValidASCIIHostToken(host),
+                  isValidPortNumber(portPart) else {
+                return false
+            }
+            return true
+        }
+
+        guard !requirePort else { return false }
+        return isExplicitHost(token)
+    }
+
+    private static func isExplicitHostAuthority(_ token: Substring, requirePort: Bool = false) -> Bool {
+        guard !token.isEmpty else { return false }
+        if token.hasPrefix("[") {
+            return isLikelyHostPortAuthority(token, requirePort: requirePort)
+        }
+        if let colonIndex = token.firstIndex(of: ":") {
+            let host = token[..<colonIndex]
+            let portPart = token[token.index(after: colonIndex)...]
+            guard !portPart.contains(":"), isValidPortNumber(portPart) else { return false }
+            return isExplicitHost(host)
+        }
+        guard !requirePort else { return false }
+        return isExplicitHost(token)
+    }
+
+    private static func isExplicitHost(_ host: Substring) -> Bool {
+        guard isValidASCIIHostToken(host) else { return false }
+        let lower = host.lowercased()
+        if lower == "localhost" || isIPv4Literal(host) {
+            return true
+        }
+        return host.contains(".") && host.unicodeScalars.contains { scalar in
+            (scalar.value >= 0x41 && scalar.value <= 0x5A) || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+        }
+    }
+
+    private static func isValidASCIIHostToken(_ host: Substring) -> Bool {
+        guard !host.isEmpty else { return false }
+        return host.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (
+                (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || scalar == "." || scalar == "-" || scalar == "_"
+            )
+        }
+    }
+
+    private static func isValidPortNumber(_ text: Substring) -> Bool {
+        guard !text.isEmpty,
+              text.allSatisfy(\.isASCII),
+              text.allSatisfy(\.isNumber),
+              let port = Int(text),
+              (1...65535).contains(port) else {
+            return false
+        }
+        return true
+    }
+
+    private static func isIPv4Literal(_ text: Substring) -> Bool {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { part in
+            !part.isEmpty
+                && part.count <= 3
+                && part.allSatisfy(\.isASCII)
+                && part.allSatisfy(\.isNumber)
+                && (Int(part).map { (0...255).contains($0) } ?? false)
+        }
+    }
+
+    private static func isBracketedIPv6Literal(_ text: Substring) -> Bool {
+        guard !text.isEmpty, text.contains(":") else { return false }
+        return text.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (
+                (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x46)
+                || (scalar.value >= 0x61 && scalar.value <= 0x66)
+                || scalar == ":" || scalar == "."
+            )
+        }
+    }
+
+    private static func rawDescribe(_ error: Error) -> String {
         switch error {
         case let error as ProfileValidationError:
             switch error {
@@ -220,6 +523,12 @@ enum DisplayText {
             case .missingNodeName: return L10n.text("请选择订阅里的节点。")
             case .unknownDeviceModel(let id): return L10n.text("未知机型：%@。", id)
             case .invalidLocalNetworkInterface: return L10n.text("锁定的本机物理网卡配置无效，请重新选择出网网卡。")
+            }
+        case let error as ProxyValidationError:
+            switch error {
+            case .emptyHost: return L10n.text("代理服务器地址不能为空。")
+            case .invalidHost(let host): return L10n.text("代理服务器地址无效：%@。", sanitizeDiagnosticText(host))
+            case .invalidPort(let port): return L10n.text("代理端口无效：%lld（必须在 1–65535 之间）。", port)
             }
         case let error as LocalNetworkDirectError:
             return error.description

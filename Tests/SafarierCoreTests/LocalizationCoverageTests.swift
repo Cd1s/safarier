@@ -6,6 +6,7 @@ final class LocalizationCoverageTests: XCTestCase {
     private static let repositoryRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     private static let englishTableURL = repositoryRoot.appendingPathComponent("Resources/en.lproj/Localizable.strings")
+    private static let russianTableURL = repositoryRoot.appendingPathComponent("Resources/ru.lproj/Localizable.strings")
     private static let sourcesURL = repositoryRoot.appendingPathComponent("Sources")
 
     // MARK: - 英文表
@@ -43,6 +44,32 @@ final class LocalizationCoverageTests: XCTestCase {
     func testEnglishTableKeepsKnownTranslation() throws {
         let table = try englishTable()
         XCTAssertEqual(table["启动浏览器"], "Launch Browser", "英文表不能只剩空壳")
+    }
+
+    // MARK: - 俄文表
+
+    /// 俄文表不能漏键、留空值、多出过期键，占位符要和英文表同类型同顺序。
+    func testRussianTableCoversEnglishKeysAndKeepsPlaceholders() throws {
+        let english = try englishTable()
+        let russian = try russianTable()
+        XCTAssertEqual(Set(russian.keys), Set(english.keys), "俄文表的键集和英文表不一致")
+
+        var failures: [String] = []
+        for key in english.keys.sorted() {
+            guard let value = russian[key] else { continue }
+            if value.isEmpty {
+                failures.append("译文为空：\(quoted(key))")
+            }
+            let englishFormat = scanFormatSpecifiers(try XCTUnwrap(english[key]))
+            let valueFormat = scanFormatSpecifiers(value)
+            if !valueFormat.invalid.isEmpty {
+                failures.append("译文里有不认识的占位符 \(valueFormat.invalid)：\(quoted(key)) → \(quoted(value))")
+            }
+            if englishFormat.specifiers != valueFormat.specifiers {
+                failures.append("占位符不一致：\(quoted(key)) → \(quoted(value))（\(englishFormat.specifiers) · \(valueFormat.specifiers)）")
+            }
+        }
+        XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
     }
 
     // MARK: - 源码调用点
@@ -107,6 +134,12 @@ final class LocalizationCoverageTests: XCTestCase {
         let data = try Data(contentsOf: Self.englishTableURL)
         let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
         return try XCTUnwrap(plist as? [String: String], "\(Self.englishTableURL.path) 不是字符串表")
+    }
+
+    private func russianTable() throws -> [String: String] {
+        let data = try Data(contentsOf: Self.russianTableURL)
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        return try XCTUnwrap(plist as? [String: String], "\(Self.russianTableURL.path) 不是字符串表")
     }
 
     private func generatedChineseTable() throws -> [String: String] {

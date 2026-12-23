@@ -138,7 +138,7 @@ struct ManagerApp: App {
                 Button("反馈问题 (GitHub Issues)") { AboutAndUpdateController.openIssues() }
             }
             CommandGroup(replacing: .newItem) {
-                Button("新建环境…") { model.sheet = .newProfile }
+                Button("新建环境…") { model.sheet = .newProfile(group: model.groupOfSelection?.id) }
                     .keyboardShortcut("n")
                 Button("添加订阅…") { model.sheet = .newSubscription }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -175,12 +175,7 @@ struct ManagerApp: App {
                 }
                 .keyboardShortcut("k", modifiers: [.command, .option])
                 Divider()
-                Button("启动浏览器") { model.selectedProfile.map(model.launch) }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.selectedProfile.map { model.runState($0.id) != .stopped } ?? true)
-                Button("复制环境") { model.selectedProfile.map { _ = model.duplicate($0) } }
-                    .keyboardShortcut("d", modifiers: .command)
-                    .disabled(model.selectedProfile == nil)
+                ProfileCommands(model: model)
                 Divider()
                 Button("刷新全部订阅") { model.refreshAllSubscriptions() }
                     .disabled(model.subscriptions.isEmpty)

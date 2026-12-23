@@ -5,6 +5,7 @@ import SafarierCore
 struct SafarierAppView: View {
     @ObservedObject var model: ManagerModel
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -24,7 +25,7 @@ struct SafarierAppView: View {
         }
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
-            case .newProfile: ProfileEditorView(model: model, original: nil)
+            case .newProfile(let group): ProfileEditorView(model: model, original: nil, group: group)
             case .newSubscription: SubscriptionEditorView(model: model)
             case .renameSubscription(let subscription): SubscriptionRenameView(model: model, subscription: subscription)
             case .newProxy: ProxyEditorView(model: model, original: nil)
@@ -32,6 +33,10 @@ struct SafarierAppView: View {
             case .importCookies(let profile): CookieImportView(model: model, profile: profile)
             case .exportBackup(let ids): BackupExportView(model: model, selected: ids)
             case .importBackup(let url): BackupImportView(model: model, url: url)
+            case .newGroup(let members): ProfileGroupEditor(model: model, original: nil, members: members)
+            case .editGroup(let group): ProfileGroupEditor(model: model, original: group)
+            case .bulk(let action, let ids): BulkActionSheet(model: model, action: action, ids: ids)
+            case .assignOutbound(let ids): BulkActionSheet(model: model, action: nil, ids: ids)
             }
         }
         .confirmationDialog(
@@ -81,7 +86,11 @@ struct SafarierAppView: View {
                 .help("关于 Safarier、检查更新、打开 GitHub 页面")
             }
         }
-        .onAppear { model.startMonitoring() }
+        .onAppear {
+            model.startMonitoring()
+            model.undoManager = undoManager
+        }
+        .onChange(of: undoManager) { _, manager in model.undoManager = manager }
         // ⌘F with a hidden sidebar has to show the search field first.
         .onChange(of: model.wantsSearchFocus) { _, wantsFocus in
             if wantsFocus { columnVisibility = .all }
@@ -110,7 +119,13 @@ struct SafarierAppView: View {
                 placeholder
             }
         case nil:
-            placeholder
+            if let group = model.selectedGroup.flatMap(model.group) {
+                ProfileGroupDetailView(model: model, group: group)
+            } else if model.selectedProfileIDs.count > 1 {
+                BulkSelectionView(model: model, ids: model.selectedProfileIDs)
+            } else {
+                placeholder
+            }
         }
     }
 
@@ -122,7 +137,7 @@ struct SafarierAppView: View {
             } description: {
                 Text("每个环境有独立的 Cookie、存储、语言、时区和代理，在自己的窗口里运行。")
             } actions: {
-                Button("新建环境…") { model.sheet = .newProfile }
+                Button("新建环境…") { model.sheet = .newProfile(group: nil) }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
             }
@@ -140,6 +155,7 @@ struct SafarierAppView: View {
         case .deleteSubscription(let subscription): return L10n.text("删除订阅「%@」？", subscription.name)
         case .deleteProxy(let proxy): return L10n.text("删除代理「%@」？", proxy.name)
         case .removeExtension(let record): return L10n.text("删除扩展「%@」？", record.name)
+        case .deleteGroup(let group): return L10n.text("删除组「%@」？", group.name)
         case nil: return ""
         }
     }
@@ -165,6 +181,8 @@ struct SafarierAppView: View {
             }
         case .removeExtension(let record):
             Button("删除", role: .destructive) { model.removeExtension(record) }
+        case .deleteGroup(let group):
+            Button("删除组", role: .destructive) { model.deleteGroup(group) }
         }
         Button("取消", role: .cancel) {}
     }
@@ -183,6 +201,8 @@ struct SafarierAppView: View {
             return Text("删除代理配置及钥匙串中的密码。被环境或其他代理引用的代理不能删除。")
         case .removeExtension:
             return Text("会从所有环境移除这个扩展。它在各环境里保存的数据，会在环境下次启动时清除。")
+        case .deleteGroup:
+            return Text("只删除组。组里的环境和它们的数据都保留，会列在「其他环境」里。")
         }
     }
 }
@@ -267,17 +287,16 @@ struct UpdateNotesSheet: View {
 
 struct ManagerSidebar: View {
     @ObservedObject var model: ManagerModel
-    @State private var query = ""
 
-    private var isSearching: Bool { !ProfileSearch.isBlank(query) }
+    private var query: String { model.searchQuery }
 
     var body: some View {
         let hits = model.searchProfiles(query)
         VStack(spacing: 0) {
             ProfileSearchField(
-                text: $query, prompt: L10n.text("搜索环境、账号或备注"),
+                text: $model.searchQuery, prompt: L10n.text("搜索环境、账号或备注"),
                 wantsFocus: model.wantsSearchFocus, onFocused: { model.wantsSearchFocus = false },
-                onCommand: { perform($0, on: hits.map(\.id)) }
+                onCommand: { perform($0, on: model.listedProfileIDs) }
             )
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -289,11 +308,6 @@ struct ManagerSidebar: View {
                     }
             }
         }
-        // Return opens the best match right after typing, and the list shows which one that is.
-        .onChange(of: query) { _, query in
-            guard !ProfileSearch.isBlank(query), let best = model.searchProfiles(query).first else { return }
-            model.selection = .profile(best.id)
-        }
     }
 
     private func perform(_ command: ProfileSearchField.Command, on ids: [UUID]) -> Bool {
@@ -302,7 +316,8 @@ struct ManagerSidebar: View {
         switch command {
         case .next, .previous:
             if let id = ResultNavigation.neighbor(of: selected, in: ids, offset: command == .next ? 1 : -1) {
-                model.selection = .profile(id)
+                // Not `selection`, which would expand the group of every result on the way.
+                model.selectedItems = [.profile(id)]
             }
         case .open:
             if let id = ResultNavigation.target(selected: selected, in: ids), let profile = model.profile(id) {
@@ -313,38 +328,34 @@ struct ManagerSidebar: View {
         case .cancel:
             // The second Esc is the system's: it leaves the field.
             guard !query.isEmpty else { return false }
-            query = ""
+            model.searchQuery = ""
         }
         return true
     }
 
     private func list(_ hits: [ProfileSearchHit]) -> some View {
-        List(selection: $model.selection) {
-            Section("环境") {
-                ForEach(hits) { hit in
-                    ProfileRow(profile: hit.profile, proxy: model.proxyBinding(for: hit.profile),
-                               state: model.runState(hit.id), match: hit.match)
-                        .tag(ManagerModel.Selection.profile(hit.id))
-                        .contextMenu { profileMenu(hit.profile) }
-                }
-                if model.profiles.isEmpty {
-                    Text("还没有环境").foregroundStyle(.tertiary)
-                } else if hits.isEmpty {
-                    NoSearchResults(query: query)
-                }
-            }
+        List(selection: $model.selectedItems) {
             // The search covers environments only; the other lists would just push the results apart.
-            if !isSearching {
+            if model.isSearching {
+                Section("环境") {
+                    // Best match first, whatever the group; the row says which group it is.
+                    ForEach(hits) { hit in row(hit.profile, match: hit.match, showsGroup: true) }
+                    if hits.isEmpty { NoSearchResults(query: query) }
+                }
+            } else {
+                ForEach(model.sections, id: \.section) { section($0) }
                 exitSections
             }
         }
         .listStyle(.sidebar)
+        .onDeleteCommand { model.request(.delete, for: model.selectedProfileIDs) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                if !model.launchQueue.isEmpty { LaunchQueueBar(model: model) }
                 Divider()
                 HStack(spacing: 12) {
                     // 英文文案比中文长：缩一点字宽，别在侧边栏底栏折成两行。
-                    Button { model.sheet = .newProfile } label: {
+                    Button { model.sheet = .newProfile(group: model.groupOfSelection?.id) } label: {
                         Label("新建环境", systemImage: "plus")
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -400,25 +411,65 @@ struct ManagerSidebar: View {
         }
     }
 
+    // MARK: - Environments
+
     @ViewBuilder
-    private func profileMenu(_ profile: Profile) -> some View {
-        let state = model.runState(profile.id)
-        if state == .running {
-            Button("切换到窗口") { model.bringToFront(profile) }
-            Button("结束运行") { model.stop(profile) }
+    private func section(_ content: ProfileSectionContent) -> some View {
+        if case .group(let id) = content.section, let group = model.group(id) {
+            Section(isExpanded: Binding(
+                get: { !model.collapsedGroups.contains(id) },
+                set: { model.setCollapsed(!$0, groups: [id]) }
+            )) {
+                rows(content)
+                if content.profiles.isEmpty {
+                    Text("把环境拖到这里")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .profileDropTarget(model: model, section: content.section)
+                }
+            } header: {
+                ProfileGroupHeader(model: model, group: group, count: content.profiles.count)
+            }
         } else {
-            Button("启动浏览器") { model.launch(profile) }
-                .disabled(state != .stopped)
+            Section {
+                rows(content)
+                if model.profiles.isEmpty { Text("还没有环境").foregroundStyle(.tertiary) }
+            } header: {
+                Text(title(of: content.section))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .profileDropTarget(model: model, section: content.section)
+            }
         }
-        Button("复制环境") { model.duplicate(profile) }
-        Button("导入 Cookie…") { model.sheet = .importCookies(profile) }
-            .disabled(profile.mode == .ephemeral || state != .stopped)
-        Button("备份环境…") { model.sheet = .exportBackup([profile.id]) }
-        Divider()
-        Button("清理沙盒数据…") { model.confirmation = .purgeProfile(profile) }
-            .disabled(profile.mode == .ephemeral || state != .stopped)
-        Button("删除环境…", role: .destructive) { model.confirmation = .deleteProfile(profile) }
-            .disabled(state != .stopped)
+    }
+
+    private func title(of section: ProfileSection) -> String {
+        if section == .pinned { return L10n.text("已固定") }
+        return model.sections.count == 1 ? L10n.text("环境") : L10n.text("其他环境")
+    }
+
+    private func rows(_ content: ProfileSectionContent) -> some View {
+        ForEach(content.profiles) { profile in
+            row(profile, showsGroup: content.section == .pinned)
+                .itemProvider { ProfileDrag.provider(for: profile.id) }
+        }
+        .onInsert(of: [ProfileDrag.contentType]) { index, providers in
+            let anchor = content.profiles.indices.contains(index) ? content.profiles[index].id : nil
+            ProfileDrag.drop(providers, on: model, section: content.section, before: anchor)
+        }
+    }
+
+    private func row(_ profile: Profile, match: ProfileSearch.Result? = nil, showsGroup: Bool) -> some View {
+        ProfileRow(profile: profile, proxy: model.proxyBinding(for: profile), state: model.runState(profile.id),
+                   match: match, group: showsGroup ? model.group(of: profile) : nil)
+            .tag(ManagerModel.Selection.profile(profile.id))
+            .contextMenu { ProfileActionsMenu(model: model, clicked: profile.id) }
+            // The menu bar has the same commands; these save the way there with VoiceOver.
+            .accessibilityAction(named: Text(profile.isPinned ? L10n.text("取消固定") : L10n.text("固定到顶部"))) {
+                model.request(profile.isPinned ? .unpin : .pin, for: [profile.id])
+            }
+            .accessibilityAction(named: Text("上移")) { model.stepAndAnnounce([profile.id], by: -1) }
+            .accessibilityAction(named: Text("下移")) { model.stepAndAnnounce([profile.id], by: 1) }
     }
 }
 
@@ -428,6 +479,8 @@ struct ProfileRow: View {
     let state: RunState
     /// Set in search results: emphasizes what matched.
     var match: ProfileSearch.Result?
+    /// Set where the list does not already say it.
+    var group: ProfileGroup?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -438,6 +491,8 @@ struct ProfileRow: View {
                         .fontWeight(.medium)
                         .lineLimit(1)
                     ModeBadge(mode: profile.mode)
+                    // A search that found the group says so below, with the matching part marked.
+                    if let group, match?.otherMatches.contains(where: { $0.field == .group }) != true { ProfileGroupBadge(group: group) }
                     RunStateDot(state: state)
                 }
                 HStack(spacing: 10) {
@@ -550,9 +605,9 @@ struct RunStateDot: View {
         case .stopped:
             EmptyView()
         case .starting:
-            Circle().fill(.orange).frame(width: 7, height: 7).help("正在启动")
+            Circle().fill(.orange).frame(width: 7, height: 7).help("正在启动").accessibilityLabel("正在启动")
         case .running:
-            Circle().fill(.green).frame(width: 7, height: 7).help("运行中")
+            Circle().fill(.green).frame(width: 7, height: 7).help("运行中").accessibilityLabel("运行中")
         }
     }
 }

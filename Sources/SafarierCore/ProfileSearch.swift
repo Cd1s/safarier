@@ -1,21 +1,22 @@
 import Foundation
 
-/// Finds environments by what people remember of them: name, notes, exit, startup address.
+/// Finds environments by what people remember of them: name, group, notes, exit, startup address.
 /// Pure and prepared once: folding and pinyin are computed when the index is built, so that a query only compares numbers.
 ///
-/// Every word of the query has to match somewhere. Results are ordered by where the words match (name, notes, exit,
-/// address), then by how well (`MatchKind`), and otherwise keep the order of the items.
+/// Every word of the query has to match somewhere. Results are ordered by where the words match (name, group, notes,
+/// exit, address), then by how well (`MatchKind`), and otherwise keep the order of the items.
 public struct ProfileSearch: Sendable {
     public enum Field: Int, CaseIterable, Sendable {
-        case name, notes, proxy, node, subscription, url
+        case name, group, notes, proxy, node, subscription, url
 
         /// Exits count alike: people do not know which of the three their environment uses.
         var tier: Int {
             switch self {
             case .name: return 0
-            case .notes: return 1
-            case .proxy, .node, .subscription: return 2
-            case .url: return 3
+            case .group: return 1
+            case .notes: return 2
+            case .proxy, .node, .subscription: return 3
+            case .url: return 4
             }
         }
     }

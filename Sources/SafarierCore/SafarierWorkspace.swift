@@ -21,6 +21,7 @@ public struct SafarierWorkspace: Sendable {
     public var profiles: ProfileRepository { .profiles(in: root) }
     public var proxies: ProxyRepository { .proxies(in: root) }
     public var subscriptions: SubscriptionRepository { .subscriptions(in: root) }
+    public var profileGroups: ProfileGroupRepository { .profileGroups(in: root) }
     public var locksDirectory: URL { root.appendingPathComponent("locks", isDirectory: true) }
     public var logsDirectory: URL { root.appendingPathComponent("logs", isDirectory: true) }
     /// AI Agent 自动化桥接的本地 Unix Domain Socket 目录（每个运行中的环境一个 `.sock`）。

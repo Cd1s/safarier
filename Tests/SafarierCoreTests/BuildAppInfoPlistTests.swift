@@ -46,6 +46,10 @@ final class BuildAppInfoPlistTests: XCTestCase {
         XCTAssertEqual(info["CFBundleVersion"] as? String, "42")
         XCTAssertEqual(info["CFBundleIdentifier"] as? String, "sh.safarier.app")
         XCTAssertEqual(info["CFBundleExecutable"] as? String, "Safarier")
+
+        // What the sidebar drags; undeclared types make macOS complain at run time.
+        let types = try XCTUnwrap(info["UTExportedTypeDeclarations"] as? [[String: Any]])
+        XCTAssertEqual(types.compactMap { $0["UTTypeIdentifier"] as? String }, ["sh.safarier.environment", "sh.safarier.group"])
     }
 
     /// 本机装着 Safari 时，它带的每一种语言（Resources 下的 .lproj，Base 除外）都要在声明里。

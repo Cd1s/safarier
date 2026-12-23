@@ -62,16 +62,17 @@ final class ExtensionBridgeTests: XCTestCase {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
         let script = """
         const api = globalThis.browser ?? globalThis.chrome;
-        let done = false;
-        setInterval(async () => {
-          if (done) return;
+        // One check at a time: ticks that overlap while the browser is slow to answer would each see two tabs and each
+        // open one, whatever `done` says by then.
+        const check = async () => {
           for (const w of await api.windows.getAll({ populate: true })) {
             if (w.tabs && w.tabs.length === 2 && w.tabs[1].active) {
-              done = true;
-              await api.tabs.create({ windowId: w.id, active: false, url: 'about:blank' });
+              return api.tabs.create({ windowId: w.id, active: false, url: 'about:blank' });
             }
           }
-        }, 100);
+          setTimeout(check, 100);
+        };
+        check();
         """
         let (session, _, _, _, _) = try await makeSession(background: script)
         let first = session.openWindow(url: nil, background: true)
@@ -81,6 +82,37 @@ final class ExtensionBridgeTests: XCTestCase {
         XCTAssertEqual(session.openControllers.count, 3, "the extension did not open its tab")
         XCTAssertEqual(first.window.tabGroup?.windows.count, 3, "the new tab joins the extension's window")
         XCTAssertTrue(first.window.tabGroup?.selectedWindow === second.window, "the user's selected tab must not change")
+    }
+
+    /// Every `tabs.create` call opens a tab of its own, also when an extension asks for the same page several times in a
+    /// row, and the background script that asks runs once.
+    func testEveryTabsCreateOpensItsOwnTab() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let script = """
+        const api = globalThis.browser ?? globalThis.chrome;
+        const report = (e) => fetch('http://127.0.0.1:\(port)/e?d=' + encodeURIComponent(JSON.stringify(e))).catch(() => {});
+        report({ type: 'started' });
+        const run = async () => {
+          const [w] = await api.windows.getAll();
+          if (!w) return setTimeout(run, 100);
+          const page = { windowId: w.id, active: false, url: 'http://127.0.0.1:\(port)/same' };
+          const tabs = await Promise.all([api.tabs.create(page), api.tabs.create(page)]);
+          tabs.push(await api.tabs.create(page));
+          report({ type: 'created', ids: tabs.map((t) => t.id) });
+        };
+        run();
+        """
+        let (session, _, _, _, _) = try await makeSession(background: script, hostPermissions: true)
+        session.openWindow(url: nil, background: true)
+        try await recorder.waitForEvents(timeout: 20) { $0.contains { $0["type"] as? String == "created" } }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let ids = recorder.events.first { $0["type"] as? String == "created" }?["ids"] as? [Int] ?? []
+        XCTAssertEqual(Set(ids).count, 3, "\(recorder.events)")
+        XCTAssertEqual(session.openControllers.count, 4)
+        XCTAssertEqual(recorder.events.filter { $0["type"] as? String == "started" }.count, 1)
     }
 
     /// Closing a tab is reported as a removal only; the tabs after it shift but did not move.

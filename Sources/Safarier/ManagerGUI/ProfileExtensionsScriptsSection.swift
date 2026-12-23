@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SafarierCore
 
@@ -5,6 +6,18 @@ import SafarierCore
 struct ProfileExtensionsScriptsSection: View {
     @ObservedObject var model: ManagerModel
     let profile: Profile
+    /// The extension waiting for the user's answer, with the exact permissions on display: agreeing records this list.
+    @State private var pending: Pending?
+    /// Safari extensions included with apps on this Mac. Looked up again when the page opens and when Safarier becomes
+    /// active, so an app that was just installed or updated shows up.
+    @State private var safariExtensions: [InstalledSafariExtension] = []
+    /// Only the latest scan counts: an earlier, slower one must not put the menu back.
+    @State private var scanGeneration = 0
+
+    private struct Pending {
+        let record: SafarierExtensionRecord
+        let summary: ExtensionPermissionSummary
+    }
 
     var body: some View {
         Section {
@@ -29,20 +42,78 @@ struct ProfileExtensionsScriptsSection: View {
                 } label: {
                     Label("导入油猴脚本…", systemImage: "doc.badge.plus")
                 }
-                Button {
-                    model.importExtension(for: profile)
-                } label: {
-                    Label("导入扩展…", systemImage: "puzzlepiece.extension")
-                }
+                installExtensionControl
                 Spacer()
             }
         } header: {
             Text("扩展与油猴脚本")
         } footer: {
-            Text("油猴脚本默认关闭，仅在已启用的环境中生效；运行中的环境切换开关后会自动热重载，刷新网页即可生效。扩展变更在下次启动环境时生效。")
+            Text("油猴脚本和扩展默认关闭，按环境分别启用；扩展启用前会列出它申请的权限，数据和后台请求只属于这个环境。运行中的环境会自动同步，刷新网页即可生效。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+        .alert(
+            pending.map { L10n.text("在「%@」启用「%@」？", profile.name, $0.record.name) } ?? "",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            presenting: pending
+        ) { pending in
+            Button("启用") { model.enableExtension(pending.record, for: profile, consentedTo: pending.summary) }
+            Button("取消", role: .cancel) {}
+        } message: { pending in
+            Text(ExtensionConsentText.lines(pending.summary, ephemeral: profile.mode == .ephemeral).joined(separator: "\n"))
+        }
+        .task { await scanSafariExtensions() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await scanSafariExtensions() }
+        }
+    }
+
+    @ViewBuilder
+    private var installExtensionControl: some View {
+        let available = model.notInstalled(safariExtensions)
+        if available.isEmpty {
+            Button { chooseAndInstall() } label: { Label("安装扩展…", systemImage: "puzzlepiece.extension") }
+        } else {
+            Menu {
+                Section("本机的 Safari 扩展") {
+                    ForEach(available) { item in
+                        Button(item.title) { install(from: item.bundleURL) }
+                    }
+                }
+                Button("选择扩展文件夹或 .appex…") { chooseAndInstall() }
+            } label: {
+                Label("安装扩展", systemImage: "puzzlepiece.extension")
+            }
+            .fixedSize()
+        }
+    }
+
+    private func scanSafariExtensions() async {
+        scanGeneration += 1
+        let generation = scanGeneration
+        let found = await Task.detached(priority: .utility) { SafariExtensionCatalog.installed() }.value
+        if generation == scanGeneration { safariExtensions = found }
+    }
+
+    private func chooseAndInstall() {
+        let panel = NSOpenPanel()
+        panel.title = L10n.text("加载扩展")
+        panel.message = L10n.text("选择包含 manifest.json 的扩展目录或 .appex 扩展包")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        install(from: url)
+    }
+
+    private func install(from url: URL) {
+        guard let record = model.installExtension(from: url) else { return }
+        askToEnable(record)
+    }
+
+    private func askToEnable(_ record: SafarierExtensionRecord) {
+        guard let summary = model.extensionPermissions(record) else { return }
+        pending = Pending(record: record, summary: summary)
     }
 
     private func userScriptRow(_ script: SafarierUserScriptRecord) -> some View {
@@ -107,7 +178,7 @@ struct ProfileExtensionsScriptsSection: View {
     }
 
     private func extensionRow(_ ext: SafarierExtensionRecord) -> some View {
-        let enabled = ext.enabledProfileIDs.contains(profile.id)
+        let enabled = model.isExtension(ext, enabledFor: profile.id)
         return HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -127,37 +198,24 @@ struct ProfileExtensionsScriptsSection: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(1)
                 }
-                Text(
-                    (enabled ? L10n.text("当前环境已启用") : L10n.text("当前环境未启用"))
-                        + (ext.allowInPrivateBrowsing ? " · " + L10n.text("允许无痕访问") : "")
-                )
+                Text(enabled ? L10n.text("当前环境已启用") : L10n.text("当前环境未启用"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
             Toggle("", isOn: Binding(
-                get: { ext.enabledProfileIDs.contains(profile.id) },
-                set: { model.setExtensionEnabled(ext, enabled: $0, for: profile) }
+                get: { model.isExtension(ext, enabledFor: profile.id) },
+                set: { if $0 { askToEnable(ext) } else { model.disableExtension(ext, for: profile) } }
             ))
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.small)
 
-            Menu {
-                Button(ext.allowInPrivateBrowsing ? L10n.text("禁止在临时无痕环境运行") : L10n.text("允许在临时无痕环境运行")) {
-                    model.setExtensionPrivateBrowsing(ext, allowed: !ext.allowInPrivateBrowsing)
-                }
-                Divider()
-                Button(L10n.text("卸载扩展"), role: .destructive) {
-                    model.removeExtension(ext)
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .foregroundStyle(.secondary)
+            Button { model.confirmation = .removeExtension(ext) } label: {
+                Label("删除扩展…", systemImage: "trash").labelStyle(.iconOnly)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("更多扩展操作")
+            .buttonStyle(.borderless)
+            .help("删除扩展…")
         }
         .padding(.vertical, 2)
     }

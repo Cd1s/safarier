@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import WebKit
 import SafarierCore
+import SafarierWebKit
 
 /// 每个运行中的 `BrowserSession` 持有的本地 Unix Domain Socket 自动化桥接服务端。
 /// 所有页面脚本均在 `WKContentWorld.defaultClient` 隔离世界中执行，不污染网页自身的 `window` 全局对象。
@@ -222,14 +223,7 @@ final class AgentBridgeServer {
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
                 let place = try await page.place(target, frame: request.frame)
-                let summary = try await page.helper("safarier.click(target)", ["target": target], in: place.frame)
-                return AgentResponse(
-                    ok: true,
-                    profileID: session.profile.id.uuidString,
-                    profileName: session.profile.name,
-                    message: "clicked \(place.label)",
-                    evalResultJSON: summary
-                )
+                return try await act(page, "safarier.click(target)", ["target": target], in: place.frame, done: "clicked \(place.label)")
             case .fill:
                 guard let target = request.target, !target.isEmpty else {
                     return AgentResponse(ok: false, error: L10n.text("fill 缺少目标选择器或引用号（如 e1）"))
@@ -238,14 +232,7 @@ final class AgentBridgeServer {
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
                 let place = try await page.place(target, frame: request.frame)
-                let summary = try await page.helper("safarier.fill(target, value)", ["target": target, "value": value], in: place.frame)
-                return AgentResponse(
-                    ok: true,
-                    profileID: session.profile.id.uuidString,
-                    profileName: session.profile.name,
-                    message: "filled \(place.label)",
-                    evalResultJSON: summary
-                )
+                return try await act(page, "safarier.fill(target, value)", ["target": target, "value": value], in: place.frame, done: "filled \(place.label)")
             case .wait:
                 guard let condition = AgentWaitCondition(rawValue: request.condition ?? "visible") else {
                     throw AgentPageError("Unknown condition \(request.condition ?? "")")
@@ -414,15 +401,6 @@ final class AgentBridgeServer {
                 controller.window.close()
                 return makeTabsResponse(message: "closed tab")
             }
-        } catch let error as AgentDialogError where error.openedByScript && (request.action == .click || request.action == .fill) {
-            // `alert` stops the script inside the click or the input event: the action itself is done.
-            return AgentResponse(
-                ok: true,
-                profileID: session.profile.id.uuidString,
-                profileName: session.profile.name,
-                message: "\(request.action == .click ? "clicked" : "filled") \(request.target ?? ""); the page opened a dialog: \(error.dialog.summary)",
-                dialog: error.dialog
-            )
         } catch {
             return AgentResponse(
                 ok: false,
@@ -437,6 +415,18 @@ final class AgentBridgeServer {
         let tab = tabs.object(forKey: controller) ?? AgentTab(webView: controller.webView)
         tabs.setObject(tab, forKey: controller)
         return AgentPage(controller: controller, tab: tab)
+    }
+
+    /// `alert` and its like stop the script inside the click or the input event: the action itself is done then.
+    private func act(_ page: AgentPage, _ expression: String, _ arguments: [String: Any], in frame: WebPageFrame?, done: String) async throws -> AgentResponse {
+        var response = AgentResponse(ok: true, profileID: session.profile.id.uuidString, profileName: session.profile.name, message: done)
+        do {
+            response.evalResultJSON = try await page.helper(expression, arguments, in: frame)
+        } catch let error as AgentDialogError where error.openedByScript {
+            response.message = "\(done); the page opened a dialog: \(error.dialog.summary)"
+            response.dialog = error.dialog
+        }
+        return response
     }
 
     private func handleDownloads(_ request: AgentRequest) async throws -> AgentResponse {

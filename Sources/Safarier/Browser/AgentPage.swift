@@ -60,6 +60,12 @@ final class AgentTab {
     init(webView: WKWebView) { network = WebPageNetworkMonitor(webView: webView) }
 }
 
+/// A frame that hangs. It may answer later.
+struct AgentNoAnswerError: LocalizedError {
+    let seconds: Int
+    var errorDescription: String? { "The page did not answer within \(seconds) seconds" }
+}
+
 /// The frame a reference or `--frame` names does not exist any more.
 struct AgentFrameGoneError: LocalizedError {
     let name: String
@@ -139,7 +145,7 @@ struct AgentPage {
                 // The controller takes itself off the web view when its window closes; a running script may never answer then.
                 if webView.uiDelegate == nil { return once.finish(.failure(AgentPageError("The tab was closed"))) }
                 if let limit, let deadline, Date() >= deadline {
-                    return once.finish(.failure(AgentPageError("The page did not answer within \(Int(limit)) seconds")))
+                    return once.finish(.failure(AgentNoAnswerError(seconds: Int(limit))))
                 }
                 try? await Task.sleep(nanoseconds: 30_000_000)
             }

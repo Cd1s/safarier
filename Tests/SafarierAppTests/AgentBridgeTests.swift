@@ -530,6 +530,40 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertNil(old.protocolVersion)
     }
 
+    func testFrameThatRunsNoScriptsDoesNotStopTheOthers() throws {
+        _ = try loadFixture("<iframe sandbox srcdoc='<p>Static</p>' style='width:200px;height:60px'></iframe>" + frame("<button>Works</button>", style: "width:200px;height:60px"))
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertTrue(snapshot.elements.contains { $0.label == "Works" }, snapshot.formatted)
+        _ = try send(AgentRequest(action: .wait, target: "Works", timeoutMs: 2000))
+        _ = try send(AgentRequest(action: .wait, target: "#nowhere", timeoutMs: 2000, condition: "gone"))
+    }
+
+    func testCommandLine() throws {
+        session.downloads.directory = tempRoot
+        _ = try loadFixture("<input type='file'><button>Go</button>" + frame("<button>In frame</button>", style: "width:200px;height:60px"))
+        setenv("SAFARIER_HOME", tempRoot.path, 1)
+        defer { unsetenv("SAFARIER_HOME") }
+        func agent(_ arguments: String...) -> Int32 { ManagerCLI.run(["agent", arguments[0], "AI-Space"] + arguments.dropFirst()) }
+        XCTAssertEqual(agent("status"), 0)
+        XCTAssertEqual(agent("snapshot", "--max-chars", "5000"), 0)
+        XCTAssertEqual(agent("snapshot", "--max-chars", "5"), 64)
+        XCTAssertEqual(agent("click", "button", "--frame", "f1"), 0)
+        XCTAssertEqual(agent("click", "button", "--frame", "f7"), 64)
+        XCTAssertEqual(agent("upload", "input", try file("cli.txt", "x")), 0)
+        XCTAssertEqual(agent("upload", "input"), 64)
+        XCTAssertEqual(try evaluate("return {n: document.querySelector('input').files[0]?.name};")["n"] as? String, "cli.txt")
+        XCTAssertEqual(agent("wait", "Go"), 0)
+        XCTAssertEqual(agent("wait", "Go", "--enabled"), 0)
+        XCTAssertEqual(agent("wait", "--load"), 0)
+        XCTAssertEqual(agent("wait", "--url", "agent.safarier.invalid"), 0)
+        XCTAssertEqual(agent("wait", "--load", "--network-idle"), 64)
+        XCTAssertEqual(agent("wait", "Go", "--load"), 64)
+        XCTAssertEqual(agent("downloads"), 0)
+        XCTAssertEqual(agent("downloads", "7"), 64)
+        XCTAssertEqual(agent("dialog"), 0)
+        XCTAssertEqual(agent("dialog", "accept"), 64)
+    }
+
     // MARK: - Names and state
 
     func testAccessibleNames() throws {

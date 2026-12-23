@@ -67,8 +67,10 @@ extension AgentPage {
             do {
                 let places = frame != nil || Self.isReference(target) ? [try await place(target, frame: frame)] : try await allPlaces(target)
                 for place in places {
-                    let gone = try await helper("safarier.gone(target)", ["target": target], in: place.frame, limit: 3)
-                    if gone != "true" { return .notYet("it is still there") }
+                    let gone = try await answer(of: place, searching: places.count > 1) {
+                        try await helper("safarier.gone(target)", ["target": target], in: place.frame, limit: 3)
+                    }
+                    if gone == "false" { return .notYet("it is still there") }
                 }
                 return .met(Self.json(["gone": target]))
             } catch is AgentFrameGoneError {
@@ -108,9 +110,19 @@ extension AgentPage {
         }
         if requested != nil || Self.isReference(target) { return try await look(in: try await place(target, frame: requested)) }
         for place in try await allPlaces(target) {
-            if let found = try await look(in: place) { return found }
+            if let found = try await answer(of: place, searching: true, { try await look(in: place) }) ?? nil { return found }
         }
         return nil
+    }
+
+    /// Some frames never run a script, for example with `sandbox` and without `allow-scripts`. A search over all frames
+    /// passes over them; a frame that hangs, or a dialog, still counts as "not known yet".
+    private func answer<T>(of place: Place, searching: Bool, _ ask: () async throws -> T) async throws -> T? {
+        do {
+            return try await ask()
+        } catch where searching && place.frame != nil && !(error is AgentDialogError) && !(error is AgentNoAnswerError) {
+            return nil
+        }
     }
 
     private struct PageState: Decodable {

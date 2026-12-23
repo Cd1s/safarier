@@ -680,7 +680,8 @@ enum ManagerCLI {
             if subcommand == "type" || subcommand == "wait" { request.frame = args.value("--frame") }
             var timeout: TimeInterval = 15
             if request.action == .wait {
-                timeout = (request.timeoutMs ?? 10000) / 1000 + 5
+                // The app may spend a few more seconds on a frame that hangs and on describing the page.
+                timeout = (request.timeoutMs ?? 10000) / 1000 + 15
             } else if request.action == .type {
                 let count = Double(request.value?.count ?? 0)
                 timeout += count * (request.delayMs ?? 30) / 1000

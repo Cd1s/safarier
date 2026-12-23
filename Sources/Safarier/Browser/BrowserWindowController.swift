@@ -84,6 +84,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var closeConfirmation: NSAlert?
     private(set) var clearHistoryConfirmation: NSAlert?
     private(set) var addStartupTabSheet: AddStartupTabSheetController?
+    var bookmarkSheet: BookmarkEditorSheet?
     private(set) var startupTabToast: StartupTabToastView?
     private var toastDismissWorkItem: DispatchWorkItem?
 
@@ -163,6 +164,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         addressBar.onSubmit = { [weak self] text in self?.navigate(to: text) }
         addressBar.onReload = { [weak self] in self?.reloadPage(nil) }
         addressBar.onStop = { [weak self] in self?.stopLoading(nil) }
+        addressBar.onBookmark = { [weak self] in self?.addBookmark(nil) }
+        addressBar.suggestions = { [weak self] in self?.session.bookmarks.suggestions(for: $0) ?? [] }
+        addressBar.onOpenSuggestion = { [weak self] in self?.openURL($0) }
         // Esc 取消编辑：在打开的网页上时把焦点还给网页。
         addressBar.onCancel = { [weak self] in
             guard let self, self.displayURL != nil else { return }
@@ -292,6 +296,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             if page.isHidden { page.isHidden = false }
         }
         addressBar.update(url: url, isLoading: webView.isLoading && !showingHome, progress: webView.estimatedProgress, secure: webView.hasOnlySecureContent)
+        updateBookmarkState()
         updateTitle()
         if userScriptsPopover?.isShown == true, lastPopoverURL != url {
             refreshUserScriptsPopoverIfShown()
@@ -1210,6 +1215,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             return displayURL != nil
         case #selector(goHome(_:)): return displayURL != nil || session.profile.startURL != nil
         case #selector(addStartupTab(_:)): return window.attachedSheet == nil && addStartupTabSheet == nil
+        case #selector(addBookmark(_:)): return validateBookmarkItem(item)
         case #selector(closeOtherTabs(_:)): return tabs.count > 1
         case #selector(reopenClosedTab(_:)):
             item.title = ClosedItem.reopenMenuTitle(for: session.lastClosedItem)
@@ -1405,6 +1411,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         lastPopoverURL = nil
         addStartupTabSheet?.dismiss(result: nil)
         addStartupTabSheet = nil
+        bookmarkSheet?.cancel(nil)
         dismissStartupTabToast()
         session.recordClosingController(self)
         observations.removeAll()

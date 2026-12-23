@@ -94,6 +94,17 @@ enum BrowserMenu {
         history.submenu?.delegate = HistoryMenuDelegate.shared
         main.addItem(history)
 
+        // ⌘D belongs to the startup tabs. Bookmarks are filled in below before the menu opens.
+        let bookmarks = submenu("书签", [
+            item("添加书签…", #selector(BrowserActions.addBookmark(_:)), "d", [.command, .shift]),
+            item("显示所有书签", #selector(BrowserActions.showBookmarks(_:)), "b", [.command, .option]),
+            .separator(),
+            item("导入书签…", #selector(BrowserActions.importBookmarks(_:))),
+            item("导出书签…", #selector(BrowserActions.exportBookmarks(_:))),
+        ])
+        bookmarks.submenu?.delegate = BookmarksMenuDelegate.shared
+        main.addItem(bookmarks)
+
         let safariExtensions = submenu("安装本机的 Safari 扩展", [])
         safariExtensions.submenu?.delegate = SafariExtensionsMenuDelegate.shared
         main.addItem(submenu("开发", [
@@ -172,6 +183,8 @@ enum BrowserMenu {
     static let recentHistoryLimit = 15
     /// 动态加进去的菜单项（最近访问和它们下面的分隔线）用这个 tag 认出来，刷新时先删掉。
     static let recentHistoryTag = 7_311
+    /// The same for everything `SessionBookmarks.updateMenu` adds.
+    static let bookmarkTag = 7_312
 
     static func updateSafariExtensions(in menu: NSMenu, available: [InstalledSafariExtension]) {
         menu.removeAllItems()
@@ -280,6 +293,11 @@ enum BrowserMenu {
     @objc optional func restoreLastSession(_ sender: Any?)
     @objc optional func openHistoryEntry(_ sender: Any?)
     @objc optional func clearHistory(_ sender: Any?)
+    @objc optional func addBookmark(_ sender: Any?)
+    @objc optional func showBookmarks(_ sender: Any?)
+    @objc optional func importBookmarks(_ sender: Any?)
+    @objc optional func exportBookmarks(_ sender: Any?)
+    @objc optional func openBookmark(_ sender: Any?)
     @objc optional func toggleConfirmBeforeClose(_ sender: Any?)
     @objc optional func showAbout(_ sender: Any?)
     @objc optional func checkForUpdates(_ sender: Any?)

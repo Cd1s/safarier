@@ -787,9 +787,11 @@ final class ManagerModel: ObservableObject {
             // 先给新 ID 写好扩展关联再发布环境：任一步失败都不会出现设置没复制全的环境（指向不存在环境的关联不起作用）。
             try workspace.copyExtensionEnablement(from: profile.id, to: copy.id)
             do {
+                try workspace.bookmarks.copyBookmarks(from: profile, to: copy)
                 try workspace.profiles.insert(copy)
             } catch {
                 try? workspace.forgetExtensions(for: copy.id)
+                workspace.bookmarks.removeBookmarks(of: copy.id)
                 throw error
             }
         } catch {

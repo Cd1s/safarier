@@ -166,6 +166,8 @@ struct ManagerApp: App {
                 Button("复制环境") { model.selectedProfile.map { _ = model.duplicate($0) } }
                     .keyboardShortcut("d", modifiers: .command)
                     .disabled(model.selectedProfile == nil)
+                Button("书签…") { ManagerBookmarks.show(workspace: model.workspace, selecting: model.selectedProfile) }
+                    .keyboardShortcut("b", modifiers: [.command, .option])
                 Divider()
                 Button("刷新全部订阅") { model.refreshAllSubscriptions() }
                     .disabled(model.subscriptions.isEmpty)

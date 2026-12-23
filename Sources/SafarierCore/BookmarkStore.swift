@@ -113,6 +113,19 @@ public struct BookmarkStore: Sendable {
         return BookmarkChange(entries: done)
     }
 
+    /// Several steps as one action: when one fails, those before it are taken back.
+    @discardableResult
+    public func perform(_ steps: [(BookmarkStore) throws -> BookmarkChange]) throws -> BookmarkChange {
+        var done = BookmarkChange(entries: [])
+        do {
+            for step in steps { done = BookmarkChange(entries: done.entries + (try step(self)).entries) }
+        } catch {
+            _ = try? revert(done)
+            throw error
+        }
+        return done
+    }
+
     /// For a duplicated environment. Does nothing when there is nothing to copy.
     public func copyBookmarks(from source: Profile, to target: Profile) throws {
         guard source.mode == .persistent, target.mode == .persistent else { return }

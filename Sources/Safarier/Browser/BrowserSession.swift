@@ -83,6 +83,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     static let closedTabLimit = ClosedItemStack.defaultLimit
     /// 本环境的浏览历史：持久环境落盘（history/<PROFILE_ID>.json），临时环境只在内存里。
     let history: BrowsingHistoryStore
+    let bookmarks: SessionBookmarks
+    var bookmarkWindow: BookmarkManagerWindowController?
     /// 「关闭窗口前询问」等浏览器偏好（测试换成独立的 suite）。
     let preferences: UserDefaults
     static let confirmBeforeCloseKey = "SafarierConfirmBeforeClosingWindows"
@@ -113,7 +115,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.profile = profile
         let workspace = workspace ?? (try! SafarierWorkspace.default())
         self.workspace = workspace
-        self.history = history ?? BrowsingHistoryStore.store(for: profile, in: workspace)
+        let history = history ?? BrowsingHistoryStore.store(for: profile, in: workspace)
+        self.history = history
+        self.bookmarks = SessionBookmarks(profile: profile, workspace: workspace, history: history)
         self.preferences = preferences
         self.outboundDescription = outboundDescription
         self.configuration = output.configuration
@@ -142,6 +146,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         }
         self.startPageDetails = details
         super.init()
+        bookmarks.onChange = { [weak self] in self?.controllers.forEach { $0.updateBookmarkState() } }
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
         self.userScriptRuntime?.onOpenTab = { [weak self] url, active, source in
             guard let self else { return }
@@ -526,6 +531,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     func controllerClosed(_ controller: BrowserWindowController) {
         controllers.removeAll { $0 === controller }
         extensionHooks?.tabClosed(controller)
+        // The environment ends with its last browser window; the bookmarks window must not keep it running.
+        if controllers.isEmpty { bookmarkWindow?.window.close() }
     }
 
     private func registerExtensionController(_ controller: BrowserWindowController, activate: Bool) {
@@ -791,7 +798,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 本环境可见的窗口组，从前到后。
     func windowGroups() -> [NSWindow] {
         // 源代码窗口也算本环境的窗口，⌘` 可以在它和浏览窗口之间切换。
-        let mine = Set(controllers.map { ObjectIdentifier($0.window) } + sourceWindows.map { ObjectIdentifier($0.window) })
+        var mine = Set(controllers.map { ObjectIdentifier($0.window) } + sourceWindows.map { ObjectIdentifier($0.window) })
+        if let bookmarkWindow { mine.insert(ObjectIdentifier(bookmarkWindow.window)) }
         return WindowCycler.groups(NSApp.orderedWindows.filter { mine.contains(ObjectIdentifier($0)) && $0.isVisible })
     }
 
@@ -986,7 +994,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         case #selector(newWindow(_:)), #selector(newTab(_:)), #selector(focusLocation(_:)),
              #selector(cycleWindowsForward(_:)), #selector(cycleWindowsBackward(_:)),
              #selector(showHistory(_:)), #selector(openHistoryEntry(_:)), #selector(openManager(_:)),
-             #selector(quickSwitchEnvironment(_:)):
+             #selector(quickSwitchEnvironment(_:)), #selector(showBookmarks(_:)), #selector(importBookmarks(_:)),
+             #selector(exportBookmarks(_:)), #selector(openBookmark(_:)):
             return true
         default:
             return false

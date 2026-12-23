@@ -467,7 +467,12 @@ struct BulkActionSheet: View {
                 Spacer(minLength: 0)
                 Button("取消", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                if let plan { buttons(plan) }
+                if let plan {
+                    buttons(plan)
+                } else {
+                    // Shown from the start, so that it is clear what choosing a proxy leads to.
+                    Button("更换出站") {}.disabled(true)
+                }
             }
             .padding(16)
         }

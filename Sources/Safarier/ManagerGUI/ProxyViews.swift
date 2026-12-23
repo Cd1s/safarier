@@ -1,19 +1,24 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import SafarierCore
 import SafarierNetwork
 
 enum ProxyManagementError: Error, LocalizedError {
     case emptyName
+    case emptyHost
     case emptyUsername
     case missingPassword
     case invalidPort
     case inUse([String])
     case usedAsUpstream([String])
     case credentialRollbackFailed
+    case credentialCleanupFailed(count: Int, reason: String)
 
     var errorDescription: String? {
         switch self {
         case .emptyName: return L10n.text("请填写代理名称。")
+        case .emptyHost: return L10n.text("请填写服务器主机名或 IP 地址。")
         case .emptyUsername: return L10n.text("开启认证后请填写用户名。")
         case .missingPassword: return L10n.text("请填写认证密码。编辑已有代理时留空可保留原密码。")
         case .invalidPort: return L10n.text("端口必须是 1–65535 之间的整数。")
@@ -24,11 +29,25 @@ enum ProxyManagementError: Error, LocalizedError {
             return L10n.text("这些代理仍将它用作前置：%@。请先更换前置连接。",
                              names.joined(separator: L10n.text("、")))
         case .credentialRollbackFailed: return L10n.text("配置保存失败，且原密码未能恢复。请重新设置该代理的认证密码。")
+        case .credentialCleanupFailed(let count, let reason):
+            return L10n.text("%@ 另外，刚写入钥匙串的 %lld 条密码未能删除，请在“钥匙串访问”中搜索 app.safarier.proxy 手动清理。", reason, count)
         }
     }
 }
 
 struct ProxyEditorView: View {
+    private enum EditorMode: String, CaseIterable {
+        case single
+        case batch
+
+        var title: String {
+            switch self {
+            case .single: return L10n.text("单条添加")
+            case .batch: return L10n.text("批量导入")
+            }
+        }
+    }
+
     enum UpstreamKind: String, CaseIterable {
         case proxy = "已保存代理"
         case node = "订阅节点"
@@ -48,6 +67,7 @@ struct ProxyEditorView: View {
     let original: ProxySettings?
     var onSaved: ((ProxySettings) -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @State private var editorMode: EditorMode = .single
     @State private var name: String
     @State private var kind: ProxyKind
     @State private var host: String
@@ -65,6 +85,9 @@ struct ProxyEditorView: View {
     @State private var showNodes = false
     @State private var showNewProxy = false
     @State private var isSaving = false
+    @State private var isImportingBatch = false
+    @StateObject private var batch = BatchProxyImportSession()
+    @State private var filePickerLifecycle = BatchFilePickerLifecycle()
 
     init(model: ManagerModel, original: ProxySettings?, onSaved: ((ProxySettings) -> Void)? = nil) {
         self.model = model
@@ -95,7 +118,72 @@ struct ProxyEditorView: View {
         _customJSON = State(initialValue: json)
     }
 
+    private var supportsBatchMode: Bool { original == nil && onSaved == nil }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isBusy: Bool { isSaving || isImportingBatch }
+
+    private var sheetHeight: CGFloat {
+        if supportsBatchMode && editorMode == .batch {
+            return 608
+        }
+        return upstreamEnabled ? (upstreamKind == .custom ? 760 : 650) : 540
+    }
+
     var body: some View {
+        VStack(spacing: 0) {
+            if supportsBatchMode {
+                HStack {
+                    Picker("添加方式", selection: $editorMode) {
+                        ForEach(EditorMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(isBusy)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+                Divider()
+            }
+
+            if supportsBatchMode && editorMode == .batch {
+                batchImportBody
+            } else {
+                singleEditorBody
+            }
+        }
+        .frame(width: 560, height: sheetHeight)
+        .interactiveDismissDisabled(isBusy)
+        .onAppear {
+            filePickerLifecycle.isActive = true
+        }
+        .onDisappear {
+            filePickerLifecycle.isActive = false
+            filePickerLifecycle.generation &+= 1
+            batch.cancelLoading()
+        }
+        .onChange(of: editorMode) { _, _ in
+            filePickerLifecycle.generation &+= 1
+            batch.cancelLoading()
+        }
+        .onChange(of: [name, host, port, username, password]) { errorText = nil }
+        .onChange(of: subscriptionID) { nodeName = nil; errorText = nil }
+        .onChange(of: upstreamEnabled) { errorText = nil }
+        .onChange(of: upstreamKind) { errorText = nil }
+        .onChange(of: upstreamProxyID) { errorText = nil }
+        .onChange(of: nodeName) { errorText = nil }
+        .onChange(of: customJSON) { errorText = nil }
+        .sheet(isPresented: $showNewProxy) {
+            ProxyEditorView(model: model, original: nil) { saved in
+                upstreamProxyID = saved.id
+            }
+        }
+    }
+
+    private var singleEditorBody: some View {
         VStack(spacing: 0) {
             Form {
                 Section("出口代理") {
@@ -145,22 +233,182 @@ struct ProxyEditorView: View {
                 if isSaving { ProgressView().controlSize(.small) }
                 Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(isSaving)
                 Button("保存") { save() }.keyboardShortcut(.defaultAction)
-                    .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || trimmedName.isEmpty || trimmedHost.isEmpty)
             }
             .padding(16)
         }
-        .frame(width: 560, height: upstreamEnabled ? (upstreamKind == .custom ? 760 : 650) : 540)
-        .onChange(of: [name, host, port, username, password]) { errorText = nil }
-        .onChange(of: subscriptionID) { nodeName = nil; errorText = nil }
-        .onChange(of: upstreamEnabled) { errorText = nil }
-        .onChange(of: upstreamKind) { errorText = nil }
-        .onChange(of: upstreamProxyID) { errorText = nil }
-        .onChange(of: nodeName) { errorText = nil }
-        .onChange(of: customJSON) { errorText = nil }
-        .sheet(isPresented: $showNewProxy) {
-            ProxyEditorView(model: model, original: nil) { saved in
-                upstreamProxyID = saved.id
+    }
+
+    private var batchImportBody: some View {
+        let rows = batch.rows(existingNames: model.proxies.map(\.name))
+        let readyCount = rows.filter { if case .ready = $0.state { return true } else { return false } }.count
+        let rejectedCount = rows.filter { if case .rejected = $0.state { return true } else { return false } }.count
+        let isWorking = batch.isLoadingFile || batch.isParsing
+
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("未标明协议时默认", selection: $batch.defaultKind) {
+                    Text("SOCKS5").tag(ProxyKind.socks5)
+                    Text("HTTP CONNECT").tag(ProxyKind.httpConnect)
+                }
+                .disabled(isBusy)
+
+                HStack(spacing: 8) {
+                    Button { chooseBatchFile() } label: { Label("选择文件…", systemImage: "doc.text") }
+                        .fixedSize()
+                        .disabled(isBusy || batch.isLoadingFile)
+                    Button {
+                        if let raw = NSPasteboard.general.string(forType: .string) { batch.setText(raw) }
+                    } label: {
+                        Label("粘贴剪贴板", systemImage: "doc.on.clipboard")
+                    }
+                    .fixedSize()
+                    .disabled(isBusy || batch.isLoadingFile)
+                    if isWorking {
+                        ProgressView().controlSize(.small).accessibilityLabel(Text("正在读取代理列表"))
+                    }
+                    if batch.isLoadingFile {
+                        Button("停止读取") { batch.cancelLoading() }.fixedSize()
+                    }
+                    Spacer(minLength: 8)
+                    if !batch.text.isEmpty {
+                        Button("清空") { batch.setText("") }
+                            .fixedSize()
+                            .disabled(isBusy || batch.isLoadingFile)
+                    }
+                }
+                .font(.caption)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: Binding(get: { batch.text }, set: { batch.setText($0) }))
+                        .font(.system(.callout, design: .monospaced))
+                        .autocorrectionDisabled()
+                        .scrollContentBackground(.hidden)
+                        .padding(6)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
+                        .frame(height: 146)
+                        .disabled(isBusy || batch.isLoadingFile)
+                        .accessibilityLabel(Text("代理列表，每行一条"))
+
+                    if batch.text.isEmpty {
+                        Text("每行一条代理，支持：\nsocks5://user:pass@198.51.100.10:1080#US-1\n192.0.2.10:8080:alice:secret\n192.0.2.11, 8080, alice, secret, US-2\nhttp://203.0.113.2:3128")
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text("解析预览")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !rows.isEmpty {
+                        batchBadge(L10n.text("有效 %lld 条", readyCount), color: .green)
+                        if rejectedCount > 0 { batchBadge(L10n.text("无法识别 %lld 行", rejectedCount), color: .red) }
+                    }
+                }
+
+                if rows.isEmpty {
+                    Text("粘贴或输入多行代理后，这里会实时显示解析结果与重名自动编号预览。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 150, alignment: .center)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(rows) { BatchProxyRowView(row: $0) }
+                        }
+                        .padding(8)
+                    }
+                    .frame(height: 164)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
+                }
+
+                if let report = batch.report {
+                    Text(report)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(3)
+                        .help(report)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+
+            Spacer(minLength: 0)
+            Divider()
+            HStack(spacing: 10) {
+                Text("无认证代理不会访问钥匙串；同名项会自动追加序号。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if isImportingBatch { ProgressView().controlSize(.small) }
+                // Stays enabled while a file loads: closing the sheet drops the load.
+                Button("取消", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .fixedSize()
+                    .disabled(isBusy)
+                // Return has to stay a line break in the text above, so importing takes Command-Return.
+                Button(L10n.text("导入 %lld 条代理", readyCount)) { importBatch() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+                    .fixedSize()
+                    .help("按 ⌘↩ 导入")
+                    .disabled(readyCount == 0 || isBusy || isWorking)
+            }
+            .padding(16)
+        }
+    }
+
+    private func batchBadge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.14)))
+            .fixedSize()
+    }
+
+    private func chooseBatchFile() {
+        guard !isBusy else { return }
+        let lifecycle = filePickerLifecycle
+        let expectedGeneration = lifecycle.generation
+        let message = L10n.text("选择包含代理列表的文本文件（最大 %lld MB）", ManagerModel.maxImportFileBytes / (1024 * 1024))
+        BatchProxyFilePicker.present(message: message) { url in
+            guard lifecycle.isActive,
+                  lifecycle.generation == expectedGeneration,
+                  editorMode == .batch,
+                  !isBusy else {
+                return
+            }
+            batch.load(url)
+        }
+    }
+
+    private func importBatch() {
+        guard !isBusy else { return }
+        isImportingBatch = true
+        Task { @MainActor in
+            // Lets the progress indicator appear before the Keychain writes occupy the main thread.
+            await Task.yield()
+            let isFinished = batch.importAll(into: model)
+            isImportingBatch = false
+            if isFinished { dismiss() }
         }
     }
 
@@ -171,7 +419,7 @@ struct ProxyEditorView: View {
     private var selectedSubscription: Subscription? { subscriptionID.flatMap(model.subscription) }
 
     private var connectionPath: String {
-        let exit = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.text("当前出口代理") : name
+        let exit = trimmedName.isEmpty ? L10n.text("当前出口代理") : trimmedName
         guard upstreamEnabled else { return L10n.text("本机 → %@ → 网站", exit) }
         let entry: String
         switch upstreamKind {
@@ -274,23 +522,32 @@ struct ProxyEditorView: View {
 
     private func applyParsedProxyIfNeeded(oldValue: String, newValue: String) {
         guard let parsed = ProxyStringParser.parseForAutoFill(oldValue: oldValue, newValue: newValue) else { return }
+        fill(from: parsed)
+    }
+
+    private func fill(from parsed: ParsedProxyString) {
         if host != parsed.host {
             host = parsed.host
         }
         port = String(parsed.port)
+        let effectiveKind = parsed.kind ?? kind
         if let parsedKind = parsed.kind {
             kind = parsedKind
         }
+        if trimmedName.isEmpty {
+            name = parsed.defaultDisplayName(fallbackKind: effectiveKind)
+        }
         if let parsedUser = parsed.username {
             authenticated = true
+            // The password typed for another user must not go to this server.
+            if parsed.password != nil || username != parsedUser { password = parsed.password ?? "" }
             username = parsedUser
-            if let parsedPassword = parsed.password {
-                password = parsedPassword
-            }
         }
     }
 
     private func save() {
+        // Typing never fills in the other fields, so a complete proxy may still be in the host field.
+        if let parsed = ProxyStringParser.parse(host) { fill(from: parsed) }
         do {
             guard let port = Int(port), (1...65535).contains(port) else { throw ProxyManagementError.invalidPort }
             var proxy = original ?? ProxySettings(name: name, kind: kind, host: host, port: port)
@@ -418,5 +675,126 @@ struct ProxyRow: View {
                 if testState != nil { ProxyLatencyView(state: testState).font(.caption) }
             }.lineLimit(1)
         } icon: { Image(systemName: "network").foregroundStyle(.blue) }
+    }
+}
+
+private struct BatchProxyRowView: View {
+    let row: BatchProxyImportSession.Row
+
+    var body: some View {
+        HStack(spacing: 8) {
+            content
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(background))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var background: Color {
+        if case .rejected = row.state { return .red.opacity(0.08) }
+        return Color(nsColor: .textBackgroundColor)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch row.state {
+        case .ready(let name, let detail, let hasLogin):
+            icon("checkmark.circle.fill", .green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.callout.weight(.medium)).lineLimit(1)
+                Text(verbatim: detail).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            }
+            Spacer()
+            if hasLogin {
+                Text("含认证")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
+                    .fixedSize()
+            }
+        case .duplicate(let line):
+            icon("equal.circle", .secondary)
+            Text(L10n.text("第 %lld 行：与第 %lld 行重复，不会导入。", row.id, line)).font(.caption).foregroundStyle(.secondary)
+        case .rejected(let failure):
+            icon("exclamationmark.triangle.fill", .red)
+            Text(L10n.text("第 %lld 行：%@", row.id, DisplayText.proxyParseFailure(failure)))
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The text next to it says the same.
+    private func icon(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name).foregroundStyle(color).font(.caption).accessibilityHidden(true)
+    }
+}
+
+@MainActor
+private final class BatchFilePickerLifecycle {
+    var isActive = true
+    var generation: UInt64 = 0
+
+    nonisolated init() {}
+}
+
+@MainActor
+private enum BatchProxyFilePicker {
+    private static var isPresenting = false
+
+    static var allowedContentTypes: [UTType] {
+        var types: [UTType] = [.plainText, .text, .json]
+        for ext in ["yaml", "yml", "conf"] {
+            if let type = UTType(filenameExtension: ext) {
+                types.append(type)
+            }
+        }
+        return types
+    }
+
+    static func present(message: String, onSelect: @escaping @MainActor (URL) -> Void) {
+        guard !isPresenting else { return }
+        isPresenting = true
+
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = allowedContentTypes
+        panel.message = message
+
+        let deliver: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            defer { isPresenting = false }
+            guard response == .OK, let url = panel.url else { return }
+            onSelect(url)
+        }
+
+        let targetWindow: NSWindow? = {
+            if let key = NSApp.keyWindow, key.attachedSheet == nil {
+                return key
+            }
+            if let main = NSApp.mainWindow, main.attachedSheet == nil {
+                return main
+            }
+            return nil
+        }()
+
+        if let targetWindow {
+            panel.beginSheetModal(for: targetWindow) { response in
+                Task { @MainActor in
+                    deliver(response)
+                }
+            }
+        } else {
+            panel.begin { response in
+                Task { @MainActor in
+                    deliver(response)
+                }
+            }
+        }
     }
 }

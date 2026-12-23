@@ -291,6 +291,39 @@ final class WebViewSwapTests: XCTestCase {
         XCTAssertTrue(scripts.documents.isEmpty, "nothing is kept about the page that left")
     }
 
+    /// Back from an error page brings back the page that was there, with its script commands and for the agent as well.
+    func testBackFromAnErrorPageBringsThePageBackWhole() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let site = try await serve("<title>Site</title>")
+        try await makeSession(userScript: """
+        // ==UserScript==
+        // @name Commands
+        // @version 1
+        // @match *://*/*
+        // @grant GM_registerMenuCommand
+        // ==/UserScript==
+        GM_registerMenuCommand('Command', () => { document.title = 'Ran'; });
+        """)
+        let scripts = try XCTUnwrap(session.userScriptRuntime)
+        let bridge = try session.startAgentBridge()
+        let tab = session.openWindow(url: site)
+        let ready = await waitUntil { tab.webView.title == "Site" && scripts.menuItems(in: tab.webView).count == 1 }
+        XCTAssertTrue(ready)
+        let first = tab.webView
+        tab.openURL(extensionURL.deletingLastPathComponent().appendingPathComponent("missing.html"))
+        try await waitForPage("无法打开页面", in: tab)
+        XCTAssertFalse(tab.webView === first)
+        XCTAssertTrue(scripts.menuItems(in: tab.webView).isEmpty)
+
+        tab.goBack(nil)
+        XCTAssertTrue(tab.webView === first)
+        let command = try XCTUnwrap(scripts.menuItems(in: tab.webView).first)
+        scripts.run(command)
+        try await waitForPage("Ran", in: tab)
+        let title = await bridge.handle(AgentRequest(action: .eval, script: "return document.title;"))
+        XCTAssertEqual(title.evalResultJSON, "\"Ran\"", title.error ?? "")
+    }
+
     // MARK: - Proxy
 
     /// Both web views of a tab keep every door around the proxy shut, and so do the pop-ups of an extension's page.

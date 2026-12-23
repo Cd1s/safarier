@@ -23,11 +23,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var extensionOwner: AnyObject?
     var isExtensionPage: Bool { extensionOwner != nil }
     /// The page a swap took off the screen. It comes back when the load that replaced it ends without a page (stopped, turned
-    /// into a download, redirect refused), as a page does when a navigation in one web view ends like that.
+    /// into a download, redirect refused), as a page does when a navigation in one web view ends like that. Behind an error
+    /// page it waits for Back.
     private struct SetAsidePage {
         let webView: BrowserWebView
         let owner: AnyObject?
         let committedURL: URL?
+        var mediaPaused = false
     }
     private var setAside: SetAsidePage?
     /// An extension address that no running extension owned. It is tried again when extensions change.
@@ -257,7 +259,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// carry over.
     private func useWebView(for page: ExtensionPage?) {
         guard page?.owner !== extensionOwner else { return }
-        if let kept = setAside, kept.owner === page?.owner {
+        if let kept = setAside, kept.owner === page?.owner, committedURL == nil {
             setAside = nil
             let abandoned = webView
             replaceWebView(with: kept)
@@ -265,12 +267,17 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             return
         }
         let previous = SetAsidePage(webView: webView, owner: extensionOwner, committedURL: committedURL)
+        let wasLeaving = pendingLoad != nil || pendingNavigationURL != nil
         replaceWebView(with: SetAsidePage(webView: session.makeWebView(for: page), owner: page?.owner, committedURL: nil))
         webView.pageZoom = previous.webView.pageZoom
         if let zoom = WebViewSPI.textZoomFactor(of: previous.webView), zoom != 1 { WebViewSPI.setTextZoomFactor(zoom, on: webView) }
         // A web view that never showed a page is not worth keeping; an older page set aside before it still is.
         if previous.committedURL != nil {
+            // From an error page to a third one: what was behind the error page cannot come back any more.
+            dropSetAsidePage()
             setAside = previous
+            // The new load takes the place of one already under way there, which could otherwise still commit off screen.
+            if wasLeaving { previous.webView.stopLoading() }
         } else {
             previous.webView.stopLoading()
         }
@@ -298,6 +305,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         pendingLoad = nil
         pendingNavigationURL = nil
         isLoadingErrorPage = false
+        if next.mediaPaused { webView.setAllMediaPlaybackSuspended(false, completionHandler: nil) }
         attachWebView()
         observe()
         // Removing the old web view removed the constraints that held these in place.
@@ -318,7 +326,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         session.userScriptRuntime?.cancelRequests(in: kept.webView)
     }
 
-    /// The load that swapped the web view ended without a page.
+    /// The page before an error page is in the web view that was set aside, not in the error page's own list.
+    private var returnsToSetAsidePage: Bool { setAside != nil && committedURL != nil }
+
+    /// The load that swapped the web view ended without a page, or the user goes back from its error page.
     private func restoreSetAsidePage() {
         guard let kept = setAside else { return }
         setAside = nil
@@ -333,7 +344,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// A page stops with its extension. A tab that showed one, or that asked for one that was not there, finds it again when
     /// the extension is back.
     func extensionsChanged() {
-        if let owner = setAside?.owner, session.extensionHooks?.isRunning(owner) != true { dropSetAsidePage() }
+        if let owner = setAside?.owner, session.extensionHooks?.isRunning(owner) != true {
+            dropSetAsidePage()
+            window.toolbar?.validateVisibleItems()
+        }
         if let owner = extensionOwner, session.extensionHooks?.isRunning(owner) != true {
             let address = failedURL ?? webView.url ?? requestedURL
             // Not to be set aside: the extension was turned off, and this page would go on running.
@@ -913,7 +927,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         // Stopped before WebKit asked for a decision, a load ends without any callback. Its trust must end here, or the page
         // that stays in the tab could use it to reach the same local address.
         pendingLoad = nil
-        restoreSetAsidePage()
+        if committedURL == nil { restoreSetAsidePage() }
     }
     @objc func reloadPage(_ sender: Any?) {
         hideHistory()
@@ -967,6 +981,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         hideHistory()
         pagePrompts.userLoadedPage()
         failedURL = nil
+        if returnsToSetAsidePage { return restoreSetAsidePage() }
         // Going elsewhere gives up a load that has not been committed, and its trust with it.
         if webView.goBack() != nil { pendingLoad = nil }
     }
@@ -1361,7 +1376,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(goBack(_:)): return webView.canGoBack && !arrowKeyWhileEditing(item)
+        case #selector(goBack(_:)): return (returnsToSetAsidePage || webView.canGoBack) && !arrowKeyWhileEditing(item)
         case #selector(goForward(_:)): return webView.canGoForward && !arrowKeyWhileEditing(item)
         case #selector(stopLoading(_:)): return webView.isLoading
         case #selector(actualSizePage(_:)): return webView.pageZoom != 1 || (WebViewSPI.textZoomFactor(of: webView) ?? 1) != 1
@@ -1409,7 +1424,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch item.itemIdentifier {
-        case Item.back: return webView.canGoBack
+        case Item.back: return returnsToSetAsidePage || webView.canGoBack
         case Item.forward: return webView.canGoForward
         default: return true
         }
@@ -2017,11 +2032,19 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // 别的导航先提交了也说明我们那次已经结束；还没对上决策的载入只认自己的提交。
         if pendingLoad?.navigation === navigation || pendingLoad?.matched == true { pendingLoad = nil }
-        dropSetAsidePage()
-        if let failedURL, webView.url != failedURL { self.failedURL = nil }
+        if let failedURL, webView.url == failedURL {
+            if setAside?.mediaPaused == false {
+                setAside?.mediaPaused = true
+                setAside?.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            }
+        } else {
+            failedURL = nil
+            dropSetAsidePage()
+        }
         committedURL = webView.url
         waitingExternalRequest = nil
         pagePrompts.pageCommitted()
+        window.toolbar?.validateVisibleItems()
         committedScriptGeneration = session.userScriptReloadGeneration
         // WebKit reports the commit before any script of the new page runs, so this only ends the old page's requests.
         session.userScriptRuntime?.cancelRequests(in: webView)
@@ -2040,7 +2063,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         // 只认自己的那次：新载入打断旧导航时，旧导航的失败回调可能晚于新载入到达。
         if pendingLoad?.navigation === navigation {
             pendingLoad = nil
-            if setAside != nil, Self.endsWithoutPage(error as NSError) { return restoreSetAsidePage() }
+            if setAside != nil, committedURL == nil, Self.endsWithoutPage(error as NSError) { return restoreSetAsidePage() }
         }
         showErrorPage(error, provisional: true)
     }

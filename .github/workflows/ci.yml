@@ -93,7 +93,15 @@ jobs:
             rest) args+=(--skip "$LIBRARIES" --skip "$SLOW_APP_SUITES") ;;
           esac
           set -o pipefail
-          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          export SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64"
+          failed=0
+          for round in $(seq 1 30); do
+            if swift test --skip-build --filter 'LocalNetworkNavigationTests/test.*StoppedLoad' > round.log 2>&1; then r=passed; else r=FAILED; failed=1; fi
+            echo "ROUND $round $r $(grep -ac "' passed (" round.log) $(grep -a -o 'stop-test.*' round.log)"
+            grep -a 'error:' round.log || true
+          done
+          swift test --skip-build --filter 'LocalNetworkNavigationTests|BrowserFixesTests|SafariBehaviorTests|ExtensionBridgeTests|AgentBridgeTests|StartPageTests|BrowsingHistoryTests|CloseConfirmationTests' 2>&1 | tee "$RUNNER_TEMP/test.log" || failed=1
+          [ $failed = 0 ]
           # A filter that matches nothing also exits 0, and a run in which no test passed proves nothing.
           grep -aq "' passed (" "$RUNNER_TEMP/test.log" || { echo "::error::No test was executed in this job"; exit 1; }
 

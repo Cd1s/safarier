@@ -7,6 +7,8 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
     public struct Document: Codable {
         public var version: Int
         public var records: [Record]
+        /// Written with environments only. An older version drops it when it saves, together with the groups and pins.
+        public var organized: Bool?
     }
 
     // 旧版不认识 upstream，却能把代理解码成单跳；只有代理和订阅文档支持版本 2。
@@ -14,20 +16,31 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
 
     public let fileURL: URL
     private let privateFile: Bool
+    private let didLoad: (@Sendable (Document) -> [Record])?
+    private let willSave: (@Sendable ([Record]) throws -> Void)?
 
-    public init(fileURL: URL, privateFile: Bool = false) {
+    /// `didLoad` may complete the records of a file, `willSave` sees them before they are written.
+    init(fileURL: URL, privateFile: Bool = false, didLoad: (@Sendable (Document) -> [Record])?, willSave: (@Sendable ([Record]) throws -> Void)?) {
         self.fileURL = fileURL
         self.privateFile = privateFile
+        self.didLoad = didLoad
+        self.willSave = willSave
+    }
+
+    public convenience init(fileURL: URL, privateFile: Bool = false) {
+        self.init(fileURL: fileURL, privateFile: privateFile, didLoad: nil, willSave: nil)
     }
 
     public func load() throws -> [Record] {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
         let data = try Data(contentsOf: fileURL)
-        return try Self.decode(data)
+        let document = try Self.decodeDocument(data)
+        return didLoad?(document) ?? document.records
     }
 
     public func save(_ records: [Record]) throws {
         let data = try Self.encode(records)
+        try willSave?(records)
         try PrivateFile.createDirectory(at: fileURL.deletingLastPathComponent(), closing: false)
         if privateFile {
             // 先以 0600 创建临时文件再原子替换，避免首次保存时短暂暴露认证信息。
@@ -46,16 +59,22 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
         let hasUpstream = (records as? [ProxySettings])?.contains { $0.upstream != nil } == true
         // The same for node types an older version does not know. Without them the file stays readable for it.
         let hasNewNodes = (records as? [Subscription])?.contains { $0.nodes.contains(where: \.type.needsDocumentVersion2) } == true
-        return try encoder.encode(Document(version: hasUpstream || hasNewNodes ? 2 : 1, records: records))
+        return try encoder.encode(Document(
+            version: hasUpstream || hasNewNodes ? 2 : 1, records: records, organized: Record.self == Profile.self ? true : nil
+        ))
     }
 
     public static func decode(_ data: Data) throws -> [Record] {
+        try decodeDocument(data).records
+    }
+
+    private static func decodeDocument(_ data: Data) throws -> Document {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .deferredToDate
         // Read the version first: records of a newer version may not decode, and that error would not name the reason.
         let version = try decoder.decode(Header.self, from: data).version
         guard version <= currentVersion else { throw StoreError.unsupportedVersion(version) }
-        return try decoder.decode(Document.self, from: data).records
+        return try decoder.decode(Document.self, from: data)
     }
 
     private struct Header: Decodable {

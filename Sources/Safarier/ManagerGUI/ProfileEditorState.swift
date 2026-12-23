@@ -145,9 +145,12 @@ final class ProfileEditorState: ObservableObject {
     @Published var errorText: String?
     @Published private(set) var isSaving = false
     var userToggledWebRTC = false
+    /// Only for a new environment. Existing ones are filed in the sidebar, where it applies without saving the form.
+    @Published var newGroupID: UUID?
 
-    init(original: Profile?) {
+    init(original: Profile?, group: UUID? = nil) {
         self.original = original
+        newGroupID = group
         values = ProfileEditorValues(original: original)
     }
 
@@ -157,8 +160,10 @@ final class ProfileEditorState: ObservableObject {
     }
 
     func receive(_ profile: Profile) {
-        guard !isSaving, !hasChanges, profile != original else { return }
-        reset(to: profile)
+        guard !isSaving, profile != original else { return }
+        guard hasChanges else { return reset(to: profile) }
+        // Groups and pins are not part of the form: they change under a draft without making it outdated.
+        original?.organization = profile.organization
     }
 
     func reset(to profile: Profile) {
@@ -186,7 +191,9 @@ final class ProfileEditorState: ObservableObject {
                 // 显式保存时自动同步同 serviceID 的最新展示名与 BSD 接口名（不静默写盘）。
                 draftValues.localNetworkInterface = model.refreshedLocalInterfacePin(draftValues.localNetworkInterface)
             }
-            let profile = try draftValues.profile(original: original)
+            var profile = try draftValues.profile(original: original)
+            // The group may have been deleted while the form was open.
+            if original == nil { profile.groupID = newGroupID.flatMap(model.group)?.id }
             try await model.saveValidated(profile, isNew: original == nil, executableURL: executableURL,
                                           expectedProfile: original, selectSavedProfile: selectSavedProfile)
             accept(model.profile(profile.id) ?? profile)

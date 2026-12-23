@@ -6,10 +6,24 @@ import SafarierWebKit
 extension ManagerCLI {
     // MARK: - profile
 
-    static func listProfiles(_ workspace: SafarierWorkspace) throws -> Int32 {
+    static func listProfiles(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let proxies = Dictionary(uniqueKeysWithValues: try workspace.proxies.all().map { ($0.id, $0) })
         let subscriptions = Dictionary(uniqueKeysWithValues: try workspace.subscriptions.all().map { ($0.id, $0) })
-        let rows = try workspace.profiles.all().map { profile -> [String] in
+        let groups = try workspace.profileGroups.all()
+        let names = Dictionary(groups.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var profiles = try workspace.profiles.all()
+        if let raw = args.value("--group") {
+            let group = try parseGroup(raw, in: groups)
+            // A group that no longer exists is none, as in the manager.
+            profiles = profiles.filter { $0.groupID.flatMap { names[$0] == nil ? nil : $0 } == group?.id }
+        }
+        if args.flag("--json") {
+            return try printJSON(profiles.map { profile in
+                ProfileListEntry(profile, group: profile.groupID.flatMap { names[$0] }, isRunning: workspace.isRunning(profile.id),
+                                 outbound: outboundLabel(profile, proxies: proxies, subscriptions: subscriptions))
+            })
+        }
+        let rows = profiles.map { profile -> [String] in
             let languages = profile.resolvedLanguages()
             return [
                 profile.id.uuidString,
@@ -21,9 +35,11 @@ extension ManagerCLI {
                 profile.followProxyTimeZone ? "proxy" : profile.timeZoneIdentifier ?? "-",
                 profile.spi.description,
                 profile.deviceModel ?? "-",
+                profile.groupID.flatMap { names[$0] } ?? "-",
+                profile.isPinned ? "pinned" : "-",
             ]
         }
-        printTable(["ID", "MODE", "STATE", "NAME", "PROXY", "LANG", "TZ", "SPI", "DEVICE"], rows)
+        printTable(["ID", "MODE", "STATE", "NAME", "PROXY", "LANG", "TZ", "SPI", "DEVICE", "GROUP", "PIN"], rows)
         return 0
     }
 
@@ -183,7 +199,9 @@ extension ManagerCLI {
             spi: try args.spi() ?? .defaultFeatures,
             deviceModel: deviceModel,
             startupTabs: startupTabs,
-            allowsLocalNetworkAccess: args.flag("--allow-local-network")
+            allowsLocalNetworkAccess: args.flag("--allow-local-network"),
+            groupID: try args.value("--group").flatMap { try parseGroup($0, in: workspace.profileGroups.all())?.id },
+            isPinned: args.flag("--pin")
         )
         profile.setOutbound(targetOutbound)
         if args.value("--spi") == nil {
@@ -199,6 +217,13 @@ extension ManagerCLI {
     static func updateProfile(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let id = try args.positionalUUID(0, name: "PROFILE_ID")
         guard var profile = try workspace.profiles.record(id: id) else { throw CLIError(L10n.text("找不到 profile %@", id.uuidString)) }
+        var original = profile
+        if args.flag("--pin") && args.flag("--no-pin") {
+            throw CLIError(L10n.text("--pin 和 --no-pin 不能同时使用"))
+        }
+        if let raw = args.value("--group") { profile.groupID = try parseGroup(raw, in: workspace.profileGroups.all())?.id }
+        if args.flag("--pin") { profile.isPinned = true }
+        if args.flag("--no-pin") { profile.isPinned = false }
         let enableBypass = args.flag("--bypass-system-proxy")
         let disableBypass = args.flag("--no-bypass-system-proxy")
         let rawLocalInterface = try args.value("--local-interface").map(parseRawLocalInterfaceOption)
@@ -278,7 +303,10 @@ extension ManagerCLI {
         if let raw = args.value("--device") { profile.deviceModel = try parseDevice(raw) }
         if let spi = try args.spi() { profile.spi = spi }
         try workspace.profiles.update(profile)
-        if workspace.isRunning(id) {
+        notifyManager(workspace)
+        // Group and pin only concern the manager; a running environment has nothing to pick up.
+        original.organization = profile.organization
+        if profile != original, workspace.isRunning(id) {
             print(L10n.text("已更新 %@；它正在运行，重启后生效", profile.name))
         } else {
             print(L10n.text("已更新 %@", profile.name))

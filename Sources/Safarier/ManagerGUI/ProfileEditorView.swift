@@ -41,13 +41,13 @@ struct ProfileEditorView: View {
         ("西班牙语", "es-ES, es"),
     ]
 
-    init(model: ManagerModel, original: Profile?, inline: Bool = false) {
+    init(model: ManagerModel, original: Profile?, inline: Bool = false, group: UUID? = nil) {
         self.model = model
         self.inline = inline
         if inline, let original {
             _editor = StateObject(wrappedValue: model.editor(for: original))
         } else {
-            _editor = StateObject(wrappedValue: ProfileEditorState(original: original))
+            _editor = StateObject(wrappedValue: ProfileEditorState(original: original, group: group))
         }
     }
 
@@ -68,6 +68,12 @@ struct ProfileEditorView: View {
                         }
                         .pickerStyle(.segmented)
                         .disabled(original != nil)
+                        if original == nil, !model.groups.isEmpty {
+                            Picker("组", selection: $editor.newGroupID) {
+                                Text("不分组").tag(UUID?.none)
+                                ForEach(model.groups) { Text($0.name).tag(UUID?.some($0.id)) }
+                            }
+                        }
                     } footer: {
                         Text(DisplayText.modeDetail(editor.values.mode) + (original == nil ? L10n.text("。") : L10n.text("。模式创建后不能更改。")))
                             .font(.caption)

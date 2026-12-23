@@ -74,16 +74,21 @@ enum ManagerCLI {
         + "\n" + L10n.text("agent downloads 默认针对整个环境的下载；加 --tab N 只看从该标签页开始的下载。")
         + "\n  safarier agent dialog PROFILE_ID_OR_NAME [accept [TEXT] | dismiss] [--tab N]"
         + "\n" + L10n.text("agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。")
+        + "\n" + organizeUsage
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
             let workspace = try SafarierWorkspace.default()
             switch (arguments.first, arguments.dropFirst().first) {
-            case ("profile", "list"): return try listProfiles(workspace)
-            case ("profile", "create"): return try createProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy", "--allow-local-network"]))
-            case ("profile", "update"): return try updateProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy", "--no-bypass-system-proxy", "--allow-local-network", "--no-allow-local-network"]))
+            case ("profile", "list"): return try listProfiles(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--json"]))
+            case ("profile", "create"): return try createProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy", "--allow-local-network", "--pin"]))
+            case ("profile", "update"): return try updateProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy", "--no-bypass-system-proxy", "--allow-local-network", "--no-allow-local-network", "--pin", "--no-pin"]))
             case ("profile", "clone"): return try cloneProfile(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("profile", "delete"): return try deleteProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--purge-data"]))
+            case ("group", "list"): return try listGroups(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--json"]))
+            case ("group", "create"): return try createGroup(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("group", "update"): return try updateGroup(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("group", "delete"): return try deleteGroup(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("proxy", "list"): return try listProxies(workspace)
             case ("proxy", "add"): return try addProxy(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--password-stdin"]))
             case ("proxy", "update"): return try updateProxy(workspace, try ParsedArguments(arguments.dropFirst(2)))
@@ -119,6 +124,9 @@ enum ManagerCLI {
             }
         } catch let error as CLIError {
             printError(error.message)
+            return 64
+        } catch let error as ProfileGroupError {
+            printError(DisplayText.describe(error))
             return 64
         } catch let error as WorkspaceError {
             if case .extensionNameAmbiguous = error {

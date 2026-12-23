@@ -71,16 +71,17 @@ final class ProfileSearchTests: XCTestCase {
         XCTAssertEqual(find("tok", in: ["Stoke", "TikTok"]), ["TikTok", "Stoke"], "capitals inside a word start one as well")
     }
 
-    func testNameBeatsNotesBeatsExitBeatsAddress() {
+    func testNameBeatsGroupBeatsNotesBeatsExitBeatsAddress() {
         XCTAssertEqual(
             find("amazon", in: [
                 ("d", [Value(.url, "https://amazon.com")]),
                 ("c2", [Value(.subscription, "amazon")]),
                 ("c1", [Value(.proxy, "amazon")]),
                 ("b", [Value(.notes, "old amazon login")]),
+                ("g", [Value(.group, "The amazonians")]),
                 ("My amazonia", []),
             ]),
-            ["My amazonia", "b", "c2", "c1", "d"]
+            ["My amazonia", "g", "b", "c2", "c1", "d"]
         )
     }
 

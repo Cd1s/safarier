@@ -78,6 +78,29 @@ $(printf '\t\t<string>%s</string>\n' "${LOCALIZATIONS[@]}")
 	<false/>
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>sh.safarier.environment</string>
+			<key>UTTypeDescription</key>
+			<string>Safarier environment (drag and drop inside the manager)</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>sh.safarier.group</string>
+			<key>UTTypeDescription</key>
+			<string>Safarier group (drag and drop inside the manager)</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
 PLIST

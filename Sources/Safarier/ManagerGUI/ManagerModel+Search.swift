@@ -59,14 +59,17 @@ extension ManagerModel {
         hits.filter { isOpen($0.id) } + hits.filter { !isOpen($0.id) }
     }
 
-    /// Search profiles by the labels people use to identify accounts: name, notes,
+    /// Search profiles by the labels people use to identify accounts: name, group, notes,
     /// bound proxy/subscription/node, and startup URLs.
     func profiles(matching query: String) -> [Profile] {
         searchProfiles(query).map(\.profile)
     }
 
     private func searchItem(for profile: Profile) -> ProfileSearch.Item {
-        var values: [ProfileSearch.FieldValue] = [.init(.name, profile.name), .init(.notes, profile.notes)]
+        // The group comes before the other fields: a row has room for two reasons only.
+        var values: [ProfileSearch.FieldValue] = [
+            .init(.name, profile.name), .init(.group, group(of: profile)?.name ?? ""), .init(.notes, profile.notes),
+        ]
         func add(subscriptionID: UUID, nodeName: String) {
             values.append(.init(.node, nodeName))
             if let subscription = subscription(subscriptionID) { values.append(.init(.subscription, subscription.name)) }

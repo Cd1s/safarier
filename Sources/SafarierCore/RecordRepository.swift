@@ -82,11 +82,13 @@ public final class RecordRepository<Record: ValidatableRecord>: @unchecked Senda
     }
 
     /// 一次修改多条记录（同一把文件锁内读取、修改、校验并保存）；修改或校验失败不写回。
+    /// `validating: false` is for changes that no rule of `validate()` covers, such as the order: one record that an
+    /// earlier version accepted and this one does not must not block them for all the others.
     @discardableResult
-    public func mutateAll<T>(_ body: (inout [Record]) throws -> T) throws -> T {
+    public func mutateAll<T>(validating: Bool = true, _ body: (inout [Record]) throws -> T) throws -> T {
         try mutate { records in
             let result = try body(&records)
-            for record in records { try record.validate() }
+            if validating { for record in records { try record.validate() } }
             return result
         }
     }
@@ -125,8 +127,11 @@ public typealias ProxyRepository = RecordRepository<ProxySettings>
 public extension RecordRepository where Record == Profile {
     /// 文件位于 `directory/profiles.json`。
     static func profiles(in directory: URL) -> ProfileRepository {
-        RecordRepository(store: JSONDocumentStore<Profile>(
-            fileURL: directory.appendingPathComponent("profiles.json"), privateFile: true
+        let mirror = OrganizationMirror(directory: directory)
+        return RecordRepository(store: JSONDocumentStore<Profile>(
+            fileURL: directory.appendingPathComponent("profiles.json"), privateFile: true,
+            didLoad: { $0.organized == true ? $0.records : mirror.restore($0.records) },
+            willSave: { try mirror.save($0) }
         ))
     }
 }

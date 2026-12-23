@@ -47,12 +47,18 @@ final class ManagerModel: ObservableObject {
     }
 
     enum Sheet: Identifiable {
-        case newProfile
+        /// The form starts with this group; the user can still change it there.
+        case newProfile(group: UUID?)
         case newSubscription
         case renameSubscription(Subscription)
         case newProxy
         case editProxy(ProxySettings)
         case importCookies(Profile)
+        /// `members` move into the group once it exists.
+        case newGroup(members: Set<UUID>)
+        case editGroup(ProfileGroup)
+        case bulk(BulkAction, Set<UUID>)
+        case assignOutbound(Set<UUID>)
 
         var id: String {
             switch self {
@@ -62,6 +68,10 @@ final class ManagerModel: ObservableObject {
             case .newProxy: return "new-proxy"
             case .editProxy(let proxy): return "edit-proxy-\(proxy.id.uuidString)"
             case .importCookies(let profile): return "import-cookies-\(profile.id.uuidString)"
+            case .newGroup: return "new-group"
+            case .editGroup(let group): return "edit-group-\(group.id.uuidString)"
+            case .bulk: return "bulk"
+            case .assignOutbound: return "assign-outbound"
             }
         }
     }
@@ -72,6 +82,7 @@ final class ManagerModel: ObservableObject {
         case deleteSubscription(Subscription)
         case deleteProxy(ProxySettings)
         case removeExtension(SafarierExtensionRecord)
+        case deleteGroup(ProfileGroup)
     }
 
     struct Message: Identifiable {
@@ -94,6 +105,11 @@ final class ManagerModel: ObservableObject {
     @Published private(set) var profiles: [Profile] = [] { didSet { profileSearchCache.invalidate() } }
     @Published private(set) var proxies: [ProxySettings] = [] { didSet { profileSearchCache.invalidate() } }
     @Published private(set) var subscriptions: [Subscription] = [] { didSet { profileSearchCache.invalidate() } }
+    @Published private(set) var groups: [ProfileGroup] = [] { didSet { profileSearchCache.invalidate() } }
+    /// Groups whose environments are hidden in the sidebar. Kept in the user defaults: it is about this window, not the data.
+    @Published private(set) var collapsedGroups: Set<UUID> = []
+    static let collapsedGroupsKey = "ManagerCollapsedGroups"
+    private let defaults: UserDefaults
     var profileSearchCache = ProfileSearchCache()
     /// Set by ⌘F, cleared by the search field once it has the focus.
     @Published var wantsSearchFocus = false
@@ -108,7 +124,32 @@ final class ManagerModel: ObservableObject {
     @Published private(set) var refreshing: Set<UUID> = []
     /// 正在清理网站数据的 profile。
     @Published private(set) var purging: Set<UUID> = []
-    @Published var selection: Selection?
+    /// Everything that is selected in the sidebar. Actions use `selectedProfileIDs`, which leaves out what is not visible.
+    @Published var selectedItems: Set<Selection> = [] {
+        didSet {
+            guard !selectedItems.isEmpty else { return }
+            if selectedGroup != nil { selectedGroup = nil }
+            selectionInCollapsedGroup = []
+        }
+    }
+    /// The group the detail area shows. Only while no item is selected: a list cannot select its section headers.
+    @Published private(set) var selectedGroup: UUID?
+    /// What was selected in `selectedGroup` when it was collapsed; it comes back when the group is opened.
+    private var selectionInCollapsedGroup: Set<Selection> = []
+    /// The text in the search field of the sidebar.
+    @Published var searchQuery = "" {
+        didSet { if searchQuery != oldValue { searchQueryChanged() } }
+    }
+    /// What was selected before a search found nothing.
+    private var selectionBeforeSearch: Set<Selection> = []
+    /// The one item the detail area shows; nil if none or several are selected.
+    var selection: Selection? {
+        get { selectedItems.count == 1 ? selectedItems.first : nil }
+        set {
+            selectedItems = newValue.map { [$0] } ?? []
+            if case .profile(let id) = newValue { revealInSidebar(id) }
+        }
+    }
     @Published var sheet: Sheet?
     @Published var confirmation: Confirmation?
     @Published var message: Message?
@@ -135,6 +176,21 @@ final class ManagerModel: ObservableObject {
         return false
     }
 
+    func hasUnsavedChanges(_ id: UUID) -> Bool {
+        profileEditors[id].map { $0.hasChanges || $0.isSaving } ?? false
+    }
+
+    /// Environments that were started together and wait for their turn.
+    @Published private(set) var launchQueue = LaunchQueue()
+    var launchPacing = LaunchPacing()
+    var systemLoad: () -> SystemLoad = SystemLoad.current
+    /// Replaced in tests, which cannot start a Runner.
+    var startQueued: ((Profile) -> Void)?
+    private var launchQueueTimer: Timer?
+
+    /// That of the main window, so that ⌘Z in a text field and in the list share one history.
+    weak var undoManager: UndoManager?
+
     private var didCheckForUpdate = false
     private var orphanCleanupTask: Task<Void, Never>?
     let localNetworkSnapshotProvider: @Sendable () -> NetworkStateSnapshot
@@ -156,8 +212,10 @@ final class ManagerModel: ObservableObject {
          nodeBatchTester: ProxyConnectionTester.NodeBatchTest? = nil,
          localNetworkSnapshotProvider: (@Sendable () -> NetworkStateSnapshot)? = nil,
          localNetworkExitIPProber: (@Sendable (NetworkServiceState) -> String?)? = nil,
-         syncInitialLocalNetworkSnapshot: Bool = false) {
+         syncInitialLocalNetworkSnapshot: Bool = false,
+         defaults: UserDefaults = .standard) {
         self.workspace = workspace
+        self.defaults = defaults
         self.credentials = credentials
         self.proxyTester = proxyTester
         self.localNetworkSnapshotProvider = localNetworkSnapshotProvider ?? {
@@ -184,11 +242,15 @@ final class ManagerModel: ObservableObject {
         } else {
             self.nodeBatchTester = { try await ProxyConnectionTester.check(nodes: $0, update: $1) }
         }
+        collapsedGroups = Set((defaults.stringArray(forKey: Self.collapsedGroupsKey) ?? []).compactMap { UUID(uuidString: $0) })
         reload()
         if !syncInitialLocalNetworkSnapshot {
             refreshLocalNetworks()
         }
-        selection = profiles.first.map { .profile($0.id) } ?? proxies.first.map { .proxy($0.id) } ?? subscriptions.first.map { .subscription($0.id) }
+        // The first one that is visible: selecting one in a collapsed group would expand the group at every start.
+        let hidden = hiddenProfileIDs
+        let first = sections.flatMap(\.profiles).first { !hidden.contains($0.id) }
+        selection = first.map { .profile($0.id) } ?? proxies.first.map { .proxy($0.id) } ?? subscriptions.first.map { .subscription($0.id) }
     }
 
     deinit {
@@ -198,6 +260,7 @@ final class ManagerModel: ObservableObject {
         for task in proxyTestTasks.values { task.cancel() }
         for task in nodeTestTasks.values { task.cancel() }
         monitor?.invalidate()
+        launchQueueTimer?.invalidate()
         if let activationObserver {
             NotificationCenter.default.removeObserver(activationObserver)
         }
@@ -242,6 +305,10 @@ final class ManagerModel: ObservableObject {
                 }
                 self.subscriptions = subscriptions
             }
+            let groups = try workspace.profileGroups.all()
+            if groups != self.groups { self.groups = groups }
+            let gone = Set(launchQueue.pending).subtracting(profiles.map(\.id))
+            if !gone.isEmpty { launchQueue.remove(gone) }
             let scripts = (try? workspace.userScriptRecords()) ?? []
             if scripts != self.userScripts { self.userScripts = scripts }
             let exts = (try? workspace.extensionRecords()) ?? []
@@ -250,11 +317,61 @@ final class ManagerModel: ObservableObject {
             report(L10n.text("读取数据失败"), error)
         }
         refreshRunningState()
-        switch selection {
-        case .profile(let id) where profile(id) == nil: selection = nil
-        case .subscription(let id) where subscription(id) == nil: selection = nil
-        case .proxy(let id) where proxy(id) == nil: selection = nil
-        default: break
+        let existing = selectedItems.filter(exists)
+        if existing != selectedItems { selectedItems = existing }
+        if let id = selectedGroup, group(id) == nil { selectedGroup = nil }
+    }
+
+    private func exists(_ item: Selection) -> Bool {
+        switch item {
+        case .profile(let id): return profile(id) != nil
+        case .subscription(let id): return subscription(id) != nil
+        case .proxy(let id): return proxy(id) != nil
+        }
+    }
+
+    func selectGroup(_ id: UUID) {
+        selectedItems = []
+        selectionInCollapsedGroup = []
+        selectedGroup = id
+    }
+
+    private func searchQueryChanged() {
+        guard isSearching else {
+            if selectedItems.isEmpty { selectedItems = selectionBeforeSearch.filter(exists) }
+            selectionBeforeSearch = []
+            // Back in the grouped list, where the environment that was found may be in a collapsed group.
+            if case .profile(let id) = selection { revealInSidebar(id) }
+            return
+        }
+        // Return opens the best match right after typing, and the list shows which one that is.
+        if let best = searchProfiles(searchQuery).first {
+            selectedItems = [.profile(best.id)]
+        } else {
+            if !selectedItems.isEmpty { selectionBeforeSearch = selectedItems }
+            selectedItems = []
+            selectedGroup = nil
+        }
+    }
+
+    func setCollapsed(_ collapsed: Bool, groups ids: Set<UUID>) {
+        let next = collapsed ? collapsedGroups.union(ids) : collapsedGroups.subtracting(ids)
+        guard next != collapsedGroups else { return }
+        collapsedGroups = next
+        defaults.set(next.map(\.uuidString).sorted(), forKey: Self.collapsedGroupsKey)
+        // Search results are listed whatever their group.
+        guard !isSearching else { return }
+        if collapsed {
+            let hidden = selectedItems.intersection(hiddenProfileIDs.map(Selection.profile))
+            selectedItems.subtract(hidden)
+            guard selectedItems.isEmpty else { return }
+            let owners = hidden.isEmpty ? ids : Set(hidden.compactMap { item -> UUID? in
+                if case .profile(let id) = item { return profile(id)?.groupID } else { return nil }
+            })
+            selectedGroup = owners.count == 1 ? owners.first : nil
+            selectionInCollapsedGroup = hidden
+        } else if let selectedGroup, ids.contains(selectedGroup) {
+            selectedItems = selectionInCollapsedGroup.filter(exists)
         }
     }
 
@@ -606,7 +723,7 @@ final class ManagerModel: ObservableObject {
 
     func runState(_ id: UUID) -> RunState {
         if running.contains(id) { return .running }
-        return starting.contains(id) ? .starting : .stopped
+        return starting.contains(id) || launchQueue.pending.contains(id) ? .starting : .stopped
     }
 
     func proxyBinding(for profile: Profile) -> ProxyBinding {
@@ -629,7 +746,7 @@ final class ManagerModel: ObservableObject {
     // MARK: - Runner
 
     func launch(_ profile: Profile) {
-        guard requireSavedProfile(profile), runState(profile.id) == .stopped else { return }
+        guard requireSavedProfile(profile), runState(profile.id) == .stopped, !purging.contains(profile.id) else { return }
         starting.insert(profile.id)
         let cleanup = orphanCleanupTask
         let needsLocalRecheck: Bool = {
@@ -668,6 +785,45 @@ final class ManagerModel: ObservableObject {
             }
         } else {
             launchRunner(profile)
+        }
+    }
+
+    // MARK: - Starting many environments
+
+    /// Starts them one after the other, as fast as memory and processes allow.
+    func enqueueLaunches(_ ids: [UUID]) {
+        launchQueue.enqueue(ids.filter { runState($0) == .stopped })
+        advanceLaunchQueue()
+    }
+
+    func cancelQueuedLaunches(_ ids: Set<UUID>? = nil) {
+        launchQueue.remove(ids ?? Set(launchQueue.pending))
+        advanceLaunchQueue()
+    }
+
+    /// `force` starts the next one although the queue would wait.
+    func advanceLaunchQueue(force: Bool = false, now: Date = Date()) {
+        var force = force
+        while true {
+            var queue = launchQueue
+            let next = queue.next(load: systemLoad(), starting: starting, now: now, pacing: launchPacing, force: force)
+            // Before the launch, which refuses environments that are still queued.
+            if queue != launchQueue { launchQueue = queue }
+            guard let next else { break }
+            force = false
+            guard let profile = self.profile(next), runState(next) == .stopped, !purging.contains(next) else { continue }
+            if let startQueued { startQueued(profile) } else { launch(profile) }
+        }
+        if launchQueue.isEmpty {
+            launchQueueTimer?.invalidate()
+            launchQueueTimer = nil
+        } else if launchQueueTimer == nil {
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.advanceLaunchQueue() }
+            }
+            // An open menu must not hold up the queue.
+            RunLoop.main.add(timer, forMode: .common)
+            launchQueueTimer = timer
         }
     }
 
@@ -762,8 +918,14 @@ final class ManagerModel: ObservableObject {
                 try CustomOutbound.checked(json, executableURL: executableURL)
             }.value
         }
-        if let expectedProfile, try workspace.profiles.record(id: profile.id) != expectedProfile {
-            throw ProfileEditorError.changedExternally
+        if var expectedProfile {
+            let current = try workspace.profiles.record(id: profile.id)
+            // The form has no group and no pin, so a draft does not conflict with them. The stored ones win.
+            if let current {
+                expectedProfile.organization = current.organization
+                checkedProfile.organization = current.organization
+            }
+            guard current == expectedProfile else { throw ProfileEditorError.changedExternally }
         }
         try save(checkedProfile, isNew: isNew, selectSavedProfile: selectSavedProfile)
     }
@@ -782,43 +944,69 @@ final class ManagerModel: ObservableObject {
     @discardableResult
     func duplicate(_ profile: Profile) -> Profile? {
         guard requireSavedProfile(profile) else { return nil }
-        let name = Profile.duplicateName(for: profile.name, existing: Set(profiles.map(\.name)))
-        let copy = profile.duplicated(name: name)
         do {
-            // 先给新 ID 写好扩展关联再发布环境：任一步失败都不会出现设置没复制全的环境（指向不存在环境的关联不起作用）。
-            try workspace.copyExtensionEnablement(from: profile.id, to: copy.id)
-            do {
-                try workspace.profiles.insert(copy)
-            } catch {
-                try? workspace.forgetExtensions(for: copy.id)
-                throw error
-            }
+            let copy = try insertCopy(of: profile, existingNames: Set(profiles.map(\.name)))
+            reload()
+            selection = .profile(copy.id)
+            return copy
         } catch {
             report(L10n.text("复制「%@」失败", profile.name), error)
             return nil
         }
-        reload()
-        selection = .profile(copy.id)
+    }
+
+    func insertCopy(of profile: Profile, existingNames: Set<String>) throws -> Profile {
+        let copy = profile.duplicated(name: Profile.duplicateName(for: profile.name, existing: existingNames))
+        // 先给新 ID 写好扩展关联再发布环境：任一步失败都不会出现设置没复制全的环境（指向不存在环境的关联不起作用）。
+        try workspace.copyExtensionEnablement(from: profile.id, to: copy.id)
+        do {
+            try workspace.profiles.insert(copy)
+        } catch {
+            try? workspace.forgetExtensions(for: copy.id)
+            throw error
+        }
         return copy
     }
 
     /// 先清数据再删记录：清除失败时记录还在，可以重试（与命令行 `profile delete --purge-data` 一致）。
     func delete(_ profile: Profile, purgeData: Bool) {
-        guard runState(profile.id) == .stopped, !purging.contains(profile.id) else { return }
-        Task {
-            do {
-                if purgeData, profile.mode == .persistent {
-                    purging.insert(profile.id)
-                    defer { purging.remove(profile.id) }
-                    try await DataStoreManager().removePersistentData(for: profile.id)
+        delete([profile], purgeData: purgeData)
+    }
+
+    /// One after the other. An environment that cannot be deleted does not keep the others from it.
+    @discardableResult
+    func delete(_ profiles: [Profile], purgeData: Bool) -> Task<Void, Never>? {
+        let targets = profiles.filter { runState($0.id) == .stopped && !purging.contains($0.id) }
+        guard !targets.isEmpty else { return nil }
+        // Marked before the first one is deleted, so that the last ones cannot be started in the meantime.
+        purging.formUnion(targets.map(\.id))
+        return Task {
+            var failures: [(name: String, error: Error)] = []
+            for profile in targets {
+                do {
+                    // Started from the command line since: deleting now would pull the data from under it.
+                    guard !workspace.isRunning(profile.id) else { throw WorkspaceError.alreadyRunning(profile.id) }
+                    if purgeData, profile.mode == .persistent {
+                        try await DataStoreManager().removePersistentData(for: profile.id)
+                    }
+                    try workspace.profiles.delete(id: profile.id)
+                    workspace.removeRunnerArtifacts(for: profile.id)
+                    // 环境已经删掉：清理扩展里的启用记录失败也不影响结果，遗留的 ID 不会再匹配任何环境。
+                    try? workspace.forgetExtensions(for: profile.id)
+                } catch {
+                    failures.append((profile.name, error))
                 }
-                try workspace.profiles.delete(id: profile.id)
-                workspace.removeRunnerArtifacts(for: profile.id)
-                // 环境已经删掉：清理扩展里的启用记录失败也不影响结果，遗留的 ID 不会再匹配任何环境。
-                try? workspace.forgetExtensions(for: profile.id)
+                // The list first: an environment that is gone but still listed must not look usable.
                 reload()
-            } catch {
-                report(L10n.text("删除「%@」失败", profile.name), error)
+                purging.remove(profile.id)
+            }
+            if failures.count == 1 {
+                report(L10n.text("删除「%@」失败", failures[0].name), failures[0].error)
+            } else if !failures.isEmpty {
+                message = Message(
+                    title: L10n.text("%lld 个环境没有删除", failures.count),
+                    detail: failures.map { L10n.text("「%@」：%@", $0.name, DisplayText.describe($0.error)) }.joined(separator: "\n")
+                )
             }
         }
     }
@@ -943,7 +1131,7 @@ final class ManagerModel: ObservableObject {
         }
     }
 
-    private func report(_ title: String, _ error: Error) {
+    func report(_ title: String, _ error: Error) {
         message = Message(title: title, detail: DisplayText.describe(error))
     }
 }

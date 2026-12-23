@@ -49,8 +49,9 @@ final class TemporaryEnvironmentTests: XCTestCase {
         let workspace = SafarierWorkspace(root: root)
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("XCTest") }
         environment["SAFARIER_HOME"] = root.path
+        let group = try workspace.createProfileGroup(name: "Work")
         for (mode, remains) in [(ProfileMode.ephemeral, false), (.persistent, true)] {
-            let profile = Profile(name: "ended", mode: mode)
+            let profile = Profile(name: "ended", mode: mode, groupID: group.id, isPinned: true)
             try workspace.profiles.insert(profile)
             let log = workspace.runnerLogURL(for: profile.id)
             let exited = expectation(description: "the Runner ends")
@@ -65,6 +66,9 @@ final class TemporaryEnvironmentTests: XCTestCase {
             kill(pid, SIGTERM)
             wait(for: [exited], timeout: 15)
             XCTAssertEqual(FileManager.default.fileExists(atPath: log.path), remains, "\(mode)")
+            XCTAssertEqual(try workspace.profiles.record(id: profile.id), profile, "the environment stays, in its group and pinned")
+            let mirror = try String(contentsOf: root.appendingPathComponent("organization.json"), encoding: .utf8)
+            XCTAssertTrue(mirror.contains(profile.id.uuidString), "\(mode)")
         }
     }
 }

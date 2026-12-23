@@ -183,6 +183,33 @@ final class ProfileGroupTests: XCTestCase {
         XCTAssertEqual(try workspace.profiles.record(id: profile.id)?.organization, ProfileOrganization())
     }
 
+    /// A refresh writes the environments whose node was renamed. Groups, pins and their copy have to stay in step.
+    func testARefreshThatRenamesANodeKeepsGroupsAndPins() throws {
+        func node(_ name: String) -> SubscriptionNode { SubscriptionNode(name: name, type: .socks, server: "192.0.2.1", serverPort: 1080) }
+        let subscription = Subscription(name: "s", url: try XCTUnwrap(URL(string: "https://example.com/sub")), nodes: [node("US")])
+        try workspace.subscriptions.insert(subscription)
+        let group = try workspace.createProfileGroup(name: "Work")
+        var bound = Profile(name: "bound", mode: .ephemeral, groupID: group.id, isPinned: true)
+        bound.setOutbound(.subscriptionNode(subscriptionID: subscription.id, nodeName: "US"))
+        let other = Profile(name: "other", mode: .persistent, groupID: group.id)
+        try workspace.profiles.insert(bound)
+        try workspace.profiles.insert(other)
+        let mirror = root.appendingPathComponent("organization.json")
+        let copy = try Data(contentsOf: mirror)
+
+        XCTAssertEqual(try workspace.saveRefreshedNodes([node("US new")], for: subscription.id).count, 1)
+        bound.nodeName = "US new"
+        XCTAssertEqual(try workspace.profiles.all(), [bound, other])
+        XCTAssertEqual(try Data(contentsOf: mirror), copy)
+
+        // An older version saves in between: the next rename must not write its loss down as the new state.
+        try oldStore.save(try oldStore.load())
+        XCTAssertEqual(try workspace.saveRefreshedNodes([node("US newer")], for: subscription.id).count, 1)
+        bound.nodeName = "US newer"
+        XCTAssertEqual(try workspace.profiles.all(), [bound, other])
+        XCTAssertEqual(try Data(contentsOf: mirror), copy)
+    }
+
     func testADamagedCopyDoesNotLockAnybodyOut() throws {
         let profile = Profile(name: "a", mode: .persistent, isPinned: true)
         try workspace.profiles.insert(profile)

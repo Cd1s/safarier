@@ -7,6 +7,7 @@ struct SubscriptionDetailView: View {
     @ObservedObject var model: ManagerModel
     let subscription: Subscription
     @State private var sortOrder = [SubscriptionLatencyComparator()]
+    @State private var showsAddress = false
 
     private var rows: [SubscriptionNodeTableRow] {
         SubscriptionNodeTableRow.makeRows(subscription.nodes) { node in
@@ -98,12 +99,29 @@ struct SubscriptionDetailView: View {
                 Text(subscription.name)
                     .font(.title2.weight(.semibold))
                     .lineLimit(1)
-                Text(model.isInline(subscription) ? L10n.text("直接粘贴的节点链接（保存在本机）") : subscription.url.absoluteString)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+                HStack(spacing: 6) {
+                    Text(addressText)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    if hidesAddress {
+                        // The address holds the account's token: it must not be in every screenshot of this window.
+                        Button { showsAddress.toggle() } label: { Image(systemName: showsAddress ? "eye.slash" : "eye") }
+                            .buttonStyle(.borderless)
+                            .help(showsAddress ? L10n.text("隐藏完整地址") : L10n.text("显示完整地址"))
+                            .accessibilityLabel(showsAddress ? L10n.text("隐藏完整地址") : L10n.text("显示完整地址"))
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(subscription.url.absoluteString, forType: .string)
+                        } label: { Image(systemName: "doc.on.doc") }
+                            .buttonStyle(.borderless)
+                            .help(L10n.text("拷贝完整地址"))
+                            .accessibilityLabel(L10n.text("拷贝完整地址"))
+                    }
+                }
+                .onChange(of: subscription.id) { showsAddress = false }
                 HStack(spacing: 6) {
                     ForEach(protocolCounts, id: \.type) { item in
                         HStack(spacing: 3) {
@@ -147,6 +165,15 @@ struct SubscriptionDetailView: View {
                 .disabled(refreshing)
             }
         }
+    }
+
+    private var hidesAddress: Bool {
+        !model.isInline(subscription) && DisplayText.withoutSecrets(subscription.url) != subscription.url.absoluteString
+    }
+
+    private var addressText: String {
+        if model.isInline(subscription) { return L10n.text("直接粘贴的节点链接（保存在本机）") }
+        return showsAddress ? subscription.url.absoluteString : DisplayText.withoutSecrets(subscription.url)
     }
 
     private var protocolCounts: [(type: SubscriptionNodeType, count: Int)] {

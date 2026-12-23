@@ -172,6 +172,71 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(try leftovers(), ["New.app"])
     }
 
+    /// Each of the renames fails once, and with `stuck` every later one as well.
+    func testFailedStepOfASwapPutsTheOldVersionBackOrNamesItsPlace() throws {
+        let other = applications.appendingPathComponent("New.app", isDirectory: true)
+        try makeApp(at: other, version: "2.0.0")
+        func swap(failingAt step: Int, stuck: Bool = false) -> Error? {
+            var count = 0
+            do {
+                try UpdateInstaller.swapByMoving(other, target) { from, to in
+                    count += 1
+                    if count == step || (stuck && count > step) { throw CocoaError(.fileWriteNoPermission) }
+                    try FileManager.default.moveItem(at: from, to: to)
+                }
+                return nil
+            } catch { return error }
+        }
+        for step in 1...3 {
+            XCTAssertTrue(swap(failingAt: step) is CocoaError, "\(step)")
+            XCTAssertEqual(installedVersion, "1.0.0", "\(step)")
+            XCTAssertEqual(version(of: other), "2.0.0", "\(step)")
+            XCTAssertEqual(try leftovers(), ["New.app"], "\(step)")
+        }
+        guard case .previousVersionMoved(let path)? = swap(failingAt: 3, stuck: true) as? InstallError else { return XCTFail("must say where the old version is") }
+        XCTAssertEqual(version(of: URL(fileURLWithPath: path)), "1.0.0")
+        XCTAssertTrue(InstallError.previousVersionMoved(path).localizedDescription.contains(path))
+    }
+
+    func testOldVersionIsNamedWhenItCannotBePutBackAfterAFailedRelaunch() async throws {
+        var installer = makeInstaller(try makeZip(version: "2.0.0"), checksum: .correct)
+        var swaps = 0
+        installer.swap = { first, second in
+            swaps += 1
+            if swaps > 1 { throw POSIXError(.EPERM) }
+            try UpdateInstaller.swapDirectories(first, second)
+        }
+        do {
+            try await installer.install(release(checksum: .correct), zip: zip) { _ in throw RelaunchFailed() }
+            XCTFail("the error must reach the caller")
+        } catch InstallError.previousVersionMoved(let path) {
+            XCTAssertEqual(version(of: URL(fileURLWithPath: path)), "1.0.0")
+            XCTAssertFalse(UpdateInstaller.isStagedName((path as NSString).lastPathComponent), "a later update must not delete it")
+        }
+    }
+
+    func testOldVersionStaysUntilTheNewOneHasStarted() async throws {
+        let installer = makeInstaller(try makeZip(version: "2.0.0"), checksum: .correct)
+        try await installer.install(release(checksum: .correct), zip: zip) { _ in
+            try await Task.sleep(for: .milliseconds(200))
+            let kept = try XCTUnwrap(self.leftovers().first)
+            XCTAssertEqual(self.version(of: self.applications.appendingPathComponent(kept)), "1.0.0")
+        }
+        XCTAssertEqual(try leftovers(), [])
+    }
+
+    func testCleanUpDeletesOnlyItsOwnFolders() async throws {
+        let stale = UpdateInstaller.stagedPrefix + UUID().uuidString + ".app"
+        let link = UpdateInstaller.stagedPrefix + UUID().uuidString + ".app"
+        let others = [UpdateInstaller.stagedPrefix + "notes.app", UpdateInstaller.stagedPrefix + UUID().uuidString, ".Safarier-previous-\(UUID().uuidString).app"]
+        for name in [stale] + others {
+            try FileManager.default.createDirectory(at: applications.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        try FileManager.default.createSymbolicLink(atPath: applications.path + "/" + link, withDestinationPath: root.path)
+        _ = try await install(try makeZip(version: "2.0.0"))
+        XCTAssertEqual(Set(try leftovers()), Set(others + [link]))
+    }
+
     func testRunningProfileIDsListsLocksOfOtherProcessesOnly() throws {
         let workspace = SafarierWorkspace(root: root)
         let own = UUID(), foreign = UUID(), stale = UUID()

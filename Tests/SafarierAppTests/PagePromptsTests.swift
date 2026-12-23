@@ -79,6 +79,17 @@ final class PagePromptsTests: XCTestCase {
         XCTAssertLessThanOrEqual(PromptText.message("x" + String(repeating: "\u{0301}", count: 100_000)).unicodeScalars.count, 1001)
     }
 
+    func testOriginShowsWhatDiffersFromAnOrdinarySite() {
+        XCTAssertEqual(PromptText.origin(scheme: "https", host: "a.example", port: 0), "a.example")
+        XCTAssertEqual(PromptText.origin(URL(string: "https://a.example:443/x")), "a.example")
+        XCTAssertEqual(PromptText.origin(scheme: "https", host: "a.example", port: 8443), "a.example:8443")
+        XCTAssertEqual(PromptText.origin(scheme: "http", host: "a.example", port: 80), "http://a.example")
+        XCTAssertEqual(PromptText.origin(URL(string: "http://[::1]:8080/")), "http://[::1]:8080")
+        XCTAssertEqual(PromptText.origin(URL(string: "about:blank")), "")
+        let long = PromptText.origin(scheme: "http", host: String(repeating: "a", count: 200) + ".evil.example", port: 81)
+        XCTAssertTrue(long.hasPrefix("http://\u{2026}") && long.hasSuffix(".evil.example:81"), long)
+    }
+
     func testExternalAddressShowsTargetWithoutSecrets() throws {
         func address(_ text: String) throws -> String { PromptText.externalAddress(try XCTUnwrap(URL(string: text))) }
         XCTAssertEqual(try address("claude://user:pw@example.invalid/magic?code=1#2"), "claude://example.invalid/…")

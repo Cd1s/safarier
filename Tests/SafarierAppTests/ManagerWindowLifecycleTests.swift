@@ -148,7 +148,7 @@ final class ManagerWindowLifecycleTests: XCTestCase {
         XCTAssertEqual(openedCount, 1)
     }
 
-    func testManagerGUILockLifecycleAndRelaunchReleaseRollback() throws {
+    func testManagerGUILockLifecycleAndRelaunchReleaseRollback() async throws {
         defer { ManagerGUI.releaseManagerLock() }
         ManagerGUI.releaseManagerLock()
 
@@ -159,15 +159,18 @@ final class ManagerWindowLifecycleTests: XCTestCase {
         // 模拟重启过程：先释放锁，launch 期间另一个实例可以拿锁；若 launch 抛错则旧进程重新拿回锁。
         enum DummyError: Error { case boom }
         var lockHeldDuringLaunch: Bool?
-        XCTAssertThrowsError(try ManagerGUI.withLockReleasedForRelaunch(workspace: workspace) {
-            lockHeldDuringLaunch = workspace.isManagerRunning()
-            throw DummyError.boom
-        })
+        do {
+            try await ManagerGUI.withLockReleasedForRelaunch(workspace: workspace) {
+                lockHeldDuringLaunch = workspace.isManagerRunning()
+                throw DummyError.boom
+            }
+            XCTFail("启动失败必须抛给调用方")
+        } catch DummyError.boom {}
         XCTAssertEqual(lockHeldDuringLaunch, false, "拉起新实例前必须先释放单实例锁")
         XCTAssertTrue(workspace.isManagerRunning(), "拉起失败后旧实例应重新拿回锁")
 
         // 正常重启成功时保持释放状态，不阻止新实例拿锁。
-        ManagerGUI.withLockReleasedForRelaunch(workspace: workspace) {
+        await ManagerGUI.withLockReleasedForRelaunch(workspace: workspace) {
             XCTAssertFalse(workspace.isManagerRunning())
         }
         XCTAssertFalse(workspace.isManagerRunning())

@@ -646,6 +646,7 @@
 "更新包里没有 Safarier.app" = "The update package doesn't contain Safarier.app.";
 "更新包里有不该出现的内容（%@），已放弃安装" = "The update package contains something it shouldn't (%@), so installation was cancelled.";
 "更新包里的 App 不是 Safarier，已放弃安装" = "The app in the update package isn't Safarier, so installation was cancelled.";
+"更新没有完成，原来的版本也没能放回原处。它现在在 %@，请把它改名为 Safarier.app" = "The update wasn't completed, and the previous version couldn't be put back. It is now at %@. Rename it to Safarier.app.";
 "更新包里的版本是 %@，不是发布的 %@，已放弃安装" = "The update package contains version %@ instead of the published %@, so installation was cancelled.";
 "更新包的版本 %@ 不高于已安装的 %@，已放弃安装" = "The update package's version %@ isn't newer than the installed %@, so installation was cancelled.";
 "新版本需要 macOS %@ 或更高版本，已保留当前版本" = "The new version requires macOS %@ or later. The current version was kept.";
@@ -653,6 +654,9 @@
 "没有权限写入 %@，无法更新。请把 Safarier.app 移到「应用程序」文件夹，或手动下载安装" = "Can't update: no permission to write to %@. Move Safarier.app to the Applications folder, or download and install the update yourself.";
 "还有 %lld 个环境正在运行。请先关闭它们的浏览器窗口再更新" = "Profiles still running: %lld. Close their browser windows before updating.";
 "更新失败" = "Update Failed";
+"显示完整地址" = "Show Full Address";
+"隐藏完整地址" = "Hide Full Address";
+"拷贝完整地址" = "Copy Full Address";
 "更早" = "Earlier";
 "最小化" = "Minimize";
 "服务器" = "Server";

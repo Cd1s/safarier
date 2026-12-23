@@ -353,7 +353,6 @@
 "已删除 %@，并清除了它的网站数据" = "Deleted %@ and purged its website data";
 "已删除代理 %@" = "Deleted proxy %@";
 "已删除扩展 %@" = "Removed extension %@";
-"已加载扩展：%@" = "Extension loaded: %@";
 "已同步 safarier-browser Skill 到 Claude Code 与 Codex 的技能目录。重新加载 Agent 的技能列表后，即可操作环境、填表和截图。其他客户端可导入指南。\n\n遇到验证码或需要确认的步骤，可用 agent focus 切回窗口人工完成。" = "The safarier-browser Skill is now synced to the Claude Code and Codex skill folders. After reloading the agent's skill list, it can drive profiles, fill forms, and take screenshots. Other clients can import the guide.\n\nIf a CAPTCHA or confirmation step appears, use agent focus to switch back to the window and finish it by hand.";
 "已启动 %@，pid %d，日志 %@" = "Launched %@, pid %d, log %@";
 "已启用" = "Enabled";
@@ -361,7 +360,6 @@
 "已复制「%@」为「%@」（%@，SPI %@，不含网站数据）" = "Copied “%@” to “%@” (%@, SPI %@, no website data)";
 "已安装 Skill：%@" = "Installed Skill: %@";
 "已安装扩展 %@ %@（%@）" = "Installed extension %@ %@ (%@)";
-"已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。" = "Extension installed: %@. This WebKit version does not provide an extension runtime; the extension will be kept after the environment restarts.";
 "已完成" = "Completed";
 "已恢复默认收藏" = "Default favorites restored";
 "已更新 %@" = "Updated %@";
@@ -1033,7 +1031,6 @@
 "已在「%@」停用扩展 %@" = "Profile “%@”: disabled extension %@";
 "已在这个环境启用「%@」，重新启动这个环境后生效。" = "Enabled “%@” in this profile. It takes effect after the profile restarts.";
 "这个环境正在运行，重新启动后生效。" = "This profile is running; the change takes effect after it restarts.";
-"没有载入的扩展" = "No extensions loaded";
 "临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件" = "Network filtering rules (declarativeNetRequest) stay off in Temporary Private profiles, so no rule files remain on disk after closing";
 "「%@」没有完全载入：%@" = "“%@” did not fully load: %@";
 "有多个名为 %@ 的扩展，请改用 ID：\n%@" = "Several extensions are named %@. Use an ID instead:\n%@";
@@ -1052,6 +1049,10 @@
 "删除扩展…" = "Delete Extension…";
 "删除扩展「%@」？" = "Delete Extension “%@”?";
 "会从所有环境移除这个扩展。它在各环境里保存的数据，会在环境下次启动时清除。" = "The extension is removed from all profiles. The data it saved in each profile is deleted the next time that profile starts.";
+"已在运行中的「%@」生效，已打开的网页刷新后更新。" = "Applied to “%@”, which is running. Refresh open pages to update them.";
+"「%@」正在运行但没有同步，重新启动这个环境后生效：%@" = "“%@” is running but did not apply the change. It takes effect after the profile restarts: %@";
+"打开扩展" = "Open Extension";
+"油猴脚本和扩展默认关闭，按环境分别启用；扩展启用前会列出它申请的权限，数据和后台请求只属于这个环境。运行中的环境会自动同步，刷新网页即可生效。" = "Userscripts and extensions are off by default and enabled per profile. Before an extension is enabled, the permissions it requests are listed; its data and background requests belong to this profile only. Running profiles sync automatically; refresh pages to apply.";
 "允许「%@」打开「%@」吗？" = "Allow “%@” to open “%@”?";
 "要在「%@」中打开此链接吗？" = "Open this link in “%@”?";
 "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。" = "This will use “%@” to open the external app “%@”. External apps don't use this environment's proxy, time zone, or language, and don't share its cookies or logins.";
@@ -1068,8 +1069,6 @@
 "当前没有已安装油猴脚本。" = "No userscripts installed.";
 "无法读取油猴脚本列表：%@" = "Unable to read userscripts: %@";
 "Safarier 油猴脚本" = "Safarier Userscripts";
-"已为环境「%@」启用扩展 %@" = "Profile \"%@\": enabled extension %@";
-"已为环境「%@」停用扩展 %@" = "Profile \"%@\": disabled extension %@";
 "已安装油猴脚本 %@ %@（%@）" = "Installed userscript %@ %@ (%@)";
 "已全局启用油猴脚本 %@" = "Enabled userscript %@ globally";
 "已关闭油猴脚本 %@ 的全局启用" = "Disabled global userscript %@";
@@ -1110,13 +1109,9 @@
 "已停用扩展「%@」，重启环境后生效。" = "Disabled extension “%@”. Restart the profile to apply.";
 "更新扩展状态失败：%@" = "Failed to update extension state: %@";
 "已热重载 %lld 个油猴脚本并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and refreshed the page.";
-"扩展加载失败：%@（%@）" = "Failed to load extension: %@ (%@)";
-"扩展正在加载：%@" = "Loading extension: %@";
 "扩展与油猴脚本" = "Extensions & Userscripts";
 "还没有安装油猴脚本。可导入 .user.js 文件并按环境独立启停。" = "No userscripts installed. Import a .user.js file and toggle it per profile.";
 "导入油猴脚本…" = "Import Userscript…";
-"导入扩展…" = "Import Extension…";
-"油猴脚本默认关闭，仅在已启用的环境中生效；运行中的环境切换开关后会自动热重载，刷新网页即可生效。扩展变更在下次启动环境时生效。" = "Userscripts are off by default and only run in enabled profiles. Toggling a script hot-reloads running profiles; refresh the page to apply. Extension changes take effect on next launch.";
 "为当前环境停用此脚本" = "Disable this script for this profile";
 "为当前环境启用此脚本" = "Enable this script for this profile";
 "取消全局启用" = "Disable Globally";
@@ -1126,7 +1121,6 @@
 "扩展 MV%lld" = "Extension MV%lld";
 "当前环境已启用" = "Enabled for this profile";
 "当前环境未启用" = "Disabled for this profile";
-"卸载扩展" = "Uninstall Extension";
 "油猴脚本加载失败" = "Failed to Load Userscript";
 "更新油猴脚本状态失败" = "Failed to Update Userscript";
 "删除油猴脚本失败" = "Failed to Remove Userscript";
@@ -1141,7 +1135,6 @@
 "当前页匹配 %lld" = "%lld matched";
 "已启用待重载" = "Reload needed";
 "运行时已加载（配置已停用）" = "Loaded (disabled in config)";
-"正在加载扩展「%@」…" = "Loading extension “%@”…";
 "扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。" = "Disabled extension “%@” in config, but runtime unload failed: %@ (restart profile to apply).";
 
 "扩展「%@」请求额外权限" = "Extension “%@” Requests Additional Permissions";
@@ -1153,16 +1146,9 @@
 "请求匹配网站范围：%@" = "Requested match patterns: %@";
 "--all 和 --profile 不能同时使用" = "--all and --profile cannot be used together";
 "--lines 必须是 1 到 2000 之间的整数" = "--lines must be an integer between 1 and 2000";
-"允许无痕访问" = "Private browsing allowed";
-"禁止在临时无痕环境运行" = "Disallow in Ephemeral/Private Profiles";
-"允许在临时无痕环境运行" = "Allow in Ephemeral/Private Profiles";
-"更多扩展操作" = "More extension actions";
 "已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and extensions, and refreshed the page.";
 "搜索环境、账号或备注" = "Search profiles, accounts, or notes";
 "没有匹配的环境" = "No matching profiles";
-"在当前环境启用「%@」？" = "Enable “%@” in this profile?";
-"扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。" = "The extension will receive the permissions declared in its manifest. You can disable it later in the Userscripts & Extensions panel.";
-"已安装并启用扩展：%@" = "Installed and enabled extension: %@";
 "已原地更新油猴脚本 %@（%@ → %@，%@）" = "Updated userscript %@ (%@ → %@, %@)";
 "已原地更新油猴脚本 %@ %@（%@）" = "Updated userscript %@ %@ (%@)";
 "此次原地更新影响 %lld 个已启用环境：%@" = "This in-place update affects %lld enabled profiles: %@";

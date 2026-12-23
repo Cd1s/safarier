@@ -21,8 +21,7 @@ final class UserScriptsPopoverController: NSViewController {
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var scriptSwitchMap: [ObjectIdentifier: SafarierUserScriptRecord] = [:]
     private var extensionSwitchMap: [ObjectIdentifier: SafarierExtensionRecord] = [:]
-    private var extensionToggleTokens: [UUID: UInt64] = [:]
-    private var extensionToggleTasks: [UUID: Task<Void, Never>] = [:]
+    private var extensionButtonMap: [ObjectIdentifier: UUID] = [:]
 
     init(windowController: BrowserWindowController) {
         self.windowController = windowController
@@ -31,12 +30,6 @@ final class UserScriptsPopoverController: NSViewController {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
-    deinit {
-        for task in extensionToggleTasks.values {
-            task.cancel()
-        }
-    }
 
     override func loadView() {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 360))
@@ -198,6 +191,7 @@ final class UserScriptsPopoverController: NSViewController {
         }
         scriptSwitchMap.removeAll()
         extensionSwitchMap.removeAll()
+        extensionButtonMap.removeAll()
 
         let scripts = (try? session.workspace.userScriptRecords()) ?? []
         let extensions = (try? session.workspace.extensionRecords()) ?? []
@@ -255,7 +249,8 @@ final class UserScriptsPopoverController: NSViewController {
             let extHeader = makeSectionHeader(L10n.text("已安装扩展（%lld）", extensions.count))
             listStack.addArrangedSubview(extHeader)
             for ext in extensions {
-                let isEnabled = ext.enabledProfileIDs.contains(profileID)
+                // Off until the user has confirmed the permissions it asks for now.
+                let isEnabled = session.workspace.isExtensionEnabled(ext, for: profileID)
                 let loadState = session.extensionRuntime?.states[ext.id]
                 let row = makeExtensionRow(ext, isEnabled: isEnabled, loadState: loadState)
                 listStack.addArrangedSubview(row)
@@ -444,7 +439,18 @@ final class UserScriptsPopoverController: NSViewController {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let row = NSStackView(views: [textStack, spacer, toggle])
+        var controls: [NSView] = [textStack, spacer]
+        if loadState == .loaded {
+            let label = L10n.text("打开扩展")
+            let open = NSButton(image: NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: label) ?? NSImage(),
+                                target: self, action: #selector(openExtensionClicked(_:)))
+            open.isBordered = false
+            open.toolTip = label
+            open.setAccessibilityLabel(label)
+            extensionButtonMap[ObjectIdentifier(open)] = record.id
+            controls.append(open)
+        }
+        let row = NSStackView(views: controls + [toggle])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
@@ -482,53 +488,40 @@ final class UserScriptsPopoverController: NSViewController {
     }
 
     @objc private func extensionSwitchToggled(_ sender: NSSwitch) {
-        guard let session, let record = extensionSwitchMap[ObjectIdentifier(sender)] else { return }
-        let enable = sender.state == .on
-        let token = (extensionToggleTokens[record.id] ?? 0) &+ 1
-        extensionToggleTokens[record.id] = token
-        extensionToggleTasks[record.id]?.cancel()
-        extensionToggleTasks[record.id] = nil
-
-        do {
-            if enable {
-                try session.workspace.enableExtension(record.id, for: session.profile.id)
-            } else {
-                try session.workspace.disableExtension(record.id, for: session.profile.id)
+        guard let windowController, let session, let record = extensionSwitchMap[ObjectIdentifier(sender)] else { return }
+        if sender.state == .on {
+            // The switch shows the stored state, so it stays off until the user has agreed to the permissions.
+            rebuildContent()
+            windowController.confirmEnabling(record) { [weak self] text in
+                self?.statusBannerText = text
+                self?.rebuildContent()
             }
+            return
+        }
+        do {
+            try session.workspace.disableExtension(record.id, for: session.profile.id)
             session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: session.workspace.root))
-            if enable, let runtime = session.extensionRuntime {
-                statusBannerText = L10n.text("正在加载扩展「%@」…", record.name)
-                rebuildContent()
-                extensionToggleTasks[record.id] = Task { @MainActor [weak self] in
-                    let state = await runtime.load(record)
-                    guard let self, self.extensionToggleTokens[record.id] == token, !Task.isCancelled else { return }
-                    self.extensionToggleTasks[record.id] = nil
-                    if case .failed(let reason) = state {
-                        self.statusBannerText = L10n.text("扩展「%@」加载失败：%@", record.name, reason)
-                    } else {
-                        self.statusBannerText = L10n.text("已启用并加载扩展「%@」。", record.name)
-                    }
-                    self.rebuildContent()
-                }
-            } else if !enable, let runtime = session.extensionRuntime {
-                let result = runtime.unload(record)
-                switch result {
+            if let runtime = session.extensionRuntime {
+                switch runtime.unload(record) {
                 case .unloaded, .notLoaded:
                     statusBannerText = L10n.text("已停用扩展「%@」。", record.name)
                 case .failed(let reason):
                     statusBannerText = L10n.text("扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。", record.name, reason)
                 }
-                rebuildContent()
             } else {
-                statusBannerText = enable
-                    ? L10n.text("已启用扩展「%@」，重启环境后生效。", record.name)
-                    : L10n.text("已停用扩展「%@」，重启环境后生效。", record.name)
-                rebuildContent()
+                statusBannerText = L10n.text("已停用扩展「%@」，重启环境后生效。", record.name)
             }
         } catch {
             statusBannerText = L10n.text("更新扩展状态失败：%@", error.localizedDescription)
-            rebuildContent()
         }
+        rebuildContent()
+    }
+
+    @objc private func openExtensionClicked(_ sender: NSButton) {
+        guard let windowController, let id = extensionButtonMap[ObjectIdentifier(sender)] else { return }
+        // Shown again while open means close: the extension's popup takes this panel's place below the button.
+        windowController.showUserScriptsPopover(nil)
+        windowController.session.extensionHooks?.openExtension(id, for: windowController)
     }
 
     @objc private func importScriptClicked(_ sender: Any?) {

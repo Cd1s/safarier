@@ -537,31 +537,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         panel.allowsMultipleSelection = false
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            do {
-                let record = try self.session.workspace.importExtension(from: url)
-                try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
-                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let runtime = self.session.extensionRuntime {
-                        let state = await runtime.load(record)
-                        self.userScriptsPopoverController?.rebuildContent()
-                        switch state {
-                        case .loaded:
-                            self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
-                        case .failed(let reason):
-                            self.presentExtensionMessage(L10n.text("扩展加载失败：%@（%@）", record.name, reason))
-                        case .pending:
-                            self.presentExtensionMessage(L10n.text("扩展正在加载：%@", record.name))
-                        }
-                    } else {
-                        self.userScriptsPopoverController?.rebuildContent()
-                        self.presentExtensionMessage(L10n.text("已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。", record.name))
-                    }
-                }
-            } catch {
-                self.presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
-            }
+            self.installExtension(from: url)
         }
     }
 
@@ -571,30 +547,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     @objc func installSafariExtension(_ sender: Any?) {
         guard let url = (sender as? NSMenuItem)?.representedObject as? URL else { return }
-        do {
-            let record = try session.workspace.importExtension(from: url)
-            let alert = NSAlert()
-            alert.messageText = L10n.text("在当前环境启用「%@」？", record.name)
-            alert.informativeText = L10n.text("扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。")
-            alert.addButton(withTitle: L10n.text("启用"))
-            alert.addButton(withTitle: L10n.text("取消"))
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self, response == .alertFirstButtonReturn else { return }
-                do {
-                    try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
-                    self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        if let runtime = self.session.extensionRuntime { _ = await runtime.load(record) }
-                        self.presentExtensionMessage(L10n.text("已安装并启用扩展：%@", record.name))
-                    }
-                } catch {
-                    self.presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
-                }
-            }
-        } catch {
-            presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
-        }
+        installExtension(from: url)
     }
 
     @objc func loadUserScript(_ sender: Any?) {
@@ -633,7 +586,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         showUserScriptsPopover(sender)
     }
 
-    private func presentExtensionMessage(_ text: String) {
+    func presentExtensionMessage(_ text: String) {
         let alert = NSAlert()
         alert.messageText = L10n.text("Safarier 扩展")
         alert.informativeText = text
@@ -1098,8 +1051,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let controller = UserScriptsPopoverController(windowController: self)
         popover.contentViewController = controller
         lastPopoverURL = displayURL
-        if let view = sender as? NSView {
-            popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        if let view = (sender as? NSView) ?? extensionsButton, view.window != nil {
+            popover.show(relativeTo: view.bounds, of: view, preferredEdge: view.isFlipped ? .maxY : .minY)
         } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.userScripts }) {
             popover.show(relativeTo: item)
         } else {
@@ -1205,7 +1158,18 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             item.visibilityPriority = .high
             return item
         case Item.userScripts:
-            return button(identifier, symbol: "puzzlepiece.extension", label: L10n.text("油猴脚本与扩展"), action: #selector(showUserScriptsPopover(_:)))
+            // A real button view: extension popups open right below it (see `WebExtensionBridge`).
+            let label = L10n.text("油猴脚本与扩展")
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            let button = NSButton(image: NSImage(systemSymbolName: "puzzlepiece.extension", accessibilityDescription: label) ?? NSImage(),
+                                  target: self, action: #selector(showUserScriptsPopover(_:)))
+            button.bezelStyle = .toolbar
+            button.setAccessibilityLabel(label)
+            item.view = button
+            item.label = label
+            item.toolTip = label
+            extensionsButton = button
+            return item
         case Item.share:
             let item = NSSharingServicePickerToolbarItem(itemIdentifier: identifier)
             item.delegate = self

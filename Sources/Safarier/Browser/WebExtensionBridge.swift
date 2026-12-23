@@ -10,8 +10,8 @@ protocol BrowserExtensionHooks: AnyObject {
     func tabClosed(_ tab: BrowserWindowController)
     func tabActivated(_ tab: BrowserWindowController)
     func tabChanged(_ tab: BrowserWindowController, url: Bool, title: Bool, loading: Bool)
-    /// 工具栏扩展按钮：只有一个扩展时直接触发它的动作（有弹出面板就显示面板），多个时先弹菜单选。
-    func showExtensions(for tab: BrowserWindowController)
+    /// Runs a loaded extension's toolbar action for this tab: its popup opens, or its click listener runs.
+    func openExtension(_ id: UUID, for tab: BrowserWindowController)
 }
 
 /// 把这个环境的标签页和窗口交给扩展。扩展只看得到本环境的标签；它要求新开的标签和窗口都由本会话创建，
@@ -101,10 +101,6 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
     var controller: WKWebExtensionController { runtime.controller }
 
     private var openControllers: [BrowserWindowController] { session?.openControllers ?? [] }
-
-    var loadedContexts: [WKWebExtensionContext] {
-        Array(controller.extensionContexts).sorted { $0.webExtension.displayName ?? "" < $1.webExtension.displayName ?? "" }
-    }
 
     // MARK: - 标签与窗口的对应
 
@@ -453,37 +449,8 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         controller.didChangeTabProperties(properties, for: changed)
     }
 
-    func showExtensions(for browser: BrowserWindowController) {
-        let contexts = loadedContexts
-        if contexts.count == 1, let only = contexts.first {
-            only.performAction(for: tab(for: browser))
-            return
-        }
-        let menu = NSMenu()
-        if contexts.isEmpty {
-            let item = NSMenuItem(title: L10n.text("没有载入的扩展"), action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            menu.addItem(item)
-        }
-        for context in contexts {
-            let action = context.action(for: tab(for: browser))
-            let name = context.webExtension.displayName ?? action?.label ?? ""
-            let badge = action?.badgeText ?? ""
-            let item = NSMenuItem(title: badge.isEmpty ? name : "\(name) (\(badge))", action: #selector(performExtensionAction(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = ExtensionMenuTarget(context: context, browser: browser)
-            item.image = action?.icon(for: NSSize(width: 16, height: 16)) ?? context.webExtension.icon(for: NSSize(width: 16, height: 16))
-            item.isEnabled = action?.isEnabled ?? true
-            menu.addItem(item)
-        }
-        guard let anchor = browser.extensionsButton else { return }
-        let below = anchor.isFlipped ? anchor.bounds.maxY + 4 : anchor.bounds.minY - 4
-        menu.popUp(positioning: nil, at: NSPoint(x: anchor.bounds.minX, y: below), in: anchor)
-    }
-
-    @objc private func performExtensionAction(_ sender: NSMenuItem) {
-        guard let target = sender.representedObject as? ExtensionMenuTarget, let browser = target.browser else { return }
-        target.context.performAction(for: tab(for: browser))
+    func openExtension(_ id: UUID, for browser: BrowserWindowController) {
+        runtime.contexts[id]?.performAction(for: tab(for: browser))
     }
 
     // MARK: - WKWebExtensionControllerDelegate
@@ -634,17 +601,6 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
             return
         }
         alert.beginSheetModal(for: window) { completion($0 == .alertFirstButtonReturn) }
-    }
-}
-
-@available(macOS 15.4, *)
-private final class ExtensionMenuTarget: NSObject {
-    let context: WKWebExtensionContext
-    weak var browser: BrowserWindowController?
-
-    init(context: WKWebExtensionContext, browser: BrowserWindowController) {
-        self.context = context
-        self.browser = browser
     }
 }
 

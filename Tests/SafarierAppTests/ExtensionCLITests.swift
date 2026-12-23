@@ -174,6 +174,42 @@ final class ExtensionCLITests: XCTestCase {
         XCTAssertEqual(counts.pending, 1)
     }
 
+    /// `ext add --profile` and `ext enable` list the permissions and enable nothing without --yes.
+    func testEnableListsPermissionsAndNeedsYes() throws {
+        let profile = Profile(name: "ask", mode: .ephemeral)
+        try workspace.profiles.insert(profile)
+        let source = root.appendingPathComponent("asking", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data(#"{"manifest_version":3,"name":"Asking","version":"1","permissions":["cookies","declarativeNetRequest"],"host_permissions":["https://shop.example.com/*"],"optional_permissions":["history"]}"#.utf8)
+            .write(to: source.appendingPathComponent("manifest.json"))
+        func assertListed(_ output: String, line: UInt = #line) {
+            for item in ["cookies", "https://shop.example.com/*", "history", L10n.text("临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件")] {
+                XCTAssertTrue(output.contains(item), "\(item) is not listed in: \(output)", line: line)
+            }
+        }
+
+        assertListed(Self.captureStandardOutput { XCTAssertEqual(ManagerCLI.run(["ext", "add", source.path, "--profile", profile.id.uuidString]), 64) })
+        let record = try workspace.extensionRecord(matching: "Asking")
+        XCTAssertTrue(record.enabledProfileIDs.isEmpty)
+        assertListed(Self.captureStandardOutput { XCTAssertEqual(ManagerCLI.run(["ext", "enable", "Asking", "--profile", profile.id.uuidString]), 64) })
+        XCTAssertTrue(try workspace.extensionRecord(matching: "Asking").enabledProfileIDs.isEmpty)
+        assertListed(Self.captureStandardOutput { XCTAssertEqual(ManagerCLI.run(["ext", "enable", "Asking", "--profile", profile.id.uuidString, "--yes"]), 0) })
+        XCTAssertEqual(try workspace.enabledExtensions(for: profile.id).map(\.id), [record.id])
+    }
+
+    func testRemoveUninstallsFromEveryEnvironment() throws {
+        let first = Profile(name: "one", mode: .persistent), second = Profile(name: "two", mode: .persistent)
+        let record = try install("Everywhere")
+        for profile in [first, second] {
+            try workspace.profiles.insert(profile)
+            try workspace.enableExtension(record.id, for: profile.id, consentedTo: try workspace.extensionPermissions(for: record))
+        }
+        XCTAssertEqual(ManagerCLI.run(["ext", "remove", "Everywhere"]), 0)
+        XCTAssertTrue(try workspace.enabledExtensions(for: first.id).isEmpty)
+        XCTAssertTrue(try workspace.enabledExtensions(for: second.id).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.extensionsDirectory.appendingPathComponent(record.id.uuidString).path))
+    }
+
     func testAmbiguousNameChangesNothing() throws {
         let profile = Profile(name: "target", mode: .persistent)
         try workspace.profiles.insert(profile)

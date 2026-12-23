@@ -64,6 +64,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private var reportPrinted = false
     private var didFinishLaunching = false
     private var pendingStartup: (urls: [URL], background: Bool)?
+    private var waitedForExtensions = false
+    static let extensionStartupTimeout: Double = 5
     /// 默认关闭：普通浏览时不向系统登记可远程检查的调试目标。「开发 → 允许检查网页元素」打开，
     /// ⌥⌘I / ⌥⌘C 打开检查器时也会自动打开（之后新开的窗口、网页弹窗都跟着这个值）。网页读不到它。
     private(set) var inspectable = false
@@ -252,6 +254,16 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 启动页签共用一个窗口，全部挂好后再统一选中第一项并决定前后台显示，避免中途切页和窗口闪烁。
     func start(urls: [URL], background: Bool = false) {
+        // Content scripts only reach pages opened after their extension has loaded, and what they send before the
+        // background script has registered its listeners is lost: wait for the enabled extensions, but not forever.
+        // The Agent socket waits too; once it answers, an Agent takes the startup tabs as open.
+        if let runtime = extensionRuntime, !runtime.states.isEmpty, !waitedForExtensions {
+            waitedForExtensions = true
+            Self.runOnce(after: { await runtime.waitUntilSettled() }, timeout: Self.extensionStartupTimeout) { [weak self] in
+                self?.start(urls: urls, background: background)
+            }
+            return
+        }
         _ = try? startAgentBridge()
         let first = openWindow(url: urls.first, background: true)
         first.window.center()

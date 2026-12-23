@@ -59,7 +59,7 @@ final class ProxyLeakMatrixTests: XCTestCase {
 
     func testDiagTiming() async throws {
         let few = ["font", "pdf", "track", "hls", "sharedworker-fetch"]
-        for (scheme, only) in [("http", few), ("https", few), ("http", nil), ("https", nil)] as [(String, [String]?)] {
+        for (scheme, only) in [("http", few), ("http", nil), ("https", nil)] as [(String, [String]?)] {
             try await withLabs([Variant(scheme: scheme)]) { labs in
                 let lab = labs[0].lab
                 let label = "\(scheme) \(only == nil ? "all" : "few")"
@@ -69,7 +69,7 @@ final class ProxyLeakMatrixTests: XCTestCase {
                 try await lab.startChannels(only)
                 var seen: Set<String> = []
                 let wanted = only.map { $0 + ["hls-variant", "hls-key", "hls-segment"] } ?? Self.routed(scheme).filter { $0 != "download" }
-                while Date().timeIntervalSince(start) < 60, !seen.isSuperset(of: wanted) {
+                while Date().timeIntervalSince(start) < 35, !seen.isSuperset(of: wanted) {
                     try await Task.sleep(nanoseconds: 100_000_000)
                     for tag in LeakLab.channels where !seen.contains(tag) && lab.arrived(tag) {
                         seen.insert(tag)

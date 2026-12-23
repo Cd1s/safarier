@@ -2048,7 +2048,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         navigationDiagnostics.lastErrorDomain = nsError.domain
         navigationDiagnostics.lastErrorCode = nsError.code
         // The description can name the website (certificate errors); a temporary environment leaves no trace of it.
-        let detail = session.isPrivate ? "" : " \(nsError.localizedDescription)"
+        let detail = session.isPrivate ? "" : " \(DisplayText.describe(nsError))"
         FileHandle.standardError.write(Data("[load-error] \(nsError.domain) \(nsError.code)\(detail)\n".utf8))
         if isLoadingErrorPage {
             // 出错页自己没载入成功：不再生成新的出错页。

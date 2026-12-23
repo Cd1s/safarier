@@ -182,6 +182,7 @@
 "主机名或 IP 地址" = "Ana bilgisayar adı veya IP adresi";
 "仅在 Safari 专有接口开启时生效。关闭银行卡状态查询以改善检测兼容性；不提供 Apple Pay 支付权限。修改后重启环境生效。" = "Yalnızca Safari'ye özgü API'ler açıkken geçerlidir. Kart durumu sorgularını kapatmak algılama uyumluluğunu artırır; Apple Pay ödeme erişimi vermez. Profil yeniden başlatıldığında uygulanır.";
 "仅支持单个代理出站，不支持完整配置、直连、出站组或 detour。" = "Yalnızca tek bir proxy gideni (outbound) desteklenir; tam yapılandırmalar, Doğrudan, giden grupları ve detour desteklenmez.";
+"不支持选项「%@」：代理出站不能引用本机文件、程序或其它出站。证书和密钥请直接写进 JSON。" = "“%@” seçeneği desteklenmiyor: proxy çıkışı yerel dosyalara, programlara veya başka çıkışlara başvuramaz. Sertifikaları ve anahtarları doğrudan JSON içine yazın.";
 "今天" = "Bugün";
 "从原始位置重新载入" = "Kaynaktan Yeniden Yükle";
 "从未更新" = "Hiç güncellenmedi";
@@ -480,6 +481,9 @@
 "扩展加载失败：%@" = "Genişletme yüklenemedi: %@";
 "扩展已经安装：%@。" = "Genişletme zaten kurulu: %@.";
 "扩展来源不存在：%@。" = "Genişletme kaynağı bulunamadı: %@.";
+"「%@」不是普通文件，无法导入。" = "“%@” normal bir dosya değil, içe aktarılamıyor.";
+"内容太大（上限 %lld MB），无法导入。" = "İçerik içe aktarılamayacak kadar büyük (sınır: %lld MB).";
+"「%@」是指向文件夹外面的链接，无法导入。" = "“%@” klasörün dışına giden bir bağlantı, içe aktarılamıyor.";
 "扩展的 manifest.json 无效或缺失。" = "Genişletmenin manifest.json dosyası geçersiz veya eksik.";
 "找不到 /Applications/Safari.app，保持 WebKit 默认 UA" = "/Applications/Safari.app bulunamadı; WebKit varsayılan kullanıcı aracısı korunuyor";
 "找不到 profile %@" = "Profil bulunamadı: %@";

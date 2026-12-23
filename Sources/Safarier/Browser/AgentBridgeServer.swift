@@ -28,8 +28,7 @@ final class AgentBridgeServer {
     func start() throws {
         guard listenFD < 0 else { return }
         let directory = socketURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        _ = chmod(directory.path, mode_t(0o700))
+        try PrivateFile.createDirectory(at: directory)
 
         unlink(socketURL.path)
         if bindPath != socketURL.path {

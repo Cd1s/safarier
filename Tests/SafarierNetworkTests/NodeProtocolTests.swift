@@ -496,6 +496,37 @@ final class NodeProtocolTests: XCTestCase {
         XCTAssertEqual(accepted, nodes)
     }
 
+    /// `OutboundPolicy` protects the custom editor. What the parsers produce has to pass it as well, and it must not refuse a
+    /// protocol that they support.
+    func testEveryNodeKeepsTheOutboundPolicy() throws {
+        for node in try allNodes {
+            for var outbound in try outbounds(node) where outbound["type"] != .string("direct") {
+                guard case .string(let type)? = outbound["type"] else { return XCTFail(node.name) }
+                XCTAssertTrue(OutboundPolicy.proxyTypes.contains(type), "\(node.name): \(type)")
+                // The only other outbound a node may use is its own ShadowTLS connection.
+                if let detour = outbound.removeValue(forKey: "detour") { XCTAssertEqual(detour, .string("proxy-carrier"), node.name) }
+                XCTAssertNil(OutboundPolicy.forbiddenKey(in: outbound), node.name)
+                if outbound["server"] != nil, outbound["server_port"] != nil {
+                    XCTAssertNoThrow(try CustomOutbound.parse(CustomOutbound.encoded(outbound)), node.name)
+                }
+            }
+        }
+    }
+
+    /// `cert` in the options of a Shadowsocks plugin names a file on this Mac, whichever format brings it.
+    func testNoFormatBringsAPluginThatOpensFiles() throws {
+        let options = "tls;cert=/etc/passwd;host=a.example"
+        let fields = #""server": "192.0.2.1", "server_port": 443, "method": "aes-128-gcm", "password": "p", "plugin": "v2ray-plugin", "plugin_opts": "\#(options)""#
+        for text in [
+            "ss://aes-128-gcm:p@192.0.2.1:443/?plugin=v2ray-plugin%3Btls%3Bcert%3D%2Fetc%2Fpasswd%3Bhost%3Da.example#n",
+            #"{"version": 1, "servers": [{"remarks": "n", \#(fields)}]}"#,
+            #"{"outbounds": [{"type": "shadowsocks", "tag": "n", \#(fields)}]}"#,
+        ] {
+            let node = try XCTUnwrap(SubscriptionParser.parseResult(text).nodes.first, text)
+            XCTAssertEqual(try outbound(node)["plugin_opts"], .string("tls;host=a.example"), text)
+        }
+    }
+
     /// Generated here, so that no key is in the repository.
     private static func makePrivateKey() throws -> String {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("key-\(UUID().uuidString)")

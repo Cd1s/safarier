@@ -206,6 +206,60 @@ final class SingboxConfigBuilderTests: XCTestCase {
         XCTAssertThrowsError(try SingboxConfigBuilder.makeConfiguration(inboundPort: 20_001, node: bad))
     }
 
+    /// `cert` makes sing-box open a local file, and a subscription must not choose which one.
+    func testSubscriptionPluginCannotNameLocalFiles() throws {
+        func options(_ plugin: String) throws -> SingboxJSONValue? {
+            let node = SubscriptionNode(name: "n", type: .shadowsocks, server: "s.example", serverPort: 1,
+                                        password: "pw", method: "aes-128-gcm", parameters: ["plugin": plugin])
+            return try SingboxConfigBuilder.makeConfiguration(inboundPort: 20_001, node: node).outbounds[0]["plugin_opts"]
+        }
+        XCTAssertEqual(try options("v2ray-plugin;tls;cert=/etc/passwd;host=a.example"), .string("tls;host=a.example"))
+        XCTAssertEqual(try options(#"v2ray-plugin;c\ert=/etc/passwd;path=/a\;b;unknown=1"#), .string(#"path=/a\;b"#))
+        XCTAssertNil(try options("v2ray-plugin;cert=/etc/passwd"))
+        XCTAssertEqual(try options("v2ray-plugin;mode=websocket;certRaw=AAAA==;mux=0"), .string("mode=websocket;certRaw=AAAA==;mux=0"))
+
+        // The Clash format builds the same string from separate values; a value must not start another option.
+        let clash = """
+        proxies:
+          - {name: WS, type: ss, server: s.example, port: 443, cipher: aes-256-gcm, password: x, plugin: v2ray-plugin, plugin-opts: {mode: websocket, host: "a;cert=/etc/passwd"}}
+        """
+        let node = try XCTUnwrap(SubscriptionParser.parseResult(clash).nodes.first)
+        let outbound = try SingboxConfigBuilder.makeConfiguration(inboundPort: 20_001, node: node).outbounds[0]
+        XCTAssertEqual(outbound["plugin_opts"], .string("mode=websocket;host=a"))
+    }
+
+    /// Nothing in a node can add a listener, an outbound, a rule or a DNS server: every value stays a string in its own field.
+    func testNodeValuesCannotExtendTheConfiguration() throws {
+        let attack = #""}],"inbounds":[{"type":"http","listen":"0.0.0.0","listen_port":9}],"x":[{"y":""#
+        for type in SubscriptionNodeType.allCases where type != .mieru {
+            // What a node of these types cannot run without; the rest stays hostile.
+            let required: [String: String] = switch type {
+            case .hysteria: ["up": "10 Mbps", "down": "10 Mbps", "auth": "c2FtcGxl"]
+            case .ssh: ["private_key": attack + "-----BEGIN PRIVATE KEY-----", "private_key_path": "/etc/passwd"]
+            default: [:]
+            }
+            let node = SubscriptionNode(
+                name: attack, type: type, server: "s.example", serverPort: 1, uuid: type == .tuic ? UUID().uuidString : attack, username: attack, password: attack,
+                method: type == .shadowsocks ? "aes-128-gcm" : attack, tls: type != .socks, serverName: attack, transport: "ws",
+                transportPath: attack, transportHost: attack, flow: attack,
+                parameters: ["pbk": attack, "sid": attack, "fp": attack, "alpn": attack, "plugin": attack, "obfs": attack, "obfs-password": attack,
+                             "detour": "direct", "certificate_path": "/etc/passwd", "ip-version": attack].merging(required) { $1 }
+            )
+            let data = try SingboxConfigBuilder.build(inboundPort: 20_001, node: node)
+            let config = try JSONDecoder().decode(SingboxConfiguration.self, from: data)
+            XCTAssertEqual(config.inbounds.count, 1, "\(type)")
+            XCTAssertEqual(config.inbounds[0]["listen"], .string("127.0.0.1"), "\(type)")
+            XCTAssertEqual(config.outbounds.map { $0["tag"] }, [.string("proxy"), .string("direct")], "\(type)")
+            XCTAssertEqual(config.route, ["final": .string("proxy")], "\(type)")
+            XCTAssertNil(config.dns, "\(type)")
+            XCTAssertNil(OutboundPolicy.forbiddenKey(in: config.outbounds[0]), "\(type)")
+        }
+        let mieru = SubscriptionNode(name: attack, type: .mieru, server: "s.example", serverPort: 1, username: attack, password: attack)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: MieruConfigBuilder.build(inboundPort: 20_001, node: mieru)) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["activeProfile", "rpcPort", "socks5Port", "socks5ListenLAN", "loggingLevel", "profiles"])
+        XCTAssertEqual(object["socks5ListenLAN"] as? Bool, false)
+    }
+
     /// `plugin=%3B`（只有分号）以前会数组越界崩溃：插件名为空就不写插件。
     func testShadowsocksPluginWithEmptyNameIsIgnored() throws {
         func outbound(_ plugin: String) throws -> [String: SingboxJSONValue] {

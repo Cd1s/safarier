@@ -579,6 +579,7 @@ public enum SubscriptionFetchError: Error, Equatable {
 
 public struct SubscriptionFetcher: Sendable {
     public var timeout: TimeInterval
+    var maximumMegabytes = 32
     private let session: URLSession
     private let directSession: URLSession
 
@@ -606,7 +607,7 @@ public struct SubscriptionFetcher: Sendable {
     /// 和 `fetch` 一样，另外带回跳过了哪些不支持的协议。
     public func fetchResult(from url: URL) async throws -> SubscriptionParseResult {
         if url.scheme?.lowercased() == "file" {
-            return try Self.parse(Data(contentsOf: url))
+            return try Self.parse(BoundedFile.read(url, megabytes: maximumMegabytes))
         }
         let download = try await download(from: url, userAgent: "Shadowrocket")
         let collector = try Self.collect(download.data)
@@ -649,17 +650,34 @@ public struct SubscriptionFetcher: Sendable {
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         try Task.checkCancellation()
         var usedDirectly = directly
-        var (body, response) = try await (directly ? directSession : session).data(for: request)
+        var (body, response) = try await load(request, in: directly ? directSession : session)
         if !directly, (response as? HTTPURLResponse)?.statusCode == 403 {
             // 系统代理出口可能被订阅站拦截；只对订阅下载直连重试一次，不用于环境浏览。
             try Task.checkCancellation()
-            (body, response) = try await directSession.data(for: request)
+            (body, response) = try await load(request, in: directSession)
             usedDirectly = true
         }
         if let response = response as? HTTPURLResponse, !(200...299).contains(response.statusCode) {
             throw SubscriptionFetchError.invalidHTTPStatus(response.statusCode)
         }
         return (body, usedDirectly)
+    }
+
+    /// Like `data(for:)`, but a server cannot send without end.
+    private func load(_ request: URLRequest, in session: URLSession) async throws -> (Data, URLResponse) {
+        let limit = maximumMegabytes << 20
+        let (bytes, response) = try await session.bytes(for: request)
+        var body: [UInt8] = []
+        if response.expectedContentLength <= limit {
+            body.reserveCapacity(max(0, Int(response.expectedContentLength)))
+            for try await byte in bytes {
+                body.append(byte)
+                if body.count > limit { break }
+            }
+            if body.count <= limit { return (Data(body), response) }
+        }
+        bytes.task.cancel()
+        throw FileImportError.tooLarge(megabytes: maximumMegabytes)
     }
 
     private static func parse(_ data: Data) throws -> SubscriptionParseResult {

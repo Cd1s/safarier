@@ -28,20 +28,10 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
 
     public func save(_ records: [Record]) throws {
         let data = try Self.encode(records)
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        try PrivateFile.createDirectory(at: fileURL.deletingLastPathComponent(), closing: false)
         if privateFile {
             // 先以 0600 创建临时文件再原子替换，避免首次保存时短暂暴露认证信息。
-            let temporary = fileURL.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp")
-            defer { try? FileManager.default.removeItem(at: temporary) }
-            guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            guard rename(temporary.path, fileURL.path) == 0 else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: fileURL.path])
-            }
+            try PrivateFile.write(data, to: fileURL)
         } else {
             try data.write(to: fileURL, options: .atomic)
         }

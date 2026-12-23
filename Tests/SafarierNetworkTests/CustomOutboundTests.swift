@@ -39,6 +39,44 @@ final class CustomOutboundTests: XCTestCase {
         }
     }
 
+    func testRejectsLocalFilesProgramsAndHiddenOptions() {
+        func forbidden(_ fields: String, type: String = "trojan") -> String? {
+            do {
+                _ = try CustomOutbound.parse(#"{"type":"\#(type)","server":"proxy.example","server_port":443,\#(fields)}"#)
+                return nil
+            } catch CustomOutboundError.forbiddenOption(let name) {
+                return name
+            } catch {
+                return "\(error)"
+            }
+        }
+        XCTAssertEqual(forbidden(#""tls":{"enabled":true,"certificate_path":"/etc/passwd"}"#), "certificate_path")
+        XCTAssertEqual(forbidden(#""tls":{"client_key_path":"/k"}"#), "client_key_path")
+        XCTAssertEqual(forbidden(#""tls":{"ech":{"enabled":true,"config_path":"/k"}}"#), "config_path")
+        XCTAssertEqual(forbidden(#""private_key_path":"~/.ssh/id_ed25519""#, type: "ssh"), "private_key_path")
+        XCTAssertEqual(forbidden(#""protect_path":"/tmp/x""#), "protect_path")
+        XCTAssertEqual(forbidden(#""list":[{"detour":"direct"}]"#), "detour")
+        XCTAssertEqual(forbidden(#""plugin":"v2ray-plugin","plugin_opts":"tls;c\\ert=/etc/passwd""#, type: "shadowsocks"), "cert")
+        // sing-box ignores case in option names, so these would work there.
+        XCTAssertEqual(forbidden(#""Detour":"direct""#), "Detour")
+        XCTAssertEqual(forbidden(#""tls":{"CERTIFICATE_PATH":"/k"}"#), "CERTIFICATE_PATH")
+        XCTAssertEqual(forbidden(#""inbound\u017f":[]"#), "inbound\u{017F}")
+
+        XCTAssertNil(forbidden(#""transport":{"type":"ws","path":"/ws","headers":{"Host":"cdn.example","X-File_Path":"1"}}"#))
+        XCTAssertNil(forbidden(#""tls":{"enabled":true,"certificate":["-----BEGIN CERTIFICATE-----"]}"#))
+        XCTAssertNil(forbidden(#""private_key":"inline","user":"u""#, type: "ssh"))
+        XCTAssertNil(forbidden(#""plugin":"v2ray-plugin","plugin_opts":"tls;host=cert.example""#, type: "shadowsocks"))
+    }
+
+    func testAcceptsOnlyProtocolsThatConnectToOneServer() {
+        for type in ["tor", "wireguard", "bridge", "direct", "selector", "urltest", "Socks", ""] {
+            XCTAssertThrowsError(try CustomOutbound.parse(#"{"type":"\#(type)","server":"proxy.example","server_port":443}"#), type)
+        }
+        for type in ["socks", "http", "shadowsocks", "vless", "vmess", "trojan", "anytls", "hysteria2", "tuic", "ssh"] {
+            XCTAssertNoThrow(try CustomOutbound.parse(#"{"type":"\#(type)","server":"proxy.example","server_port":443}"#), type)
+        }
+    }
+
     func testRealSingboxChecksAndStartsBothCustomProtocols() throws {
         guard let executable = SingboxProcessManager.locateExecutable() else { throw XCTSkip("本机没有 sing-box") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

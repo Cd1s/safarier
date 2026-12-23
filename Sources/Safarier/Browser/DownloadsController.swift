@@ -125,17 +125,29 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
         item.options?.onEvent(.failed(error))
     }
 
-    /// A name a script chose: no folders, no hidden files, no control characters. `nil` when nothing is left.
-    static func fileName(_ name: String) -> String? {
-        let visible = String(String.UnicodeScalarView(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
-        let text = visible.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        let result = text.drop { $0 == "." || $0 == " " }
-        return result.isEmpty ? nil : String(result.prefix(200))
+    /// A server or a script chooses this name. No path separators, no hidden files, no characters that turn `gpj.exe` around on
+    /// screen, and short enough for the file system together with a number. `nil` when nothing is left.
+    private static func cleanName(_ text: String) -> String? {
+        var name = PromptText.visible(text).replacingOccurrences(of: "/", with: "-")
+        name = String(name.drop { $0 == "." || $0.isWhitespace })
+        let ext = (name as NSString).pathExtension
+        while name.utf8.count > 200 {
+            var base = (name as NSString).deletingPathExtension
+            guard !ext.isEmpty, ext.utf8.count < 40, base.count > 1 else { name.removeLast(); continue }
+            base.removeLast()
+            name = "\(base).\(ext)"
+        }
+        return name.isEmpty ? nil : name
     }
+
+    static func safeName(_ suggested: String) -> String { cleanName(suggested) ?? "download" }
+
+    /// The name a script chose, or `nil` when the site's own name has to do.
+    static func fileName(_ name: String) -> String? { cleanName(name.replacingOccurrences(of: ":", with: "-")) }
 
     private func uniqueDestination(for filename: String, in folder: URL? = nil) -> URL {
         let directory = folder ?? self.directory
-        let safe = filename.replacingOccurrences(of: "/", with: "-")
+        let safe = Self.safeName(filename)
         var candidate = directory.appendingPathComponent(safe)
         let base = (safe as NSString).deletingPathExtension
         let ext = (safe as NSString).pathExtension

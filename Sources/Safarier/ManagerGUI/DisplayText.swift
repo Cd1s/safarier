@@ -301,6 +301,25 @@ enum DisplayText {
         sanitizeDiagnosticText(rawDescribe(error))
     }
 
+    /// For the command line and the Runner log. Swift errors without a text of their own keep the name of their case, which
+    /// `localizedDescription` replaces with a number. System errors never use their full description: it repeats the failed
+    /// address, and a subscription address is a password wherever its token stands.
+    static func describeForLog(_ error: Error) -> String {
+        let text = rawDescribe(error)
+        let isPlainSwiftError = !(type(of: error) is NSObject.Type) && !(error is URLError) && !(error is CocoaError) && !(error is POSIXError)
+        guard isPlainSwiftError, (error as? LocalizedError)?.errorDescription == nil,
+              text == (error as NSError).localizedDescription else { return sanitizeDiagnosticText(text) }
+        return sanitizeDiagnosticText(String(describing: error))
+    }
+
+    /// `https://sub.example/…`. A subscription token can stand in the path as well as in the query.
+    static func withoutSecrets(_ url: URL) -> String {
+        guard !url.isFileURL, let scheme = url.scheme, let host = url.host(percentEncoded: true) else { return url.absoluteString }
+        let port = url.port.map { ":\($0)" } ?? ""
+        let hidesMore = url.path.count > 1 || url.query != nil || url.fragment != nil || url.user != nil
+        return "\(scheme)://\(host)\(port)/" + (hidesMore ? "…" : "")
+    }
+
     /// 跨模块错误与诊断文本脱敏：隐藏 URL 认证凭据、常见敏感查询参数值以及本机用户/临时目录路径。
     ///
     /// Host and port stay readable. Where a text can be read as a credential or as something harmless, it is hidden.

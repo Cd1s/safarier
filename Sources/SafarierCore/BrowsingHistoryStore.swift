@@ -257,16 +257,7 @@ public final class BrowsingHistoryStore {
 
     /// 先写同目录下的 0600 临时文件再改名，文件在任何时刻都不会是别人可读的。
     nonisolated static func writePrivateFileAtomically(_ data: Data, to fileURL: URL) throws {
-        let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let temporary = directory.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
-        guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporary.path])
-        }
-        guard rename(temporary.path, fileURL.path) == 0 else {
-            let code = errno
-            try? FileManager.default.removeItem(at: temporary)
-            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-        }
+        try PrivateFile.createDirectory(at: fileURL.deletingLastPathComponent(), closing: false)
+        try PrivateFile.write(data, to: fileURL)
     }
 }

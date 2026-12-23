@@ -96,6 +96,18 @@ final class PagePromptsTests: XCTestCase {
         XCTAssertEqual(Controller.makeExternalAppAlert(url: url, sourceHost: nil, target: target).buttons.first?.keyEquivalent, "\r")
     }
 
+    func testDownloadNamesAreSafe() {
+        XCTAssertEqual(DownloadsController.safeName("report 1.pdf"), "report 1.pdf")
+        XCTAssertEqual(DownloadsController.safeName("../../.zshrc"), "-..-.zshrc")
+        XCTAssertEqual(DownloadsController.safeName(".zshrc"), "zshrc")
+        XCTAssertEqual(DownloadsController.safeName("photo\u{202E}gpj.app"), "photogpj.app")
+        for empty in ["", "..", " . "] { XCTAssertEqual(DownloadsController.safeName(empty), "download") }
+        let long = DownloadsController.safeName(String(repeating: "\u{6587}", count: 300) + ".pdf")
+        XCTAssertTrue(long.hasSuffix("\u{6587}.pdf"), long)
+        XCTAssertLessThanOrEqual(long.utf8.count, 200)
+        XCTAssertLessThanOrEqual(DownloadsController.safeName("a." + String(repeating: "b", count: 500)).utf8.count, 200)
+    }
+
     // MARK: - Dialogs
 
     func testRepeatedAlertsCanBeStopped() throws {

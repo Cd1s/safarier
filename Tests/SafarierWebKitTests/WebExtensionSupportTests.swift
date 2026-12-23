@@ -282,6 +282,8 @@ final class WebExtensionSupportTests: XCTestCase {
     /// End to end: the same extension in two environments. Each background script reports, from inside WebKit, its
     /// runtime ID, what `storage.local` held and which cookies it can read. The report travels through the
     /// environment's own network stack, so the recording server also sees its route (proxy or direct) and user agent.
+    /// A background page, not a service worker: WebKit sometimes starts a worker with its default user agent. That is a
+    /// known gap with its own test (`testServiceWorkerUsesTheEnvironmentsUserAgent`), not a leak between environments.
     func testSameExtensionIsIsolatedBetweenEnvironments() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
         let server = try RecordingServer()
@@ -301,7 +303,7 @@ final class WebExtensionSupportTests: XCTestCase {
         })();
         """
         try install(
-            #"{"manifest_version":3,"name":"Isolation","version":"1","permissions":["storage","cookies"],"host_permissions":["<all_urls>"],"background":{"service_worker":"background.js"}}"#,
+            #"{"manifest_version":3,"name":"Isolation","version":"1","permissions":["storage","cookies"],"host_permissions":["<all_urls>"],"background":{"scripts":["background.js"]}}"#,
             enabledFor: [first.id, second.id],
             files: ["background.js": background]
         )
@@ -407,15 +409,16 @@ final class WebExtensionSupportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: storage.path), "purging the environment removes its extension storage")
     }
 
-    /// Proxy outage. The target is a server on a local address that is neither loopback nor private (those skip
-    /// proxies for pages too), so a request that reaches it went around the environment's proxy.
+    /// Proxy outage. The target is a server on this Mac that requests normally reach through the proxy: under a name
+    /// only this Mac resolves (CI adds it to /etc/hosts), or on an address that is neither loopback nor private, which
+    /// skip proxies for pages too. So a request that reaches it went around the environment's proxy.
     /// Control: without a proxy, a page and an extension reach the target. Then two environments go through the same
     /// steps, one allowing failover and one with the production configuration: proxy up (requests go through it, none
     /// reach the target), proxy stopped, then one new request from each side with a fresh marker. The failover one
     /// must reach the target (so the check can see a fallback); the production one must fail and never reach it.
     func testProxyOutageDoesNotFallBackToDirect() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
-        guard let address = Self.publicLikeInterfaceAddress() else { throw XCTSkip("no non-private interface address to use as a direct target") }
+        guard let (host, address) = Self.directTarget() else { throw XCTSkip("no name or address to use as a direct target") }
         let target = try SocketRecorder(host: address)
         defer { target.stop() }
         guard Self.rawGet(address, port: target.port, path: "/hit?from=check"), target.wait(timeout: 3, for: "check") else {
@@ -442,7 +445,7 @@ final class WebExtensionSupportTests: XCTestCase {
             setInterval(async () => {
               const marker = await fetch('http://127.0.0.1:\(channelPort)/next?env=\(tag)').then(r => r.text()).catch(() => '');
               if (!marker) return;
-              fetch('http://\(address):\(target.port)/hit?from=\(tag)-ext-' + marker)
+              fetch('http://\(host):\(target.port)/hit?from=\(tag)-ext-' + marker)
                 .catch(() => fetch('http://127.0.0.1:\(channelPort)/failed?from=\(tag)-ext-' + marker).catch(() => {}));
             }, 100);
             """
@@ -471,7 +474,7 @@ final class WebExtensionSupportTests: XCTestCase {
         func fire(_ tag: String, _ marker: String, page: WKWebView) async throws {
             markerLock.withLock { markers[tag] = marker }
             _ = try await page.callAsyncJavaScript(
-                "fetch('http://\(address):\(target.port)/hit?from=\(tag)-page-\(marker)', { mode: 'no-cors' })"
+                "fetch('http://\(host):\(target.port)/hit?from=\(tag)-page-\(marker)', { mode: 'no-cors' })"
                 + ".catch(() => fetch('http://127.0.0.1:\(channelPort)/failed?from=\(tag)-page-\(marker)', { mode: 'no-cors' }).catch(() => {})); return true",
                 arguments: [:], in: nil, contentWorld: .page)
         }
@@ -484,7 +487,7 @@ final class WebExtensionSupportTests: XCTestCase {
         keep += control.keep
         try await fire("control", "1", page: control.page)
         guard target.wait(timeout: 10, for: "control-page-1"), target.wait(timeout: 10, for: "control-ext-1") else {
-            throw XCTSkip("WebKit cannot reach \(address) directly here")
+            throw XCTSkip("WebKit cannot reach \(host) directly here")
         }
 
         for (tag, failover) in [("failover", true), ("guarded", false)] {
@@ -498,9 +501,11 @@ final class WebExtensionSupportTests: XCTestCase {
             keep += environment.keep
 
             try await fire(tag, "up", page: environment.page)
-            try await proxy.waitForRequest(timeout: 10) { $0.via == "proxy" && $0.query["from"] == "\(tag)-page-up" }
-            try await proxy.waitForRequest(timeout: 10) { $0.via == "proxy" && $0.query["from"] == "\(tag)-ext-up" }
-            XCTAssertFalse(target.received(from: "\(tag)-page-up") || target.received(from: "\(tag)-ext-up"))
+            for side in ["page", "ext"] {
+                let proxied = try? await proxy.waitForRequest(timeout: 10) { $0.via == "proxy" && $0.query["from"] == "\(tag)-\(side)-up" }
+                XCTAssertNotNil(proxied, "\(tag): the \(side) request did not go through the proxy")
+                XCTAssertFalse(target.received(from: "\(tag)-\(side)-up"), "\(tag): the \(side) request went around a working proxy")
+            }
 
             await proxy.shutDown()                                   // listener cancelled and every connection closed
             try await fire(tag, "down", page: environment.page)
@@ -535,6 +540,20 @@ final class WebExtensionSupportTests: XCTestCase {
         guard connected == 0 else { return false }
         let request = "GET \(path) HTTP/1.1\r\nHost: \(address)\r\nConnection: close\r\n\r\n"
         return request.withCString { send(fd, $0, strlen($0), 0) } > 0
+    }
+
+    /// The host to put in URLs and the address to listen on.
+    private static func directTarget() -> (host: String, address: String)? {
+        let name = "direct.safarier.test"
+        var hints = addrinfo(), result: UnsafeMutablePointer<addrinfo>?
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_STREAM
+        if getaddrinfo(name, nil, &hints, &result) == 0, let first = result {
+            defer { freeaddrinfo(first) }
+            let resolved = first.pointee.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            if UInt32(bigEndian: resolved) == INADDR_LOOPBACK { return (name, "127.0.0.1") }
+        }
+        return publicLikeInterfaceAddress().map { ($0, $0) }
     }
 
     /// An IPv4 address of an up interface that is not loopback, link-local or RFC 1918 private.

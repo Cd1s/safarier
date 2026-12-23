@@ -139,6 +139,26 @@ final class ExtensionConsentTests: XCTestCase {
         XCTAssertFalse(session.isPrivate)
     }
 
+    /// A background service worker should send the same user agent as the environment's pages. Known gap: WebKit hands a
+    /// new worker its user agent in a separate message, and a worker that starts first keeps WebKit's default, without
+    /// "Version/… Safari/…". Seen in 3 of 60 real Runner launches on CI; no setting we control prevents it.
+    func testServiceWorkerUsesTheEnvironmentsUserAgent() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let profile = Profile(name: "Agent", mode: .ephemeral)
+        let record = try install(#"{"manifest_version":3,"name":"Agent","version":"1","action":{},"background":{"service_worker":"background.js"}}"#,
+                                 files: ["background.js": "(globalThis.browser ?? globalThis.chrome).action.setBadgeText({ text: navigator.userAgent });"], enabledFor: profile)
+        let (session, _, context) = try await loadedSession(profile, record)
+        let controller = session.openWindow(url: URL(string: "about:blank"), background: true)
+        await wait(10) { context.action(for: nil)?.badgeText.isEmpty == false }
+        let page = try await controller.webView.evaluateJavaScript("navigator.userAgent") as? String
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false        // most launches are fine
+        XCTExpectFailure("WebKit can start a worker before it has the environment's user agent", options: options) {
+            XCTAssertEqual(context.action(for: nil)?.badgeText, page)
+        }
+        XCTAssertEqual(page?.contains("Safari/"), true, page ?? "")
+    }
+
     /// The same extension in two environments: each copy sees only its own environment's tabs and windows.
     func testExtensionSeesOnlyItsOwnEnvironmentsTabs() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }

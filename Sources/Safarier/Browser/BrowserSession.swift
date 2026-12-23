@@ -407,6 +407,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         let webView = BrowserWebView(frame: NSRect(origin: .zero, size: Self.defaultContentSize), configuration: popupConfiguration ?? configuration)
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
+        // A force click on a link previews it in a system panel that loads the page itself, outside this environment's proxy.
+        if report[.proxy].name == "active" { webView.allowsLinkPreview = false }
         webView.isInspectable = inspectable
         WebViewSPI.setDeveloperExtrasEnabled(inspectable, on: webView.configuration.preferences)
         return webView
@@ -428,7 +430,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private func alignPopupConfiguration(_ popupConfiguration: WKWebViewConfiguration) {
         let popup = preparePopup(popupConfiguration)
         lastPopupReport = popup
-        for feature in [PrivacyFeature.advancedPrivacyProtections, .webRTCDisabled, .safariAPIs, .webGPU]
+        for feature in [PrivacyFeature.advancedPrivacyProtections, .webRTCDisabled, .safariAPIs, .webGPU, .proxyBypassGuard]
         where report[feature].name == "active" && popup[feature].name != "active" {
             FileHandle.standardError.write(Data("[spi] popup：\(feature.rawValue) \(popup[feature].summary)\n".utf8))
         }

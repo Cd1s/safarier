@@ -1350,7 +1350,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func items(for pickerToolbarItem: NSSharingServicePickerToolbarItem) -> [Any] {
-        displayURL.map { [$0] } ?? []
+        displayURL.map { [ProxyBypassGuard.shareItem(for: $0, title: webView.title, in: webView)] } ?? []
     }
 
     // MARK: - NSWindowDelegate

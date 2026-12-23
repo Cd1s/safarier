@@ -172,6 +172,10 @@ enum RunnerMain {
                 credentials: KeychainCredentialStore(), privacy: privacy, extensionWorkspace: workspace, localNetworkRules: localNetworkRules
             )
             var output = try factory.make(profile: effectiveProfile, proxy: proxy)
+            // A proxied environment never opens a page while something in WebKit can still go around the proxy.
+            if let reason = ProxyBypassGuard.reasonNotToStart(output.report) {
+                fail(L10n.text("有会绕过代理的功能没能关掉，环境没有启动：%@", reason))
+            }
             if let displayState { output.report.set(displayState, for: .displayCapabilities) }
 
             let app = NSApplication.shared

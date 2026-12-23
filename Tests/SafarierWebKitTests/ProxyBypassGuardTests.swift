@@ -71,6 +71,10 @@ final class ProxyBypassGuardTests: XCTestCase {
         unreadable.featuresGetter = "safarierNoSuchFeatureList"
         guard case .degraded = apply(Preferences(), symbols: unreadable) else { return XCTFail() }
 
+        var nameless = symbols
+        nameless.featureKeyGetter = "safarierNoSuchFeatureKey"
+        guard case .degraded = apply(Preferences(), symbols: nameless) else { return XCTFail("features without a key are not absent") }
+
         var unmeasured = symbols
         unmeasured.clickMeasurementSetter = "safarierNoSuchSetter:"
         guard case .degraded = apply(Preferences(), symbols: unmeasured) else { return XCTFail() }

@@ -57,10 +57,10 @@ public struct ProxyBypassGuard {
     public func apply(to configuration: WKWebViewConfiguration) -> CapabilityState {
         let target = preferences(configuration)
         var outcomes: [(label: String, outcome: Outcome)] = [("Private Click Measurement", turnOffClickMeasurement(target))]
-        let all = featureList(of: target)
+        let all = featuresByKey(of: target)
         for feature in symbols.features {
             // Without the list there is no telling whether the feature is on, so it counts as open.
-            outcomes.append((feature.label, all.map { turnOff(feature.key, in: $0, on: target) } ?? .open("feature list unavailable")))
+            outcomes.append((feature.label, all.map { turnOff($0[feature.key], on: target) } ?? .open("feature list unavailable")))
         }
 
         var closed: [String] = [], absent: [String] = [], open: [String] = []
@@ -79,18 +79,21 @@ public struct ProxyBypassGuard {
         return .active(notes.joined(separator: L10n.text("；")))
     }
 
-    private func featureList(of target: NSObject) -> [NSObject]? {
+    /// nil unless every entry tells its key: an entry without one could be the feature that has to be turned off.
+    private func featuresByKey(of target: NSObject) -> [String: NSObject]? {
         guard let cls = (type(of: target) as AnyObject) as? NSObject,
               case .success(let value?) = SPIRuntimeBridge.getObject(symbols.featuresGetter, on: cls),
               let list = value as? [NSObject], !list.isEmpty else { return nil }
-        return list
+        var features: [String: NSObject] = [:]
+        for item in list {
+            guard case .success(let value?) = SPIRuntimeBridge.getObject(symbols.featureKeyGetter, on: item),
+                  let key = value as? String else { return nil }
+            features[key] = item
+        }
+        return features
     }
 
-    private func turnOff(_ key: String, in list: [NSObject], on target: NSObject) -> Outcome {
-        let feature = list.first { item in
-            guard case .success(let value?) = SPIRuntimeBridge.getObject(symbols.featureKeyGetter, on: item) else { return false }
-            return value as? String == key
-        }
+    private func turnOff(_ feature: NSObject?, on target: NSObject) -> Outcome {
         guard let feature else { return .absent }
         if case .failure(let failure) = SPIRuntimeBridge.setBool(false, symbols.featureSetter, with: feature, on: target) {
             return .open(String(describing: failure))

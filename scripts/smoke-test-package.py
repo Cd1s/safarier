@@ -14,7 +14,9 @@ uses only what is inside:
 5. two environments open at the same time: the page is shown, a userscript reaches an http host and a local port, and a page
    that asks for location and speech recognition gets neither and does not end the app;
 6. with the proxy down the page does not load, and nothing reaches the server directly;
-7. the manager starts and keeps running.
+7. in CI, with the system's proxy settings changed: an environment without a proxy uses them for its pages and for the lookup
+   of its exit alike;
+8. the manager starts and keeps running.
 
 Without a proxy the name direct.safarier.test must lead to 127.0.0.1 (/etc/hosts). Outside CI those steps are skipped if it
 does not.
@@ -284,6 +286,10 @@ def check(archive, work):
         server.shutdown()
         server.server_close()
     attempt(proxy_down, app, single, url)
+    if os.environ.get("CI"):
+        attempt(system_proxy, app, url)
+    else:
+        step("skipped the system proxy: this would change the network settings of this Mac")
     attempt(manager, app)
 
 
@@ -390,6 +396,31 @@ def proxy_down(app, profile, url):
     if result.returncode != 3 or requests or "-1022" in result.stdout:
         print(result.stdout[-3000:], result.stderr[-3000:], sep="\n")
         fail(f"with the proxy down the page load must fail for that reason (server saw {requests})")
+
+
+def system_proxy(app, url):
+    """Many VPN apps only set a system proxy. If the lookup went another way than the pages, "Follow Exit IP" would give the
+    environment the time zone of another place."""
+    step("direct environment behind a system proxy")
+    listing = subprocess.run(["networksetup", "-listallnetworkservices"], capture_output=True, text=True, check=True).stdout
+    services = [name for name in listing.splitlines()[1:] if not name.startswith("*")]
+    server = serve(Socks)
+    profile = app.create("profile", "create", "--name", "exit", "--mode", "ephemeral", "--tz", "proxy")
+    requests.clear()
+    proxied.clear()
+    try:
+        for name in services:
+            subprocess.run(["sudo", "networksetup", "-setsocksfirewallproxy", name, "127.0.0.1", str(server.server_address[1])], check=True)
+        time.sleep(1)
+        app.probe("system proxy", profile, "--url", url)
+    finally:
+        for name in services:
+            subprocess.run(["sudo", "networksetup", "-setsocksfirewallproxystate", name, "off"], check=True)
+    print("the system proxy was asked for", sorted(set(proxied)))
+    if SITE not in proxied or not requests:
+        fail("the page did not come through the system proxy")
+    if "ipwho.is" not in proxied:
+        fail("the exit was looked up around the system proxy")
 
 
 if __name__ == "__main__":

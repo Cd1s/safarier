@@ -365,30 +365,54 @@ final class LocalNetworkNavigationTests: XCTestCase {
         }
     }
 
+    /// Back and forward only give up the user's load when there is an entry to go to; otherwise the key does nothing and the
+    /// load goes on. Each case starts from a page it has just opened, so that the entry is really there.
     func testPageGetsNoTrustFromALoadLeftWithBackOrForward() throws {
         let proxy = try LocalServer()
         defer { proxy.stop() }
-        let slow = try LocalServer(delay: 8)
-        defer { slow.stop() }
-        let typed = try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed"))
-        let tab = try makeSession(proxy: proxy).openWindow(url: URL(string: "http://public.example.invalid/one"))
-        XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(proxy.paths)")
-        tab.openURL(try XCTUnwrap(URL(string: "http://public.example.invalid/two")))
-        XCTAssertTrue(spin { tab.webView.url?.path == "/two" && !tab.webView.isLoading }, "\(proxy.paths)")
+        let tab = try makeSession(proxy: proxy).openWindow(url: nil)
+        func open(_ path: String) throws {
+            tab.openURL(try XCTUnwrap(URL(string: "http://public.example.invalid\(path)")))
+            XCTAssertTrue(spin { tab.webView.url?.path == path && !tab.webView.isLoading }, "\(path) \(proxy.paths)")
+        }
+        func openSlow(_ server: LocalServer) throws {
+            tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/typed")))
+        }
+        try open("/one")
 
-        tab.openURL(typed)
-        XCTAssertTrue(spin { slow.paths.contains("/typed") })
+        // Left before WebKit has asked for a decision.
+        try open("/two")
+        let first = try LocalServer(delay: 8)
+        defer { first.stop() }
+        XCTAssertTrue(tab.webView.canGoBack)
+        try openSlow(first)
         tab.goBack(nil)
-        XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(String(describing: tab.webView.url))")
-        assertPageGetsNoTrust(tab, on: slow, after: "going back during a slow load")
-
-        // Left before WebKit has asked for a decision. Which of the two navigations wins is up to WebKit; the page that is
-        // in the tab afterwards must be a public one either way.
-        tab.openURL(typed)
-        tab.goForward(nil)
         spin(1) { false }
         XCTAssertTrue(spin { !tab.webView.isLoading })
-        assertPageGetsNoTrust(tab, on: slow, after: "going forward at once")
+        assertPageGetsNoTrust(tab, on: first, after: "going back at once")
+
+        // Left while the server is thinking.
+        try open("/three")
+        let second = try LocalServer(delay: 8)
+        defer { second.stop() }
+        XCTAssertTrue(tab.webView.canGoBack)
+        try openSlow(second)
+        XCTAssertTrue(spin { second.paths.contains("/typed") })
+        tab.goBack(nil)
+        XCTAssertTrue(spin { tab.webView.url?.path != "/three" && !tab.webView.isLoading })
+        assertPageGetsNoTrust(tab, on: second, after: "going back during a slow load")
+
+        try open("/four")
+        tab.goBack(nil)
+        XCTAssertTrue(spin { tab.webView.url?.path != "/four" && !tab.webView.isLoading })
+        let third = try LocalServer(delay: 8)
+        defer { third.stop() }
+        XCTAssertTrue(tab.webView.canGoForward)
+        try openSlow(third)
+        XCTAssertTrue(spin { third.paths.contains("/typed") })
+        tab.goForward(nil)
+        XCTAssertTrue(spin { tab.webView.url?.path == "/four" && !tab.webView.isLoading })
+        assertPageGetsNoTrust(tab, on: third, after: "going forward during a slow load")
     }
 
     /// 拦截日志写进环境日志文件：不能带网址（本机应用的授权回调里有授权码）。

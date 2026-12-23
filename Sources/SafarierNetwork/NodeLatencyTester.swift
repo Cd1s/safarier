@@ -13,11 +13,16 @@ public extension ProxyConnectionTester {
                         target: endpoint, certificate: nil, timeout: nodeTimeout, update: update)
     }
 
-    /// One sing-box and one parallel curl process serve the whole batch. Results stream as each
+    /// More nodes are tested one batch after the other. curl itself runs at most 300 transfers at once.
+    static let maximumParallelNodes = 256
+    /// Each of these needs a process of its own.
+    private static let maximumParallelBridges = 16
+
+    /// One sing-box and one parallel curl process serve each batch. Results stream as each
     /// request completes; neither slow nodes nor curl's final exit status hide successful peers.
     static func check(
         nodes: [SubscriptionNode], executableURL: URL, target: URL, certificate: URL?, timeout: TimeInterval,
-        stateDirectory: URL? = nil, update: @escaping NodeTestUpdate
+        stateDirectory: URL? = nil, batchSize: Int = maximumParallelNodes, update: @escaping NodeTestUpdate
     ) async throws {
         var seen = Set<UUID>()
         var valid: [SubscriptionNode] = []
@@ -31,7 +36,7 @@ public extension ProxyConnectionTester {
         // files need more room; only raise this process's soft limit, preserving the hard limit.
         var limits = rlimit()
         if getrlimit(RLIMIT_NOFILE, &limits) == 0 {
-            let desired = min(limits.rlim_max, rlim_t(max(1_024, valid.count * 4 + 64)))
+            let desired = min(limits.rlim_max, rlim_t(max(1_024, min(valid.count, batchSize) * 4 + 64)))
             if limits.rlim_cur < desired {
                 limits.rlim_cur = desired
                 _ = setrlimit(RLIMIT_NOFILE, &limits)
@@ -41,22 +46,30 @@ public extension ProxyConnectionTester {
             let native = valid.filter { $0.type != .mieru }
             if !native.isEmpty {
                 group.addTask {
-                    try await checkBatch(nodes: native, executableURL: executableURL, target: target,
-                                         certificate: certificate, timeout: timeout,
-                                         stateDirectory: stateDirectory, update: update)
+                    for start in stride(from: 0, to: native.count, by: batchSize) {
+                        try Task.checkCancellation()
+                        try await checkBatch(nodes: Array(native[start..<min(start + batchSize, native.count)]),
+                                             executableURL: executableURL, target: target,
+                                             certificate: certificate, timeout: timeout,
+                                             stateDirectory: stateDirectory, update: update)
+                    }
                 }
             }
-            // Mieru uses its own executable, so it retains a dedicated bridge per node.
-            for node in valid where node.type == .mieru {
+            // Mieru uses its own executable, so it retains a dedicated bridge per node. Each worker takes every n-th node.
+            let bridged = valid.filter { $0.type == .mieru }
+            for worker in 0..<min(maximumParallelBridges, bridged.count) {
                 group.addTask {
-                    do {
-                        let result = try await check(node: node, executableURL: executableURL) { proxy, password in
-                            try await check(proxy: proxy, password: password, target: target,
-                                            certificate: certificate, timeout: timeout)
-                        }
-                        await update(node.id, .success(result))
-                    } catch is CancellationError { throw CancellationError() }
-                    catch { await update(node.id, .failure(error)) }
+                    for index in stride(from: worker, to: bridged.count, by: maximumParallelBridges) {
+                        let node = bridged[index]
+                        do {
+                            let result = try await check(node: node, executableURL: executableURL) { proxy, password in
+                                try await check(proxy: proxy, password: password, target: target,
+                                                certificate: certificate, timeout: timeout)
+                            }
+                            await update(node.id, .success(result))
+                        } catch is CancellationError { throw CancellationError() }
+                        catch { await update(node.id, .failure(error)) }
+                    }
                 }
             }
             try await group.waitForAll()
@@ -178,7 +191,7 @@ public extension ProxyConnectionTester {
         defer { try? input.fileHandleForReading.close() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        process.arguments = ["-q", "--parallel", "--parallel-immediate", "--parallel-max", String(min(10_000, nodes.count)), "-K", "-"]
+        process.arguments = ["-q", "--parallel", "--parallel-immediate", "--parallel-max", String(nodes.count), "-K", "-"]
         process.environment = ProxyGeoResolver.curlEnvironment
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice

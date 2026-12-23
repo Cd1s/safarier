@@ -24,6 +24,7 @@ enum ClashSubscriptionParser {
         guard looksLikeClash(text) else { return nil }
         do {
             let document = try YAMLDecoder().decode(Document.self, from: text)
+            try SubscriptionLimits.check(entries: document.count)
             var collector = SubscriptionCollector()
             for entry in document.proxies {
                 collector.add(name: entry.name, type: entry.type, ignored: { _ in entry.ignored }) { try entry.node.get() }
@@ -38,7 +39,17 @@ enum ClashSubscriptionParser {
     }
 
     private struct Document: Decodable {
+        let count: Int
+        /// Empty when there are too many. A few bytes of YAML aliases can stand for any number of large entries.
         let proxies: [Entry]
+
+        enum CodingKeys: String, CodingKey { case proxies }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            count = try values.nestedUnkeyedContainer(forKey: .proxies).count ?? 0
+            proxies = count <= SubscriptionLimits.entries ? try values.decode([Entry].self, forKey: .proxies) : []
+        }
     }
 
     /// Unsupported entries need only a type; their protocol-specific fields may have other shapes.
@@ -54,9 +65,6 @@ enum ClashSubscriptionParser {
             let type = (try? values?.decode(String.self, forKey: .type))?.lowercased()
             self.type = type ?? "?"
             name = try? values?.decode(String.self, forKey: .name)
-            // The newer protocols refuse these settings instead.
-            let isTunnel = type.flatMap(ClashSubscriptionParser.nodeType).map { [.tuic, .hysteria, .ssh].contains($0) } ?? true
-            ignored = isTunnel ? [] : IgnoredSettings.names(from: decoder)
             node = Result {
                 guard let type else { throw SubscriptionParseError.invalidClash }
                 guard let nodeType = ClashSubscriptionParser.nodeType(type) else { throw SubscriptionParseError.unsupportedScheme(type) }
@@ -69,6 +77,9 @@ enum ClashSubscriptionParser {
                     throw SubscriptionParseError.invalidClash
                 }
             }
+            // The newer protocols refuse these settings instead.
+            let isTunnel = type.flatMap(ClashSubscriptionParser.nodeType).map { [.tuic, .hysteria, .ssh].contains($0) } ?? true
+            ignored = isTunnel ? [] : IgnoredSettings.names(from: decoder, node: try? node.get())
         }
     }
 
@@ -83,9 +94,11 @@ enum ClashSubscriptionParser {
             case dialerProxy = "dialer-proxy"
             case ech = "ech-opts"
             case pluginOptions = "plugin-opts"
+            case obfsMinimum = "obfs-min-packet-size"
+            case obfsMaximum = "obfs-max-packet-size"
         }
 
-        static func names(from decoder: Decoder) -> [String] {
+        static func names(from decoder: Decoder, node: SubscriptionNode?) -> [String] {
             guard let values = try? decoder.container(keyedBy: Key.self) else { return [] }
             var names = [Key.fingerprint, .nameCertVerify, .certificate, .dialerProxy].filter { key in
                 // Any value counts, also one of an unexpected shape. Generators write an empty text for "not set".
@@ -95,6 +108,10 @@ enum ClashSubscriptionParser {
             if (try? values.decode(ECH.self, forKey: .ech))?.enable == true { names.append(Key.ech.rawValue) }
             if (try? values.decode(Plugin.self, forKey: .pluginOptions))?.fingerprint?.isEmpty == false {
                 names.append("plugin-opts.fingerprint")
+            }
+            // Sizes that sing-box would refuse. The node runs with the default ones.
+            if let node, node.parameters["obfs"] == "gecko", SubscriptionParser.geckoPacketSizes.allSatisfy({ node.parameters[$0] == nil }) {
+                names += [Key.obfsMinimum, .obfsMaximum].filter(values.contains).map(\.rawValue)
             }
             return names
         }
@@ -112,6 +129,8 @@ enum ClashSubscriptionParser {
         let alpn: [String]?
         let obfs: String?
         let obfsPassword: String?
+        let obfsMinimum: LenientInteger?
+        let obfsMaximum: LenientInteger?
         let username: String?
         let uuid: String?
         let tls: Bool?
@@ -129,6 +148,12 @@ enum ClashSubscriptionParser {
         let alterID: Int?
         let plugin: String?
         let pluginOptions: [String: Scalar]?
+
+        /// A tuning option of the wrong type must not cost the node.
+        struct LenientInteger: Decodable {
+            let value: Int
+            init(from decoder: Decoder) throws { value = (try? decoder.singleValueContainer().decode(Int.self)) ?? -1 }
+        }
 
         struct Scalar: Decodable {
             let text: String
@@ -158,6 +183,8 @@ enum ClashSubscriptionParser {
             case type, name, server, port, ports, password, sni, alpn, obfs
             case skipCertVerify = "skip-cert-verify"
             case obfsPassword = "obfs-password"
+            case obfsMinimum = "obfs-min-packet-size"
+            case obfsMaximum = "obfs-max-packet-size"
             case username, uuid, tls, servername, network, transport, flow, multiplexing
             case clientFingerprint = "client-fingerprint"
             case reality = "reality-opts"
@@ -185,6 +212,7 @@ enum ClashSubscriptionParser {
             if let alpn { parameters["alpn"] = alpn.joined(separator: ",") }
             if nodeType == .hysteria2 {
                 try SubscriptionParser.setHysteria2Obfuscation(obfs, password: obfsPassword, in: &parameters)
+                SubscriptionParser.setGeckoPacketSizes(minimum: obfsMinimum?.value, maximum: obfsMaximum?.value, in: &parameters)
             }
             if let ipVersion {
                 guard ClashSubscriptionParser.ipVersions.contains(ipVersion) else {

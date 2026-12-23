@@ -78,6 +78,18 @@ extension SubscriptionParser {
         parameters["obfs-password"] = password
     }
 
+    static let geckoPacketSizes = ["obfs-min-packet-size", "obfs-max-packet-size"]
+
+    /// sing-box refuses to start with sizes outside of this range, so then the defaults (512 and 1200) stay. `false` tells that.
+    @discardableResult
+    static func setGeckoPacketSizes(minimum: Int?, maximum: Int?, in parameters: inout [String: String]) -> Bool {
+        guard parameters["obfs"] == "gecko", minimum != nil || maximum != nil else { return true }
+        guard 1 <= minimum ?? 512, minimum ?? 512 <= maximum ?? 1200, maximum ?? 1200 <= 2048 else { return false }
+        parameters["obfs-min-packet-size"] = minimum.map(String.init)
+        parameters["obfs-max-packet-size"] = maximum.map(String.init)
+        return true
+    }
+
     /// Parameters of `vless://`, `trojan://`, `vmess://` and `anytls://` links that pin the certificate or key of the server
     /// (`pinSHA256`, `pcs`, `pqv`), check another name in it (`vcn`), or encrypt the server name (`ech`). sing-box cannot apply them
     /// as written. These nodes were always imported, so they stay, and the import result names the parameters.

@@ -14,6 +14,12 @@ public enum SubscriptionParseError: Error, Equatable {
     case unsupportedScheme(String)
     /// The subscription has no usable node, and this is why the first one is not usable.
     case rejectedNode(RejectedNode)
+    /// More text than any real subscription has. The value is the limit in megabytes.
+    case tooLarge(Int)
+    /// The value is the limit.
+    case tooManyNodes(Int)
+
+    static let oversized = SubscriptionParseError.tooLarge(SubscriptionLimits.bytes / 1_024 / 1_024)
 }
 
 /// A node of a supported protocol that cannot be imported. It carries no credentials.
@@ -85,11 +91,14 @@ struct SubscriptionCollector {
     mutating func add(name: String?, type: String, ignored: (SubscriptionNode) -> [String] = { _ in [] },
                       _ node: () throws -> SubscriptionNode?) {
         position += 1
+        let type = SubscriptionLimits.displayName(type, length: 32)
         do {
-            guard let node = try node() else {
+            guard var node = try node() else {
                 position -= 1
                 return
             }
+            node.name = SubscriptionLimits.displayName(node.name)
+            if node.name.allSatisfy(\.isWhitespace) { node.name = node.server }
             try node.validate()
             result.nodes.append(node)
             let settings = ignored(node)
@@ -97,6 +106,7 @@ struct SubscriptionCollector {
                 result.ignored.append(NodeWithIgnoredSettings(position: position, name: node.name, type: type, settings: settings))
             }
         } catch SubscriptionParseError.unsupportedScheme(let scheme) {
+            let scheme = SubscriptionLimits.displayName(scheme, length: 32)
             result.skippedSchemes[scheme, default: 0] += 1
             firstUnsupported = firstUnsupported ?? scheme
         } catch let reason as SubscriptionNodeValidationError {
@@ -108,7 +118,7 @@ struct SubscriptionCollector {
     }
 
     private mutating func reject(name: String?, type: String, reason: SubscriptionNodeValidationError, error: SubscriptionParseError?) {
-        let name = name.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
+        let name = name.map { SubscriptionLimits.displayName($0, length: 64) }.flatMap { $0.isEmpty ? nil : $0 }
         let node = RejectedNode(position: position, name: name, type: type, reason: reason)
         result.rejected.append(node)
         firstMalformed = firstMalformed ?? error
@@ -145,6 +155,7 @@ public enum SubscriptionParser {
 
     /// Like `parseResult`, but it also returns when there is no usable node.
     static func collect(_ content: String) throws -> SubscriptionCollector {
+        guard content.utf8.count <= SubscriptionLimits.bytes else { throw SubscriptionParseError.oversized }
         // 有些订阅（和 Windows 记事本存的文件）开头带 UTF-8 BOM，它不算空白，要单独去掉。
         let raw = stripBOM(content).trimmingCharacters(in: .whitespacesAndNewlines)
         if let result = try parseDocument(raw) { return result }
@@ -164,6 +175,7 @@ public enum SubscriptionParser {
             }
         }
         guard !lines.isEmpty else { return SubscriptionCollector() }
+        try SubscriptionLimits.check(entries: lines.count)
 
         var collector = SubscriptionCollector()
         for line in lines {
@@ -579,7 +591,7 @@ public enum SubscriptionFetchError: Error, Equatable {
 
 public struct SubscriptionFetcher: Sendable {
     public var timeout: TimeInterval
-    var maximumMegabytes = 32
+    private let maximumBytes: Int
     private let session: URLSession
     private let directSession: URLSession
 
@@ -587,8 +599,9 @@ public struct SubscriptionFetcher: Sendable {
         self.init(timeout: timeout, session: .shared, directSession: Self.directFallbackSession)
     }
 
-    init(timeout: TimeInterval = 30, session: URLSession, directSession: URLSession) {
+    init(timeout: TimeInterval = 30, maximumBytes: Int = SubscriptionLimits.bytes, session: URLSession, directSession: URLSession) {
         self.timeout = timeout
+        self.maximumBytes = maximumBytes
         self.session = session
         self.directSession = directSession
     }
@@ -607,7 +620,8 @@ public struct SubscriptionFetcher: Sendable {
     /// 和 `fetch` 一样，另外带回跳过了哪些不支持的协议。
     public func fetchResult(from url: URL) async throws -> SubscriptionParseResult {
         if url.scheme?.lowercased() == "file" {
-            return try Self.parse(BoundedFile.read(url, megabytes: maximumMegabytes))
+            guard let data = try BoundedFile.read(url, upTo: maximumBytes) else { throw SubscriptionParseError.oversized }
+            return try Self.parse(data)
         }
         let download = try await download(from: url, userAgent: "Shadowrocket")
         let collector = try Self.collect(download.data)
@@ -650,11 +664,11 @@ public struct SubscriptionFetcher: Sendable {
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         try Task.checkCancellation()
         var usedDirectly = directly
-        var (body, response) = try await load(request, in: directly ? directSession : session)
+        var (body, response) = try await self.body(of: request, in: directly ? directSession : session)
         if !directly, (response as? HTTPURLResponse)?.statusCode == 403 {
             // 系统代理出口可能被订阅站拦截；只对订阅下载直连重试一次，不用于环境浏览。
             try Task.checkCancellation()
-            (body, response) = try await load(request, in: directSession)
+            (body, response) = try await self.body(of: request, in: directSession)
             usedDirectly = true
         }
         if let response = response as? HTTPURLResponse, !(200...299).contains(response.statusCode) {
@@ -663,21 +677,24 @@ public struct SubscriptionFetcher: Sendable {
         return (body, usedDirectly)
     }
 
-    /// Like `data(for:)`, but a server cannot send without end.
-    private func load(_ request: URLRequest, in session: URLSession) async throws -> (Data, URLResponse) {
-        let limit = maximumMegabytes << 20
+    /// Stops as soon as the server sends too much, instead of keeping all of it in memory first.
+    private func body(of request: URLRequest, in session: URLSession) async throws -> (Data, URLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
-        var body: [UInt8] = []
-        if response.expectedContentLength <= limit {
-            body.reserveCapacity(max(0, Int(response.expectedContentLength)))
-            for try await byte in bytes {
-                body.append(byte)
-                if body.count > limit { break }
-            }
-            if body.count <= limit { return (Data(body), response) }
+        // The text of an error page is not needed.
+        if let response = response as? HTTPURLResponse, !(200...299).contains(response.statusCode) {
+            bytes.task.cancel()
+            return (Data(), response)
         }
-        bytes.task.cancel()
-        throw FileImportError.tooLarge(megabytes: maximumMegabytes)
+        var body: [UInt8] = []
+        body.reserveCapacity(min(maximumBytes, max(0, Int(clamping: response.expectedContentLength))))
+        for try await byte in bytes {
+            guard body.count < maximumBytes else {
+                bytes.task.cancel()
+                throw SubscriptionParseError.oversized
+            }
+            body.append(byte)
+        }
+        return (Data(body), response)
     }
 
     private static func parse(_ data: Data) throws -> SubscriptionParseResult {

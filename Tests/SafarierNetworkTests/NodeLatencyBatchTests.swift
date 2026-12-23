@@ -22,12 +22,12 @@ final class NodeLatencyBatchTests: XCTestCase {
     }
 
     private func check(_ nodes: [SubscriptionNode], fixture: HTTPSProxyFixture, path: String = "trace",
-                       timeout: TimeInterval = 5, results: Results) async throws {
+                       timeout: TimeInterval = 5, batchSize: Int = ProxyConnectionTester.maximumParallelNodes, results: Results) async throws {
         try await ProxyConnectionTester.check(
             nodes: nodes, executableURL: executable(),
             target: URL(string: "https://localhost:\(try XCTUnwrap(fixture.ports["https"]))/\(path)")!,
             certificate: fixture.root.appendingPathComponent("cert.pem"), timeout: timeout,
-            stateDirectory: fixture.root.appendingPathComponent("batch-state")
+            stateDirectory: fixture.root.appendingPathComponent("batch-state"), batchSize: batchSize
         ) { id, result in await results.append(id, result) }
     }
 
@@ -54,6 +54,24 @@ final class NodeLatencyBatchTests: XCTestCase {
         XCTAssertEqual(values.count, nodes.count)
         for value in values.values { XCTAssertEqual(try value.get().exitIP, "203.0.113.7") }
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: state.path).isEmpty)
+    }
+
+    func testOnlyOneBatchRunsAtATime() async throws {
+        let fixture = try HTTPSProxyFixture()
+        defer { fixture.stop() }
+        let nodes = try nodes(fixture, count: 5)
+        let results = Results()
+        let task = Task { try await check(nodes, fixture: fixture, path: "barrier", batchSize: 2, results: results) }
+        defer { task.cancel() }
+        try await waitForRequests(2, fixture: fixture)
+        try await Task.sleep(for: .milliseconds(300))
+        try await waitForRequests(2, fixture: fixture)
+        try Data().write(to: fixture.root.appendingPathComponent("barrier-release"))
+        try await task.value
+        let values = await results.values
+        XCTAssertEqual(values.count, 5)
+        for value in values.values { XCTAssertEqual(try value.get().exitIP, "203.0.113.7") }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.root.appendingPathComponent("batch-state").path).isEmpty)
     }
 
     func testFastSuccessStreamsBeforeTimeoutAndBadAuthenticationDoesNotFailPeers() async throws {

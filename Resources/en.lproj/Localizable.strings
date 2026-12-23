@@ -173,6 +173,8 @@
 "不安全" = "Not Secure";
 "不支持的扩展 manifest 版本：%@。" = "Unsupported extension manifest version: %@.";
 "不支持的节点协议：%@。" = "Unsupported node protocol: %@.";
+"订阅内容超过 %lld MB，没有导入。" = "The subscription is larger than %lld MB and was not imported.";
+"订阅里的条目超过 %lld 个，没有导入。" = "The subscription has more than %lld entries and was not imported.";
 "没有可用的节点。%@。" = "No usable node. %@.";
 "sing-box 不接受这个节点：%@" = "sing-box does not accept this node: %@";
 "个人收藏" = "Favorites";

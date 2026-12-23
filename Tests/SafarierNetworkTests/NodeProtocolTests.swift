@@ -71,6 +71,17 @@ final class NodeProtocolTests: XCTestCase {
     }
     """
 
+    /// Options of sing-box 1.14 that tune a connection.
+    static let tuned = """
+    {"outbounds": [
+      {"type": "hysteria2", "tag": "Gecko", "server": "hy.example.com", "server_ports": "2000:3000", "hop_interval": "10s", "hop_interval_max": "30s", "password": "p",
+       "obfs": {"type": "gecko", "password": "o", "min_packet_size": 600, "max_packet_size": 1300},
+       "bbr_profile": "aggressive", "disable_chrome_parrot": true, "realm": null, "tls": {"enabled": true}},
+      {"type": "ssh", "tag": "SSH", "server": "ssh.example.com", "password": "p", "cipher": ["aes128-gcm@openssh.com", "aes256-ctr"], "mac": "hmac-sha2-256",
+       "kex_algorithm": ["curve25519-sha256"]}
+    ]}
+    """
+
     private func outbounds(_ node: SubscriptionNode) throws -> [[String: SingboxJSONValue]] {
         try SingboxConfigBuilder.makeConfiguration(inboundPort: 20_001, node: node).outbounds
     }
@@ -406,6 +417,99 @@ final class NodeProtocolTests: XCTestCase {
         XCTAssertEqual(result.skippedSchemes, ["wireguard": 1])
     }
 
+    func testTuningOptionsArePassedOn() throws {
+        let result = try SubscriptionParser.parseResult(Self.tuned)
+        XCTAssertFalse(result.isIncomplete, "\(result)")
+        assertOutbound(try outbound(result.nodes[0]), [
+            "type": .string("hysteria2"), "tag": .string("proxy"), "server": .string("hy.example.com"), "password": .string("p"),
+            "server_ports": .array([.string("2000:3000")]), "hop_interval": .string("10s"), "hop_interval_max": .string("30s"),
+            "obfs": .object(["type": .string("gecko"), "password": .string("o"), "min_packet_size": .number(600), "max_packet_size": .number(1300)]),
+            "bbr_profile": .string("aggressive"), "disable_chrome_parrot": .bool(true), "tls": .object(["enabled": .bool(true)]),
+        ])
+        assertOutbound(try outbound(result.nodes[1]), [
+            "type": .string("ssh"), "tag": .string("proxy"), "server": .string("ssh.example.com"), "server_port": .number(22),
+            "user": .string("root"), "password": .string("p"), "cipher": .array([.string("aes128-gcm@openssh.com"), .string("aes256-ctr")]),
+            "mac": .array([.string("hmac-sha2-256")]), "kex_algorithm": .array([.string("curve25519-sha256")]),
+        ])
+    }
+
+    /// Each of these values would keep sing-box from starting.
+    func testTuningValuesThatSingboxRefusesAreIgnoredAndNamed() throws {
+        let base = #""server": "192.0.2.1", "server_port": 443, "password": "p", "tls": {"enabled": true}"#
+        let result = try SubscriptionParser.parseResult(#"""
+        {"outbounds": [
+          {"type": "hysteria2", "tag": "a", \#(base), "bbr_profile": "fast", "hop_interval_max": 30, "brutal_debug": true,
+           "obfs": {"type": "gecko", "password": "o", "min_packet_size": 1300}},
+          {"type": "hysteria2", "tag": "b", \#(base), "obfs": {"type": "gecko", "password": "o", "max_packet_size": "big"}},
+          {"type": "hysteria2", "tag": "off", \#(base), "bbr_profile": "", "disable_chrome_parrot": false, "obfs": {"type": "salamander", "password": "o", "min_packet_size": 9999}},
+          {"type": "ssh", "tag": "c", "server": "192.0.2.1", "user": "u", "password": "p", "cipher": [{"no": "text"}], "mac": "a b"},
+          {"type": "hysteria2", "tag": "realm", "password": "p", "tls": {"enabled": true}, "realm": {"server_url": "https://realm.example.com", "realm_id": "r"}}
+        ]}
+        """#)
+        XCTAssertEqual(result.nodes.map(\.name), ["a", "b", "off", "c"])
+        XCTAssertEqual(result.ignored.map(\.settings), [["obfs.min_packet_size", "hop_interval_max", "bbr_profile", "brutal_debug"], ["obfs.max_packet_size"], ["cipher", "mac"]])
+        XCTAssertEqual(result.ignored.map(\.name), ["a", "b", "c"])
+        XCTAssertEqual(result.rejected, [RejectedNode(position: 5, name: "realm", type: "hysteria2", reason: .unsupportedOption("realm"))])
+        XCTAssertEqual(try outbound(result.nodes[0])["obfs"], .object(["type": .string("gecko"), "password": .string("o")]))
+    }
+
+    func testClashGeckoWithPacketSizes() throws {
+        let base = "type: hysteria2, server: hy.example.com, port: 443, password: p, obfs: gecko, obfs-password: o"
+        let result = try SubscriptionParser.parseResult("""
+        proxies:
+          - {name: plain, \(base)}
+          - {name: sizes, \(base), obfs-min-packet-size: 600, obfs-max-packet-size: 1300}
+          - {name: wrong, \(base), obfs-min-packet-size: many}
+        """)
+        XCTAssertTrue(result.rejected.isEmpty)
+        XCTAssertEqual(result.nodes.count, 3)
+        let defaults: [String: SingboxJSONValue] = ["type": .string("gecko"), "password": .string("o")]
+        var sizes = defaults
+        sizes["min_packet_size"] = .number(600)
+        sizes["max_packet_size"] = .number(1300)
+        for (node, expected) in zip(result.nodes, [defaults, sizes, defaults]) {
+            XCTAssertEqual(try outbound(node)["obfs"], .object(expected), node.name)
+        }
+        XCTAssertEqual(result.ignored, [NodeWithIgnoredSettings(position: 3, name: "wrong", type: "hysteria2", settings: ["obfs-min-packet-size"])])
+    }
+
+    // MARK: - Limits
+
+    func testOversizedSubscriptionsAreRefused() {
+        XCTAssertThrowsError(try SubscriptionParser.parseResult(String(repeating: "#", count: SubscriptionLimits.bytes + 1))) {
+            XCTAssertEqual($0 as? SubscriptionParseError, .tooLarge(8))
+        }
+        let count = SubscriptionLimits.entries + 1
+        let link = "socks5://192.0.2.1:1080"
+        func list(_ item: String, _ separator: String) -> String { Array(repeating: item, count: count).joined(separator: separator) }
+        let texts: [String] = [
+            list(link, "\n"),
+            "{\"outbounds\": [\(list(#"{"type":"direct"}"#, ","))]}",
+            "{\"version\": 1, \"servers\": [\(list("{}", ","))]}",
+            "proxies:\n  - &a {name: a, type: socks5, server: 192.0.2.1, port: 1080}\n\(list("  - *a", "\n"))",
+        ]
+        for text in texts {
+            XCTAssertThrowsError(try SubscriptionParser.parseResult(text), String(text.prefix(40))) {
+                XCTAssertEqual($0 as? SubscriptionParseError, .tooManyNodes(10_000), String(text.prefix(40)))
+            }
+        }
+    }
+
+    func testNamesAreCutAndCleaned() throws {
+        let long = String(repeating: "长", count: 300)
+        let hidden = "A%E2%80%AEB%E2%80%8B%0AC%1B%5B31m"
+        let result = try SubscriptionParser.parseResult([
+            "socks5://192.0.2.1:1080#\(hidden)", "socks5://192.0.2.2:1080#\(long)", "socks5://192.0.2.3:1080#%E2%80%8F%E2%80%8B",
+            "socks5://192.0.2.4:1080#%F0%9F%87%AF%F0%9F%87%B5%20%F0%9F%91%A8%E2%80%8D%F0%9F%91%A9",
+            "tuic://token@192.0.2.5:443#\(hidden)",
+        ].joined(separator: "\n"))
+        XCTAssertEqual(result.nodes.map(\.name), ["AB C [31m", String(repeating: "长", count: 128) + "…", "192.0.2.3", "🇯🇵 👨\u{200D}👩"])
+        XCTAssertEqual(result.rejected.map(\.name), ["AB C [31m"])
+        XCTAssertLessThan(SubscriptionLimits.displayName("e" + String(repeating: "\u{301}", count: 100_000)).unicodeScalars.count, 600)
+        let types = try SubscriptionParser.parseResult("proxies: [{type: \(String(repeating: "x", count: 5000))}, {name: a, type: socks5, server: 192.0.2.1, port: 1080}]")
+        XCTAssertEqual(types.skippedSchemes.keys.first?.count, 33)
+    }
+
     func testOtherJSONIsNotMistakenForSingbox() throws {
         XCTAssertThrowsError(try SubscriptionParser.parseResult(#"{"outbounds": [{"protocol": "vless", "settings": {}}]}"#)) {
             XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("Xray JSON"))
@@ -458,7 +562,7 @@ final class NodeProtocolTests: XCTestCase {
 
     private var allNodes: [SubscriptionNode] {
         get throws {
-            try SubscriptionParser.parse(Self.clash) + SubscriptionParser.parse(Self.singbox) + [
+            try SubscriptionParser.parse(Self.clash) + SubscriptionParser.parse(Self.singbox) + SubscriptionParser.parse(Self.tuned) + [
                 SubscriptionParser.parseLine(Self.shadowTLSLink),
                 SubscriptionParser.parseLine("hysteria://hy.example.com:443,2000-3000?upmbps=10&downmbps=50&auth=a"),
                 SubscriptionParser.parseLine("hy2://user:pass@192.0.2.1:443,5000-6000?obfs=salamander&obfs-password=x&sni=tls.example.com"),

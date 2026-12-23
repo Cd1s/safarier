@@ -14,15 +14,14 @@ final class SubscriptionFetcherTests: XCTestCase {
     }
 
     func testEndlessResponsesAndSpecialFilesAreRefused() async throws {
-        var (fetcher, url) = makeFetcher(format: "huge")
-        fetcher.maximumMegabytes = 1
-        func failure(_ url: URL) async -> FileImportError? {
-            do { _ = try await fetcher.fetchResult(from: url); return nil } catch { return error as? FileImportError }
+        let (fetcher, url) = makeFetcher(format: "huge", maximumBytes: 1 << 20)
+        func failure(_ url: URL) async -> Error? {
+            do { _ = try await fetcher.fetchResult(from: url); return nil } catch { return error }
         }
         let remote = await failure(url)
-        XCTAssertEqual(remote, .tooLarge(megabytes: 1))
+        XCTAssertEqual(remote as? SubscriptionParseError, .oversized)
         let device = await failure(URL(fileURLWithPath: "/dev/zero"))
-        XCTAssertEqual(device, .notRegularFile("zero"))
+        XCTAssertEqual(device as? FileImportError, .notRegularFile("zero"))
     }
 
     func testFetchSendsClientUserAgentAndParsesSubscription() async throws {
@@ -180,6 +179,23 @@ final class SubscriptionFetcherTests: XCTestCase {
         XCTAssertEqual(requests(for: url).map(\.route), ["system"])
     }
 
+    func testDownloadsAndFilesStopAtTheLimit() async throws {
+        let (fetcher, url) = makeFetcher(maximumBytes: 20)
+        do {
+            _ = try await fetcher.fetchResult(from: url)
+            XCTFail("The response is larger than the limit")
+        } catch {
+            XCTAssertEqual(error as? SubscriptionParseError, .oversized)
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for (text, isAccepted) in [("socks5://a.example:1", true), ("socks5://a.example:12", false)] {
+            try Data(text.utf8).write(to: file)
+            let count = try? await fetcher.fetchResult(from: file).nodes.count
+            XCTAssertEqual(count, isAccepted ? 1 : nil, text)
+        }
+    }
+
     func testOtherHTTPFailuresDoNotRetryDirect() async throws {
         for status in [401, 404, 429, 500] {
             let (fetcher, url) = makeFetcher(system: String(status))
@@ -249,7 +265,8 @@ final class SubscriptionFetcherTests: XCTestCase {
     }
 
     private func makeFetcher(system: String = "200", direct: String = "200", format: String = "base64",
-                             timeout: TimeInterval = 30, clash: String = "200", alternative: String = "complete") -> (SubscriptionFetcher, URL) {
+                             timeout: TimeInterval = 30, clash: String = "200", alternative: String = "complete",
+                             maximumBytes: Int = SubscriptionLimits.bytes) -> (SubscriptionFetcher, URL) {
         var components = URLComponents(string: "https://subscription-fetch.invalid/\(format)")!
         components.queryItems = [
             URLQueryItem(name: "token", value: "test-token"),
@@ -271,7 +288,7 @@ final class SubscriptionFetcherTests: XCTestCase {
             directSession.invalidateAndCancel()
             SubscriptionResponseProtocol.recorder.remove(url)
         }
-        return (SubscriptionFetcher(timeout: timeout, session: systemSession, directSession: directSession), url)
+        return (SubscriptionFetcher(timeout: timeout, maximumBytes: maximumBytes, session: systemSession, directSession: directSession), url)
     }
 }
 

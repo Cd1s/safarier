@@ -18,6 +18,12 @@ public enum FileImportError: Error, LocalizedError, Equatable {
 /// Reads files that the user or a script pointed at. A device or a pipe has no end, and a huge file takes all the memory.
 public enum BoundedFile {
     public static func read(_ url: URL, megabytes: Int) throws -> Data {
+        guard let data = try read(url, upTo: megabytes << 20) else { throw FileImportError.tooLarge(megabytes: megabytes) }
+        return data
+    }
+
+    /// nil when the file has more than `limit` bytes.
+    public static func read(_ url: URL, upTo limit: Int) throws -> Data? {
         // Without O_NONBLOCK, opening a pipe waits until something writes to it.
         let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else {
@@ -28,10 +34,8 @@ public enum BoundedFile {
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
             throw FileImportError.notRegularFile(url.lastPathComponent)
         }
-        let limit = megabytes << 20
         let data = try handle.read(upToCount: limit + 1) ?? Data()
-        guard data.count <= limit else { throw FileImportError.tooLarge(megabytes: megabytes) }
-        return data
+        return data.count <= limit ? data : nil
     }
 
     public static func readText(_ url: URL, megabytes: Int) throws -> String {

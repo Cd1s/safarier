@@ -414,6 +414,9 @@
 "扩展加载失败：%@" = "Genişletme yüklenemedi: %@";
 "扩展已经安装：%@。" = "Genişletme zaten kurulu: %@.";
 "扩展来源不存在：%@。" = "Genişletme kaynağı bulunamadı: %@.";
+"「%@」不是普通文件，无法导入。" = "“%@” normal bir dosya değil, içe aktarılamıyor.";
+"内容太大（上限 %lld MB），无法导入。" = "İçerik içe aktarılamayacak kadar büyük (sınır: %lld MB).";
+"「%@」是指向文件夹外面的链接，无法导入。" = "“%@” klasörün dışına giden bir bağlantı, içe aktarılamıyor.";
 "扩展的 manifest.json 无效或缺失。" = "Genişletmenin manifest.json dosyası geçersiz veya eksik.";
 "找不到 /Applications/Safari.app，保持 WebKit 默认 UA" = "/Applications/Safari.app bulunamadı; WebKit varsayılan kullanıcı aracısı korunuyor";
 "找不到 profile %@" = "Profil bulunamadı: %@";

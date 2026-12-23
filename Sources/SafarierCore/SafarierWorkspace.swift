@@ -230,6 +230,7 @@ public struct SafarierWorkspace: Sendable {
         guard FileManager.default.fileExists(atPath: manifest.path) else {
             throw WorkspaceError.invalidExtensionManifest
         }
+        try BoundedFile.checkTree(root)
         return root
     }
 

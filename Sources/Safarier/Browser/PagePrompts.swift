@@ -87,7 +87,7 @@ enum PromptText {
     }
 
     /// Drops control characters, line breaks and the invisible characters that change text direction.
-    private static func visible(_ text: String) -> String {
+    static func visible(_ text: String) -> String {
         var result = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
             switch scalar.properties.generalCategory {

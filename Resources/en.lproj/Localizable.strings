@@ -417,6 +417,9 @@
 "扩展加载失败：%@" = "Couldn’t load extension: %@";
 "扩展已经安装：%@。" = "The extension is already installed: %@.";
 "扩展来源不存在：%@。" = "The extension source does not exist: %@.";
+"「%@」不是普通文件，无法导入。" = "“%@” isn't a regular file and can't be imported.";
+"内容太大（上限 %lld MB），无法导入。" = "The content is too large to import (limit: %lld MB).";
+"「%@」是指向文件夹外面的链接，无法导入。" = "“%@” is a link that leads out of the folder and can't be imported.";
 "扩展的 manifest.json 无效或缺失。" = "The extension's manifest.json is invalid or missing.";
 "找不到 /Applications/Safari.app，保持 WebKit 默认 UA" = "/Applications/Safari.app not found; keeping the WebKit default UA";
 "找不到 profile %@" = "Profile not found: %@";

@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import SafarierCore
 @testable import SafarierNetwork
 
 final class SubscriptionFetcherTests: XCTestCase {
@@ -10,6 +11,18 @@ final class SubscriptionFetcherTests: XCTestCase {
         XCTAssertEqual(result.nodes.first?.type.rawValue, "hysteria2")
         XCTAssertEqual(result.nodes.first?.parameters["server_ports"], "20000:30000,443:443")
         XCTAssertEqual(requests(for: url).map(\.route), ["system"])
+    }
+
+    func testEndlessResponsesAndSpecialFilesAreRefused() async throws {
+        var (fetcher, url) = makeFetcher(format: "huge")
+        fetcher.maximumMegabytes = 1
+        func failure(_ url: URL) async -> FileImportError? {
+            do { _ = try await fetcher.fetchResult(from: url); return nil } catch { return error as? FileImportError }
+        }
+        let remote = await failure(url)
+        XCTAssertEqual(remote, .tooLarge(megabytes: 1))
+        let device = await failure(URL(fileURLWithPath: "/dev/zero"))
+        XCTAssertEqual(device, .notRegularFile("zero"))
     }
 
     func testFetchSendsClientUserAgentAndParsesSubscription() async throws {
@@ -278,6 +291,8 @@ private class SubscriptionResponseProtocol: URLProtocol {
             default: break
             }
             text = yaml
+        } else if request.url?.path == "/huge" {
+            text = String(repeating: "# comment\n", count: 200_000)
         } else if request.url?.path == "/clash" {
             text = ClashSubscriptionParserTests.subscription
         } else if recognized {

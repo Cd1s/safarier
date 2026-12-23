@@ -4,7 +4,7 @@ Safarier loads Safari-compatible Web Extensions (Manifest V2 / V3) through the s
 
 ## Enable an extension
 
-- **Environment Manager**: open an environment, find the **Extensions** section, click **Install Extension…** to choose an unpacked extension folder (with `manifest.json`) or a `.appex` bundle, then turn on its switch for this environment and confirm its permissions. When apps on this Mac include Safari extensions that are not installed yet, the button becomes an **Install Extension** menu that lists them; choose one to install it, then confirm its permissions to enable it for this environment.
+- **Environment Manager**: open an environment, find the **Extensions & Userscripts** section, click **Install Extension…** to choose an unpacked extension folder (with `manifest.json`) or a `.appex` bundle, then turn on its switch for this environment and confirm its permissions. When apps on this Mac include Safari extensions that are not installed yet, the button becomes an **Install Extension** menu that lists them; choose one to install it, then confirm its permissions to enable it for this environment.
 - **Browser window**: **Develop → Load Extension…** installs an extension and asks to enable it for the current environment, and **Develop → Install Safari Extension from This Mac** does the same for a Safari extension included with an app; **Develop → Manage Installed Extensions…** (or the **Userscripts & Extensions** toolbar button) turns extensions on or off for the current environment.
 - **CLI**:
 
@@ -20,7 +20,7 @@ Before an extension is enabled, Safarier lists the API permissions and websites 
 
 Extensions enabled with version 1.7.0 or earlier, which never showed these permissions, appear switched off. Turn them on again to review and confirm their permissions.
 
-To uninstall an extension from all environments, click the trash button next to its switch in the **Extensions** section, or use `safarier ext remove`. Each environment deletes the data the extension saved there (for example `storage.local`) the next time it launches. Turning an extension off keeps its data.
+To uninstall an extension from all environments, click the trash button next to its switch in the **Extensions & Userscripts** section, or use `safarier ext remove`. Each environment deletes the data the extension saved there (for example `storage.local`) the next time it launches. Turning an extension off keeps its data.
 
 Changes apply to running environments right away, wherever you make them; refresh open pages to run or remove an extension's content scripts. An extension you turn off, uninstall or that needs a new confirmation stops immediately. Startup tabs open once the enabled extensions have loaded, or after five seconds.
 

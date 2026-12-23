@@ -138,6 +138,17 @@ final class UserScriptPromptTests: XCTestCase {
         XCTAssertEqual(files, ["-.saved.txt"], "no other folder and no hidden file")
         XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("-.saved.txt"), encoding: .utf8), "file content")
 
+        // An agent may refuse for the person. The second button of this question means "always allow".
+        var answer: UserScriptConnectAnswer?
+        let question = UserScriptConnectRequest(
+            scriptID: UUID(), scriptName: "Pages@1", host: "api.example", pageHost: nil, isLocal: false, offersAllHosts: false, webView: tab.webView
+        )
+        runtime.onConnectRequest?(question) { answer = $0 }
+        XCTAssertEqual(tab.pageQuestions.map(\.kind), [.permission])
+        tab.pageQuestions.first?.answer(false, nil)
+        XCTAssertTrue(spin { answer != nil && tab.pageQuestions.isEmpty })
+        XCTAssertEqual(answer, .dismissed)
+
         // Tabs: where they go, which one is selected, and where closing leads.
         let last = session.openTab(in: tab, url: nil, background: true)
         let other = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/other"))
@@ -210,6 +221,7 @@ final class UserScriptPromptTests: XCTestCase {
         // WebKit takes the refused address back on its own time, which can be after the question appeared.
         XCTAssertTrue(spin { tab.webView.url != link })
         XCTAssertEqual(try workspace.userScriptRecords().count, 0)
+        XCTAssertEqual(tab.pageQuestions.map(\.kind), [.permission], "agents are told, and only a person can agree")
         tab.window.endSheet(try XCTUnwrap(tab.window.attachedSheet), returnCode: .alertThirdButtonReturn)
         XCTAssertTrue(spin { tab.webView.url == link && !tab.webView.isLoading }, "declining shows the source")
         XCTAssertFalse(spin(1) { tab.window.attachedSheet != nil })

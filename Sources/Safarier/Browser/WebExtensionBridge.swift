@@ -656,11 +656,11 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         alert.informativeText = L10n.text("只对环境「%@」生效，关闭环境后需要重新允许：\n%@", session?.profile.name ?? "", items.joined(separator: "\n"))
         alert.addButton(withTitle: L10n.text("允许"))
         alert.addButton(withTitle: L10n.text("不允许"))
-        guard let window = browser(for: tab)?.window ?? activeTab?.browser?.window, window.attachedSheet == nil else {
+        guard let host = browser(for: tab) ?? activeTab?.browser, host.window.attachedSheet == nil else {
             completion(alert.runModal() == .alertFirstButtonReturn)
             return
         }
-        alert.beginSheetModal(for: window) { completion($0 == .alertFirstButtonReturn) }
+        host.presentPermissionQuestion(alert) { completion($0 == .alertFirstButtonReturn) }
     }
 }
 

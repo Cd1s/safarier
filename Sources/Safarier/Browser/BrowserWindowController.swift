@@ -1734,6 +1734,20 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
     }
 
+    /// A question of the browser itself that belongs to this tab, such as whether a userscript or an extension may do something.
+    /// It waits in the same line as the page's own, so an agent learns why nothing happens. It can refuse, not agree.
+    /// An answer that is no button press means "no": a refusal, a closed window.
+    func presentPermissionQuestion(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+        let question = PageQuestion(kind: .permission, message: alert.messageText) { [weak self] _, _ in
+            self?.window.endSheet(alert.window, returnCode: .cancel)
+        }
+        presentPageDialog(alert, question, completion: completion)
+    }
+
+    func answer(to alert: NSAlert) async -> NSApplication.ModalResponse {
+        await withCheckedContinuation { continuation in presentPermissionQuestion(alert) { continuation.resume(returning: $0) } }
+    }
+
     private func presentPageDialog(_ alert: NSAlert, _ question: PageQuestion, completion: @escaping (NSApplication.ModalResponse) -> Void) {
         pageDialog = alert
         pageQuestions.append(question)

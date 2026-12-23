@@ -156,7 +156,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         }
         self.userScriptRuntime?.onConnectRequest = { [weak self] request, answer in
             guard let self, let host = self.controllers.first(where: { $0.webView === request.webView }) else { return answer(.dismissed) }
-            UserScriptPrompts.askToConnect(request, profileName: self.profile.name, in: host.window, answer: answer)
+            UserScriptPrompts.askToConnect(request, profileName: self.profile.name, in: host, answer: answer)
         }
         self.userScriptRuntime?.onScriptsChanged = { [weak self] in
             guard let self else { return }

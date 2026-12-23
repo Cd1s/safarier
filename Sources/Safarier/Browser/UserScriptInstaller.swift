@@ -90,7 +90,9 @@ extension BrowserWindowController {
         }
         let enabled = candidate.replaces.map { session.workspace.affectedProfileIDs(for: $0).count } ?? 0
         let (alert, answers) = UserScriptPrompts.installAlert(candidate, profileName: session.profile.name, enabledCount: enabled)
-        let response = await alert.beginSheetModal(for: window)
+        // Closed while the file was on its way.
+        guard session.openControllers.contains(where: { $0 === self }) else { return }
+        let response = await self.answer(to: alert)
         let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
         let answer = answers.indices.contains(index) ? answers[index] : .cancel
         guard answer != .cancel else { return showUserScriptSource(url) }
@@ -142,7 +144,9 @@ extension BrowserWindowController {
         for record in records {
             do {
                 guard let candidate = try await runtime.availableUpdate(for: record) else { continue }
-                guard await UserScriptPrompts.updateAlert(candidate).beginSheetModal(for: window) == .alertFirstButtonReturn else { continue }
+                // Closing the window ends the question; the next one would open it again.
+                guard session.openControllers.contains(where: { $0 === self }) else { break }
+                guard await answer(to: UserScriptPrompts.updateAlert(candidate)) == .alertFirstButtonReturn else { continue }
                 let result = try session.workspace.importUserScript(
                     code: candidate.code, sourceURL: record.sourceURL.flatMap { URL(string: $0) } ?? candidate.url, replacing: record.id
                 )

@@ -8,11 +8,11 @@ enum UserScriptPrompts {
     static func askToConnect(
         _ request: UserScriptConnectRequest,
         profileName: String,
-        in window: NSWindow,
+        in tab: BrowserWindowController,
         answer: @escaping @MainActor (UserScriptConnectAnswer) -> Void
     ) {
         let (alert, answers) = connectAlert(request, profileName: profileName)
-        alert.beginSheetModal(for: window) { response in
+        tab.presentPermissionQuestion(alert) { response in
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             answer(answers.indices.contains(index) ? answers[index] : .dismissed)
         }

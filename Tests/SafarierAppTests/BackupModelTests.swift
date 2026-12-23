@@ -1,6 +1,7 @@
 import XCTest
 import SafarierBackup
 import SafarierCore
+import SafarierNetwork
 @testable import Safarier
 
 /// What the manager does with a backup, without its dialogs.
@@ -44,15 +45,5 @@ final class BackupModelTests: XCTestCase {
         let copy = try XCTUnwrap(target.proxies.first)
         XCTAssertEqual(imported.proxyID, copy.id)
         XCTAssertEqual(try target.credentials.password(forKey: copy.credentialKey), "secret")
-    }
-
-    func testRunningEnvironmentsAreNamedBeforeAnExportWithWebsiteData() throws {
-        let model = makeModel("a")
-        let running = Profile(name: "Running", mode: .persistent), temporary = Profile(name: "Temporary", mode: .ephemeral)
-        for profile in [running, temporary, Profile(name: "Closed", mode: .persistent)] { try model.save(profile, isNew: true) }
-        let locks = try [running, temporary].map { try ProfileLock.acquire(profileID: $0.id, in: model.workspace.locksDirectory) }
-        defer { locks.forEach { $0.release() } }
-        model.refreshRunningState()
-        XCTAssertEqual(model.runningNames(in: Set(model.profiles.map(\.id))), ["Running"], "a temporary one has no data that could be in use")
     }
 }

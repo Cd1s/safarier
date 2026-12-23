@@ -63,7 +63,7 @@ public struct BackupExporter: Sendable {
         guard options.includesWebsiteData || !extensions.isEmpty else { return }
         let lock: ProfileLock
         do {
-            lock = try ProfileLock.acquire(profileID: profile.id, in: workspace.locksDirectory, purpose: .cleanup)
+            lock = try await acquireLock(profile.id)
         } catch ProfileLockError.alreadyRunning {
             guard !options.includesWebsiteData else { throw BackupError.environmentRunning([profile.name]) }
             collector.skippedExtensionData.append(profile.name)
@@ -82,6 +82,22 @@ public struct BackupExporter: Sendable {
             if try await !websiteData.exportWebsiteData(for: profile.id, to: folder) { collector.withoutWebsiteFiles.append(profile.name) }
             if FileManager.default.fileExists(atPath: folder.path) { try collector.addFolder(path) }
         }
+    }
+
+    /// The manager takes the lock of idle environments as well, for an instant, to stop what a crashed browser left behind.
+    /// That does not mean that the environment is running.
+    private func acquireLock(_ id: UUID) async throws -> ProfileLock {
+        for attempt in 0... {
+            do {
+                return try ProfileLock.acquire(profileID: id, in: workspace.locksDirectory, purpose: .cleanup)
+            } catch ProfileLockError.alreadyRunning {
+                // The first attempts also cover an owner that has not written down yet what it is.
+                let isRunning = ProfileLock.isHeldByRunner(profileID: id, in: workspace.locksDirectory)
+                guard attempt < 3 || (!isRunning && attempt < 200) else { throw ProfileLockError.alreadyRunning(id) }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        throw ProfileLockError.alreadyRunning(id)
     }
 
     /// Copies what belongs to the chosen environments into the staging folder.

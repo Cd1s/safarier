@@ -336,6 +336,18 @@ final class BackupImportTests: XCTestCase {
         XCTAssertEqual(try BackupReader(url: file, passphrase: testPassphrase).paths(in: "extension-data"), [])
     }
 
+    func testACleanupIsWaitedFor() async throws {
+        let lock = try ProfileLock.acquire(profileID: environment.profile.id, in: source.workspace.locksDirectory, purpose: .cleanup)
+        let release = Task {
+            try await Task.sleep(nanoseconds: 600_000_000)
+            lock.release()
+        }
+        let manifest = try await source.exporter.export(to: file, options: .quick(websiteData: true))
+        XCTAssertFalse(manifest.notes.contains { $0.code == "extensionDataSkipped" })
+        XCTAssertFalse(try BackupReader(url: file, passphrase: testPassphrase).paths(in: "website-data").isEmpty)
+        try await release.value
+    }
+
     // MARK: - Hostile and newer backups
 
     private func profileDocument(_ change: (inout [String: Any]) -> Void = { _ in }, version: Int = 1) throws -> Data {

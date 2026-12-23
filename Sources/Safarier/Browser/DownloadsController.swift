@@ -66,8 +66,23 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
         onChange?()
     }
 
+    /// The server chooses this name. No path separators, no hidden files, no characters that turn `gpj.exe` around on
+    /// screen, and short enough for the file system together with a number.
+    static func safeName(_ suggested: String) -> String {
+        var name = PromptText.visible(suggested).replacingOccurrences(of: "/", with: "-")
+        name = String(name.drop { $0 == "." || $0.isWhitespace })
+        let ext = (name as NSString).pathExtension
+        while name.utf8.count > 200 {
+            var base = (name as NSString).deletingPathExtension
+            guard !ext.isEmpty, ext.utf8.count < 40, base.count > 1 else { name.removeLast(); continue }
+            base.removeLast()
+            name = "\(base).\(ext)"
+        }
+        return name.isEmpty ? "download" : name
+    }
+
     private func uniqueDestination(for filename: String) -> URL {
-        let safe = filename.replacingOccurrences(of: "/", with: "-")
+        let safe = Self.safeName(filename)
         var candidate = directory.appendingPathComponent(safe)
         let base = (safe as NSString).deletingPathExtension
         let ext = (safe as NSString).pathExtension

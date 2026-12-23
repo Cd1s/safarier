@@ -72,13 +72,11 @@ public enum ProxyConnectionTester {
         guard target.scheme == "https" else { throw ProxyConnectionError.invalidResponse }
         try Task.checkCancellation()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("safarier-proxy-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try PrivateFile.createDirectory(at: directory)
         defer { try? FileManager.default.removeItem(at: directory) }
         let bodyURL = directory.appendingPathComponent("body")
         let metricsURL = directory.appendingPathComponent("metrics")
-        guard FileManager.default.createFile(atPath: metricsURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
+        try PrivateFile.create(metricsURL)
         let output = try FileHandle(forWritingTo: metricsURL)
         defer { try? output.close() }
         let input = Pipe()

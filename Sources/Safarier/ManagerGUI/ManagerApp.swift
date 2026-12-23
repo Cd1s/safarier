@@ -16,7 +16,7 @@ enum ManagerGUI {
             workspace = try SafarierWorkspace.default()
             ManagerApp.workspace = workspace
         } catch {
-            ManagerCLI.printError(L10n.text("无法打开元数据目录：%@", String(describing: error)))
+            ManagerCLI.printError(L10n.text("无法打开元数据目录：%@", DisplayText.describeForLog(error)))
             exit(1)
         }
         guard acquireManagerLock(for: workspace, onAlreadyRunning: { pid in

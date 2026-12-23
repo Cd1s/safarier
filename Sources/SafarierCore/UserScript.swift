@@ -593,7 +593,7 @@ public extension SafarierWorkspace {
         guard FileManager.default.fileExists(atPath: standardized.path) else {
             throw UserScriptError.sourceNotFound(standardized.path)
         }
-        guard let code = try? String(contentsOf: standardized, encoding: .utf8) else {
+        guard let code = try? BoundedFile.readText(standardized, megabytes: 32) else {
             throw UserScriptError.unreadableSource(standardized.path)
         }
         let fallbackName = standardized.deletingPathExtension().lastPathComponent

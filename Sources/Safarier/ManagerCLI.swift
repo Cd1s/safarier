@@ -104,7 +104,8 @@ enum ManagerCLI {
                 print(usage)
                 return 0
             default:
-                printError(L10n.text("未知命令：%@\n%@", arguments.joined(separator: " "), usage))
+                // Not the options: a password may be among them.
+                printError(L10n.text("未知命令：%@\n%@", arguments.prefix(2).joined(separator: " "), usage))
                 return 64
             }
         } catch let error as CLIError {
@@ -115,10 +116,10 @@ enum ManagerCLI {
                 printError(DisplayText.describe(error))
                 return 64
             }
-            printError(L10n.text("失败：%@", String(describing: error)))
+            printError(L10n.text("失败：%@", DisplayText.describeForLog(error)))
             return 1
         } catch {
-            printError(L10n.text("失败：%@", String(describing: error)))
+            printError(L10n.text("失败：%@", DisplayText.describeForLog(error)))
             return 1
         }
     }
@@ -164,7 +165,7 @@ enum ManagerCLI {
             return .node(subscriptionID: id, name: node)
         }
         if let file {
-            let json = try String(contentsOfFile: file, encoding: .utf8)
+            let json = try BoundedFile.readText(URL(fileURLWithPath: file), megabytes: 1)
             return .custom(try CustomOutbound.checked(json))
         }
         return nil
@@ -243,7 +244,7 @@ enum ManagerCLI {
             [
                 subscription.id.uuidString,
                 subscription.name,
-                subscription.url.absoluteString,
+                DisplayText.withoutSecrets(subscription.url),
                 "\(subscription.nodes.count)",
                 subscription.updatedAt.map(Self.displayDate) ?? "-",
             ]

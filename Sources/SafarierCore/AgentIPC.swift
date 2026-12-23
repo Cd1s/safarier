@@ -199,7 +199,9 @@ public enum AgentIPCError: Error, LocalizedError, Equatable {
 }
 
 public enum AgentSocketPath {
-    /// Darwin `sockaddr_un.sun_path` 上限 104 字节；若工作区位于深层临时目录，自动映射为 `/tmp` 短路径并通过符号链接关联。
+    /// Darwin `sockaddr_un.sun_path` 上限 104 字节；若工作区位于深层临时目录，自动映射为短路径并通过符号链接关联。
+    /// The short path is in the user's own cache folder: in `/tmp` another account could take the name first and receive
+    /// what the command line sends. A user name of eight letters is already long enough to need it.
     public static func bindablePath(for socketURL: URL) -> String {
         let raw = socketURL.path
         if raw.utf8.count < 100 {
@@ -207,8 +209,16 @@ public enum AgentSocketPath {
         }
         let digest = SHA256.hash(data: Data(raw.utf8))
         let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
-        return "/tmp/safarier-\(hex).sock"
+        return shortDirectory + "safarier-\(hex).sock"
     }
+
+    /// `/var/folders/…/C/`, which only the user can open. Unlike the temporary folder next to it, macOS does not clean it up.
+    private static let shortDirectory: String = {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_CACHE_DIR, &buffer, buffer.count)
+        let path = String(cString: buffer)
+        return length > 0 && path.hasPrefix("/") && path.utf8.count < 60 ? (path.hasSuffix("/") ? path : path + "/") : "/tmp/"
+    }()
 
     public static func fillAddress(_ path: String, into addr: inout sockaddr_un) throws {
         let utf8 = Array(path.utf8CString)

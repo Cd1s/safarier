@@ -167,4 +167,50 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertFalse(UpdateChecker.verifySHA256(data: data, expectedFileText: ""))
         XCTAssertFalse(UpdateChecker.verifySHA256(data: data, expectedFileText: "  \n"))
     }
+
+    func testDownloadsFollowRedirectsOnlyInsideGitHub() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RedirectingProtocol.self]
+        let session = UpdateChecker.makeSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        func status(redirectingTo target: String) async throws -> Int? {
+            var components = try XCTUnwrap(URLComponents(string: "https://github.com/Cd1s/safarier/releases/download/v9/a.zip"))
+            components.queryItems = [URLQueryItem(name: "to", value: target)]
+            let (_, response) = try await session.data(for: URLRequest(url: try XCTUnwrap(components.url), timeoutInterval: 10))
+            return (response as? HTTPURLResponse)?.statusCode
+        }
+
+        for target in ["https://release-assets.githubusercontent.com/a.zip", "https://objects.githubusercontent.com/a.zip", "https://github.com/a.zip"] {
+            let code = try await status(redirectingTo: target)
+            XCTAssertEqual(code, 200, target)
+        }
+        for target in ["https://evil.example/a.zip", "http://release-assets.githubusercontent.com/a.zip", "https://githubusercontent.com.evil.example/a.zip",
+                       "https://evilgithubusercontent.com/a.zip", "https://github.com:8443/a.zip", "https://github.com@evil.example/a.zip"] {
+            let code = try await status(redirectingTo: target)
+            XCTAssertEqual(code, 302, target)
+        }
+    }
+}
+
+/// Answers the first request with a redirect to its `to` parameter and every other request with 200.
+private final class RedirectingProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "to" }?.value.flatMap(URL.init(string:))
+        guard let target else {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": target.absoluteString])!
+        client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

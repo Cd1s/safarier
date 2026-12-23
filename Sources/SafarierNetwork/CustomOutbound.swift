@@ -6,6 +6,7 @@ public enum CustomOutboundError: Error, LocalizedError {
     case invalidJSON
     case invalidEndpoint
     case unsupportedStructure
+    case forbiddenOption(String)
     case checkFailed
     case checkTimedOut
 
@@ -14,6 +15,7 @@ public enum CustomOutboundError: Error, LocalizedError {
         case .invalidJSON: return L10n.text("请填写合法的单个出站 JSON 对象。")
         case .invalidEndpoint: return L10n.text("请填写服务器地址和 1–65535 之间的端口。")
         case .unsupportedStructure: return L10n.text("仅支持单个代理出站，不支持完整配置、直连、出站组或 detour。")
+        case .forbiddenOption(let name): return L10n.text("不支持选项「%@」：代理出站不能引用本机文件、程序或其它出站。证书和密钥请直接写进 JSON。", String(name.prefix(64)))
         case .checkFailed: return L10n.text("sing-box 校验失败，请检查协议字段及此版本支持的功能。原配置未保存。")
         case .checkTimedOut: return L10n.text("sing-box 校验超时，原配置未保存。")
         }
@@ -35,11 +37,10 @@ public enum CustomOutbound {
         guard var outbound = try? JSONDecoder().decode([String: SingboxJSONValue].self, from: Data(json.utf8)) else {
             throw CustomOutboundError.invalidJSON
         }
-        guard case .string(let type) = outbound["type"], !type.isEmpty,
-              !["direct", "block", "dns", "selector", "urltest"].contains(type),
-              ["inbounds", "outbounds", "route", "dns", "endpoints", "services", "detour"].allSatisfy({ outbound[$0] == nil }) else {
+        guard case .string(let type) = outbound["type"], OutboundPolicy.proxyTypes.contains(type) else {
             throw CustomOutboundError.unsupportedStructure
         }
+        if let key = OutboundPolicy.forbiddenKey(in: outbound) { throw CustomOutboundError.forbiddenOption(key) }
         guard case .string(let host) = outbound["server"],
               case .number(let port) = outbound["server_port"],
               (try? ProxySettings(name: "", kind: .socks5, host: host, port: port).validate()) != nil else {
@@ -67,13 +68,11 @@ public enum CustomOutbound {
             throw SingboxProcessError.executableNotFound(executableURL)
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("safarier-check-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try PrivateFile.createDirectory(at: directory)
         defer { try? FileManager.default.removeItem(at: directory) }
         let configURL = directory.appendingPathComponent("config.json")
         let data = try configuration(json: normalized, inboundPort: 1080).encoded()
-        guard FileManager.default.createFile(atPath: configURL.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
+        try PrivateFile.create(configURL, contents: data)
         let process = Process()
         process.executableURL = executableURL
         process.arguments = ["check", "-c", configURL.path]

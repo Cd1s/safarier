@@ -84,8 +84,7 @@ public extension ProxyConnectionTester {
     ) async throws {
         let directory = (stateDirectory ?? FileManager.default.temporaryDirectory)
             .appendingPathComponent("safarier-node-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
+        try PrivateFile.createDirectory(at: directory)
         let manager = SingboxProcessManager(executableURL: executableURL, stateDirectory: directory)
         defer {
             manager.stopAll()
@@ -144,10 +143,7 @@ public extension ProxyConnectionTester {
         guard target.scheme == "https" else { throw ProxyConnectionError.invalidResponse }
         try Task.checkCancellation()
         let metricsURL = directory.appendingPathComponent("metrics")
-        guard FileManager.default.createFile(atPath: metricsURL.path, contents: nil,
-                                             attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
+        try PrivateFile.create(metricsURL)
         let output = try FileHandle(forWritingTo: metricsURL)
         let reader = try FileHandle(forReadingFrom: metricsURL)
         defer { try? output.close(); try? reader.close() }
@@ -159,10 +155,7 @@ public extension ProxyConnectionTester {
             entry += "silent\nfail\nproto = \"=https\"\nmax-filesize = 65536\n"
             entry += "max-time = \"\(max(0.1, timeout))\"\nconnect-timeout = \"\(min(5, max(0.1, timeout)))\"\n"
             let bodyURL = directory.appendingPathComponent(key)
-            guard FileManager.default.createFile(atPath: bodyURL.path, contents: nil,
-                                                 attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
+            try PrivateFile.create(bodyURL)
             entry += "output = \"\(ProxyGeoResolver.curlEscape(bodyURL.path))\"\n"
             // stderr is unbuffered, so a fast node appears before the slowest one finishes.
             entry += "write-out = \"%{stderr}\(key)\\t%{exitcode}\\t%{http_code}\\t%{http_connect}\\t%{time_total}\\n\"\n"

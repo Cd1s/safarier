@@ -28,6 +28,39 @@ final class StubFrame: WKFrameInfo {
     override var webView: WKWebView? { view }
 }
 
+/// `WKSecurityOrigin` has no initializer at all, so the object is made by the Objective-C runtime and its host is attached.
+final class StubSecurityOrigin: WKSecurityOrigin {
+    private static var hostKey = 0
+
+    static func make(host: String) -> StubSecurityOrigin {
+        let stub = class_createInstance(StubSecurityOrigin.self, 0) as! StubSecurityOrigin
+        objc_setAssociatedObject(stub, &hostKey, host, .OBJC_ASSOCIATION_RETAIN)
+        keepForever(stub)
+        return stub
+    }
+
+    override var `protocol`: String { "https" }
+    override var host: String { objc_getAssociatedObject(self, &Self.hostKey) as? String ?? "" }
+    override var port: Int { 0 }
+}
+
+/// A frame of `host`, on its own or embedded in another page.
+final class StubOriginFrame: WKFrameInfo {
+    private let origin: StubSecurityOrigin
+    private let main: Bool
+
+    init(host: String, isMainFrame: Bool) {
+        origin = .make(host: host)
+        main = isMainFrame
+        super.init()
+        keepForever(self)
+    }
+
+    override var isMainFrame: Bool { main }
+    override var request: URLRequest { URLRequest(url: URL(string: "https://\(origin.host)/")!) }
+    override var securityOrigin: WKSecurityOrigin { origin }
+}
+
 /// A click on a link in `frame`. `opensNewView` is a `target=_blank` link, which has no target frame yet.
 final class StubLinkClick: WKNavigationAction {
     private let url: URL

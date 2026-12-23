@@ -96,7 +96,7 @@ public final class RecordRepository<Record: ValidatableRecord>: @unchecked Senda
     private func mutate<T>(_ body: (inout [Record]) throws -> T) throws -> T {
         try locked {
             let url = store.fileURL.appendingPathExtension("lock")
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try PrivateFile.createDirectory(at: url.deletingLastPathComponent(), closing: false)
             let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: url.path]) }
             defer { close(fd) }

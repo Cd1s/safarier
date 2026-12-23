@@ -28,7 +28,7 @@ public final class ManagerLock {
     }
 
     static func acquire(in directory: URL, whileWaiting: () -> Void) throws -> ManagerLock {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try PrivateFile.createDirectory(at: directory)
         let url = lockURL(in: directory)
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ManagerLockError.cannotOpen(url.path, errno) }

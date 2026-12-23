@@ -72,7 +72,7 @@ struct CookieImportView: View {
         panel.allowedContentTypes = [.json, .plainText, .text]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            rawText = try String(contentsOf: url, encoding: .utf8)
+            rawText = try BoundedFile.readText(url, megabytes: 16)
             errorText = nil
         } catch {
             errorText = error.localizedDescription

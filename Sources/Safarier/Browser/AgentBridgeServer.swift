@@ -207,7 +207,7 @@ final class AgentBridgeServer {
                 return try await handleOpen(request)
             case .snapshot:
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let snapshot = try await page(of: controller).snapshot()
+                let snapshot = try await page(of: controller).snapshot(limit: request.limit)
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
@@ -326,7 +326,7 @@ final class AgentBridgeServer {
                 """
                 let page = self.page(of: controller)
                 let place = try await page.place("", frame: request.frame ?? "main")
-                let jsonString = try await page.run(wrapped, in: place.frame, world: pageWorld ? .page : .defaultClient)
+                let jsonString = try await page.run(wrapped, in: place.frame, world: pageWorld ? .page : nil)
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,

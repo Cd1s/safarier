@@ -66,6 +66,7 @@ enum ManagerCLI {
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
     """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("profile create/update 的 --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。") + "\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE --page-world [--tab N]"
         + "\n" + L10n.text("agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。")
+        + "\n  safarier agent snapshot PROFILE_ID_OR_NAME [--max-chars 20000] [--tab N]"
         + "\n  safarier agent status PROFILE_ID_OR_NAME"
         + "\n  safarier agent upload PROFILE_ID_OR_NAME REF_OR_SELECTOR FILE… [--frame NAME] [--tab N]"
         + "\n  safarier agent wait PROFILE_ID_OR_NAME [SELECTOR_OR_TEXT [--gone | --enabled] | --load | --url PATTERN | --network-idle] [--timeout-ms 10000] [--frame NAME] [--tab N]"
@@ -609,7 +610,9 @@ enum ManagerCLI {
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: .snapshot, tab: try parseTabOption(args))
+                request: AgentRequest(action: .snapshot, tab: try parseTabOption(args), limit: try args.value("--max-chars").map { _ in
+                    Int(try numericOption(args, name: "--max-chars", defaultValue: 20000, range: 1000...1_000_000))
+                })
             )
             if let formatted = response.snapshot?.formatted {
                 print(formatted)

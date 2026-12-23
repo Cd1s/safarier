@@ -90,10 +90,10 @@ struct AgentPage {
     /// `limit` is for scripts that only look at the page: a frame that hangs must not hold up the others.
     func run(
         _ script: String, _ arguments: [String: Any] = [:], in frame: WebPageFrame? = nil,
-        world: WKContentWorld = .defaultClient, limit: TimeInterval? = nil
+        world: WKContentWorld? = nil, limit: TimeInterval? = nil
     ) async throws -> String {
         try await firstResult(limit: limit) { finish in
-            webView.callAsyncJavaScript(script, arguments: arguments, in: frame?.info, in: world) { result in
+            webView.callAsyncJavaScript(script, arguments: arguments, in: frame?.info, in: world ?? .defaultClient) { result in
                 finish(result.mapError(Self.describe).map(Self.text))
             }
         }
@@ -262,9 +262,14 @@ struct AgentPage {
     /// A page with more frames than this gets a note; hidden frames do not count.
     private static let maximumFrames = 40
 
-    func snapshot() async throws -> AgentSnapshotPayload {
+    static let defaultSnapshotLimit = 20000
+
+    /// `limit` is about how many characters the text for the agent may have; elements in view are kept the longest.
+    func snapshot(limit: Int? = nil) async throws -> AgentSnapshotPayload {
+        let limit = limit ?? Self.defaultSnapshotLimit
+        guard (1000...1_000_000).contains(limit) else { throw AgentPageError("The size limit must be between 1000 and 1000000 characters") }
         do {
-            return try await readSnapshot()
+            return try await readSnapshot(limit: limit)
         } catch let error as AgentDialogError {
             // The document cannot be read now, but the dialog is what the agent has to deal with first.
             let title = webView.title ?? "", url = webView.url?.absoluteString ?? ""
@@ -275,10 +280,12 @@ struct AgentPage {
         }
     }
 
-    private func readSnapshot() async throws -> AgentSnapshotPayload {
+    private func readSnapshot(limit: Int) async throws -> AgentSnapshotPayload {
         let frames = try await frames() ?? []
-        let main = try decode(FrameSnapshot.self, try await helper("safarier.snapshot()"))
+        let main = try decode(FrameSnapshot.self, try await helper("safarier.snapshot(options)", ["options": ["limit": limit]]))
         var payload = AgentSnapshotPayload(title: main.title, url: main.url, textSummary: main.textSummary, elements: main.elements, formatted: "")
+        // A frame gets what is left, but always enough for a form: a login or a payment is often in there.
+        var remaining = limit - main.lines.reduce(main.textSummary.count) { $0 + $1.count + 1 }
         var identities: [Int: FrameIdentity] = [:]
         for index in frames.indices.dropFirst() {
             identities[index] = try? decode(FrameIdentity.self, try await helper("safarier.identify()", in: frames[index], limit: 3))
@@ -308,11 +315,12 @@ struct AgentPage {
                 let view: Any = placement?.view.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) } ?? NSNull()
                 do {
                     let snapshot = try decode(FrameSnapshot.self, try await helper(
-                        "safarier.snapshot(options)", ["options": ["frame": name, "view": view] as [String: Any]], in: frames[child], limit: 3
+                        "safarier.snapshot(options)", ["options": ["frame": name, "view": view, "limit": max(remaining, 2000)] as [String: Any]], in: frames[child], limit: 3
                     ))
                     info.title = snapshot.title
                     info.url = snapshot.url
                     payload.elements += snapshot.elements
+                    remaining -= snapshot.lines.reduce(snapshot.textSummary.count) { $0 + $1.count + 1 }
                     sections.append(Self.heading(info, text: snapshot.textSummary))
                     lines.append(snapshot.lines)
                     done.append((child, snapshot, lines.count - 1))

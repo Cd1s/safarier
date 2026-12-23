@@ -50,6 +50,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     public var download: Int?
     /// For `wait`: `visible` (the default), `gone`, `enabled`, `load`, `url` or `network-idle`.
     public var condition: String?
+    /// For `snapshot`: about how many characters `formatted` may have. An older app ignores it, which does no harm.
+    public var limit: Int?
 
     public init(
         action: AgentCommandAction,
@@ -69,7 +71,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         files: [String]? = nil,
         waits: Bool? = nil,
         download: Int? = nil,
-        condition: String? = nil
+        condition: String? = nil,
+        limit: Int? = nil
     ) {
         self.action = action
         self.tab = tab
@@ -89,6 +92,7 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         self.waits = waits
         self.download = download
         self.condition = condition
+        self.limit = limit
     }
 }
 
@@ -202,11 +206,25 @@ public struct AgentElementRef: Codable, Equatable, Sendable {
     public var inViewport: Bool?
     /// The embedded frame that contains the element; nil in the main frame.
     public var frame: String?
+    public var role: String?
+    public var selected: Bool?
+    public var expanded: Bool?
+    public var pressed: Bool?
+    /// Neither on nor off: `checked` or `pressed` is nil then.
+    public var mixed: Bool?
+    public var required: Bool?
+    public var invalid: Bool?
+    public var readonly: Bool?
+    /// A file input that the page does not show; it has no position.
+    public var hidden: Bool?
+    /// Texts of the choices of a `select`, at most 30.
+    public var options: [String]?
 
     public init(ref: String, tag: String, type: String? = nil, label: String,
                 x: Double? = nil, y: Double? = nil, width: Double? = nil, height: Double? = nil,
                 value: String? = nil, checked: Bool? = nil, disabled: Bool? = nil, inViewport: Bool? = nil,
-                frame: String? = nil) {
+                frame: String? = nil, role: String? = nil, selected: Bool? = nil, expanded: Bool? = nil, pressed: Bool? = nil,
+                mixed: Bool? = nil, required: Bool? = nil, invalid: Bool? = nil, readonly: Bool? = nil, hidden: Bool? = nil, options: [String]? = nil) {
         self.ref = ref
         self.tag = tag
         self.type = type
@@ -220,6 +238,16 @@ public struct AgentElementRef: Codable, Equatable, Sendable {
         self.disabled = disabled
         self.inViewport = inViewport
         self.frame = frame
+        self.role = role
+        self.selected = selected
+        self.expanded = expanded
+        self.pressed = pressed
+        self.mixed = mixed
+        self.required = required
+        self.invalid = invalid
+        self.readonly = readonly
+        self.hidden = hidden
+        self.options = options
     }
 }
 
@@ -560,7 +588,7 @@ public enum AgentSkillGuide {
        "$SF" agent open "Test Space" https://example.com --background
        "$SF" agent snapshot "Test Space"
        ```
-    2. Read the snapshot. Each visible interactive element has an `eN` reference, viewport center `@(x,y widthxheight)`, and relevant value/checked/disabled state. Password values are redacted. Offscreen coordinates are marked; scroll and take another snapshot before using them. References last until a new snapshot or document replacement; take a fresh snapshot after navigation or structural changes.
+    2. Read the snapshot. Each visible interactive element has an `eN` reference, its accessible name (label, `aria-labelledby`, `alt`, text, title or placeholder), viewport center `@(x,y widthxheight)`, value and state: `checked`, `selected`, `expanded`, `pressed` with `=true` or `=false`, and `mixed`, `required`, `invalid`, `readonly`, `disabled` when they apply. Content of open shadow trees is included, and selectors find it too. A `select` lists its options; `fill` takes the value or the visible text of one. Password values are redacted. A snapshot is about 20000 characters long at most (`--max-chars N` changes that): on a larger page the text is cut first, then elements far outside the viewport, and a note says how many. Offscreen coordinates are marked; scroll and take another snapshot before using them. References last until a new snapshot or document replacement; take a fresh snapshot after navigation or structural changes.
     3. Fill controlled forms or type through segmented inputs:
        ```sh
        "$SF" agent fill "Test Space" e1 user@example.com

@@ -21,7 +21,7 @@ In interactive shells, `alias safarier='/Applications/Safarier.app/Contents/MacO
    "$SF" agent open "Test Space" https://example.com --background
    "$SF" agent snapshot "Test Space"
    ```
-2. Read the snapshot. Each visible interactive element has an `eN` reference, viewport center `@(x,y widthxheight)`, and relevant value/checked/disabled state. Password values are redacted. Offscreen coordinates are marked; scroll and take another snapshot before using them. References last until a new snapshot or document replacement; take a fresh snapshot after navigation or structural changes.
+2. Read the snapshot. Each visible interactive element has an `eN` reference, its accessible name (label, `aria-labelledby`, `alt`, text, title or placeholder), viewport center `@(x,y widthxheight)`, value and state: `checked`, `selected`, `expanded`, `pressed` with `=true` or `=false`, and `mixed`, `required`, `invalid`, `readonly`, `disabled` when they apply. Content of open shadow trees is included, and selectors find it too. A `select` lists its options; `fill` takes the value or the visible text of one. Password values are redacted. A snapshot is about 20000 characters long at most (`--max-chars N` changes that): on a larger page the text is cut first, then elements far outside the viewport, and a note says how many. Offscreen coordinates are marked; scroll and take another snapshot before using them. References last until a new snapshot or document replacement; take a fresh snapshot after navigation or structural changes.
 3. Fill controlled forms or type through segmented inputs:
    ```sh
    "$SF" agent fill "Test Space" e1 user@example.com

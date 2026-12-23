@@ -513,6 +513,8 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertFalse(snapshot.formatted.contains("Hidden"), snapshot.formatted)
         let button = try XCTUnwrap(snapshot.elements.first { $0.label == "Shadow" }, snapshot.formatted)
         XCTAssertNotNil(button.frame)
+        XCTAssertEqual(try XCTUnwrap(button.x, snapshot.formatted), 50 + 30, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(button.y), 40 + 10, accuracy: 1)
         XCTAssertEqual(try send(AgentRequest(action: .click, target: button.ref)).message, "clicked \(button.ref)")
     }
 
@@ -526,6 +528,90 @@ final class AgentBridgeTests: XCTestCase {
         // What an app of version 1.7.0 answers.
         let old = try JSONDecoder().decode(AgentResponse.self, from: Data(#"{"ok":true,"tabs":[{"index":1,"title":"T","url":"about:blank","isActive":true}]}"#.utf8))
         XCTAssertNil(old.protocolVersion)
+    }
+
+    // MARK: - Names and state
+
+    func testAccessibleNames() throws {
+        _ = try loadFixture("""
+        <label for="a">Email <b>address</b><span hidden>secret</span></label><input id="a" name="mail" placeholder="ph">
+        <label>Quantity <input type="number" value="3"> items</label>
+        <button id="del" aria-label="Delete" aria-labelledby="del file">x</button><span id="file" style="display:none">report.pdf</span>
+        <button><img alt="Search"></button><button><svg width="9" height="9"><title>Close</title></svg></button>
+        <button title="Tip"></button><a href="#">Read<span> more</span></a><input type="submit">
+        <input placeholder="Only placeholder"><input name="fallback"><iframe title="Payment"></iframe>
+        <button aria-label="Wins">Text</button><input type="password" value="hunter2" aria-label="Password">
+        """)
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.map(\.label), [
+            "Email address", "Quantity items", "Delete report.pdf", "Search", "Close", "Tip", "Read more", "Submit",
+            "Only placeholder", "fallback", "Payment", "Wins", "Password",
+        ])
+        XCTAssertFalse(snapshot.formatted.contains("hunter2"))
+    }
+
+    func testStatesAreReported() throws {
+        _ = try loadFixture("""
+        <input id="mixed" type="checkbox"><input type="radio" checked><div role="tab" aria-selected="true">Tab</div>
+        <button aria-expanded="false">Menu</button><button aria-pressed="true">Bold</button><details open><summary>More</summary>x</details>
+        <input required aria-invalid="true" readonly><fieldset disabled><button>Off</button></fieldset><div inert><button>Inert</button></div><input>
+        <script>document.querySelector('#mixed').indeterminate = true;</script>
+        """)
+        let elements = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot).elements
+        XCTAssertEqual(elements.count, 10)
+        XCTAssertEqual(elements[0].mixed, true)
+        XCTAssertNil(elements[0].checked)
+        XCTAssertEqual(elements[1].checked, true)
+        XCTAssertEqual(elements[2].selected, true)
+        XCTAssertEqual(elements[2].role, "tab")
+        XCTAssertEqual(elements[3].expanded, false)
+        XCTAssertEqual(elements[4].pressed, true)
+        XCTAssertEqual(elements[5].expanded, true)
+        XCTAssertEqual([elements[6].required, elements[6].invalid, elements[6].readonly], [true, true, true])
+        XCTAssertEqual(elements.map(\.disabled), [false, false, false, false, false, false, false, true, true, false])
+        XCTAssertNil(elements[9].checked, "a text field has no such state")
+        XCTAssertNil(elements[9].required)
+    }
+
+    func testShadowTreesAreReadAndOperated() throws {
+        _ = try loadFixture("""
+        <my-form><b slot="caption">Send</b></my-form>
+        <script>
+        const root = document.querySelector('my-form').attachShadow({mode: 'open'});
+        root.innerHTML = '<input id="field" aria-label="Inner"><button id="send"><slot name="caption"></slot></button><p id="out"></p>';
+        root.querySelector('#send').onclick = () => { root.querySelector('#out').textContent = 'Sent ' + root.querySelector('#field').value; };
+        </script>
+        """)
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.map(\.label), ["Inner", "Send"])
+        _ = try send(AgentRequest(action: .fill, target: "e1", value: "a"))
+        _ = try send(AgentRequest(action: .type, target: "#field", value: "bc", delayMs: 0))
+        _ = try send(AgentRequest(action: .click, target: "#send"))
+        _ = try send(AgentRequest(action: .wait, target: "Sent abc", timeoutMs: 3000))
+    }
+
+    func testSelectTakesTheVisibleTextAndRefusesUnknownOptions() throws {
+        _ = try loadFixture("<select><option value='1'>One</option><option value='2'>Two words</option></select>")
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.first?.options, ["One", "Two words"])
+        _ = try send(AgentRequest(action: .fill, target: "e1", value: "two words"))
+        XCTAssertEqual(try evaluate("return {v: document.querySelector('select').value};")["v"] as? String, "2")
+        let unknown = try failure(AgentRequest(action: .fill, target: "e1", value: "Three"))
+        XCTAssertTrue(unknown.contains("One, Two words"), unknown)
+        XCTAssertEqual(try evaluate("return {v: document.querySelector('select').value};")["v"] as? String, "2", "the choice stays")
+    }
+
+    func testSnapshotLimitKeepsElementsInView() throws {
+        let far = (0..<400).map { "<button style='display:block'>Far button number \($0) with a long name</button>" }.joined()
+        _ = try loadFixture("<button>First</button><p>\(String(repeating: "word ", count: 2000))</p>\(far)\(frame("<button>Pay</button>", style: "position:fixed;left:0;top:0;width:200px;height:60px"))")
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot, limit: 4000)).snapshot)
+        XCTAssertLessThan(snapshot.formatted.count, 7000)
+        XCTAssertTrue(snapshot.elements.contains { $0.label == "First" })
+        XCTAssertTrue(snapshot.elements.contains { $0.label == "Pay" }, "a small frame is not lost to a big page")
+        XCTAssertTrue(snapshot.formatted.contains("more elements are not listed"), snapshot.formatted)
+        XCTAssertFalse(snapshot.elements.contains { $0.label.hasPrefix("Far button number 399") })
+        XCTAssertGreaterThan(try XCTUnwrap(try send(AgentRequest(action: .snapshot, limit: 200_000)).snapshot).elements.count, 400)
+        XCTAssertTrue(try failure(AgentRequest(action: .snapshot, limit: 10)).contains("size limit"))
     }
 
     // MARK: - Dialogs

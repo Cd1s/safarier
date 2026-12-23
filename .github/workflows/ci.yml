@@ -94,6 +94,8 @@ jobs:
           esac
           set -o pipefail
           SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          # A filter that matches nothing also exits 0, and a run in which no test passed proves nothing.
+          grep -aq "' passed (" "$RUNNER_TEMP/test.log" || { echo "::error::No test was executed in this job"; exit 1; }
 
       # A trap ends the whole test process with only "unexpected signal code 5" in the log, and the runner writes no crash
       # report. In that case, run the suite that died once more under lldb and print the stack.

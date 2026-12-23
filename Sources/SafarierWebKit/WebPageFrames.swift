@@ -15,13 +15,13 @@ public struct WebPageFrame {
 /// so the list comes from the engine (signatures checked on macOS 15.7, WebKit 20621). Pages cannot notice it.
 @MainActor
 public enum WebPageFrames {
-    // _frames:
+    /// Asks a web view for the root of its frame tree, through a block.
     static let framesSelector = SFRSymbolDecoder.decode([0x05, 0x3C, 0x28, 0x3B, 0x37, 0x3F, 0x29, 0x60])
-    // info
+    /// The public frame description of a tree node.
     static let infoGetter = SFRSymbolDecoder.decode([0x33, 0x34, 0x3C, 0x35])
-    // childFrames
-    static let childFramesGetter = SFRSymbolDecoder.decode([0x39, 0x32, 0x33, 0x36, 0x3E, 0x1C, 0x28, 0x3B, 0x37, 0x3F, 0x29])
-    // _handle
+    /// The nodes below a tree node.
+    static let childrenGetter = SFRSymbolDecoder.decode([0x39, 0x32, 0x33, 0x36, 0x3E, 0x1C, 0x28, 0x3B, 0x37, 0x3F, 0x29])
+    /// What identifies the frame of a frame description.
     static let handleGetter = SFRSymbolDecoder.decode([0x05, 0x32, 0x3B, 0x34, 0x3E, 0x36, 0x3F])
 
     /// Parents come before their children. `completion` gets nil when this WebKit does not have the interface; callers then
@@ -43,7 +43,7 @@ public enum WebPageFrames {
             guard let info = object(infoGetter, of: node) as? WKFrameInfo,
                   let handle = Self.handle(of: info) else { return nil }
             frames.append(WebPageFrame(info: info, handle: handle, parent: parent))
-            let children = object(childFramesGetter, of: node) as? [NSObject] ?? []
+            let children = object(childrenGetter, of: node) as? [NSObject] ?? []
             waiting += children.map { ($0, frames.count - 1) }
         }
         return frames

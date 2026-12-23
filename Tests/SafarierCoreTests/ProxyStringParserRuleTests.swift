@@ -58,6 +58,9 @@ final class ProxyStringParserRuleTests: XCTestCase {
             Row("socks5://al%40ice:%23%25%20@192.0.2.1:1080", .socks5, "192.0.2.1", 1080, "al@ice", "#% "),
             // A stray `%` is not an escape, so the text is taken literally.
             Row("socks5://alice:100%@192.0.2.1:1080", .socks5, "192.0.2.1", 1080, "alice", "100%"),
+            // `host:port:user:pass` has no path, so nothing at its end may be dropped.
+            Row("socks5://192.0.2.1:1080:alice:pa/", .socks5, "192.0.2.1", 1080, "alice", "pa/"),
+            Row("socks5://192.0.2.1:1080:alice:p/a?/#HK", .socks5, "192.0.2.1", 1080, "alice", "p/a?/", name: "HK"),
             // Only the URL form is percent-encoded; everywhere else `%23` is three ordinary characters.
             Row("192.0.2.1:1080:alice:a%23b", nil, "192.0.2.1", 1080, "alice", "a%23b"),
             Row("alice:a%23b@192.0.2.1:1080", nil, "192.0.2.1", 1080, "alice", "a%23b"),

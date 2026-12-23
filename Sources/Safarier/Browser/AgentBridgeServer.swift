@@ -13,168 +13,8 @@ final class AgentBridgeServer {
     private let bindPath: String
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
+    private let frameNames = NSMapTable<BrowserWindowController, AgentFrameNames>.weakToStrongObjects()
     private let acceptQueue = DispatchQueue(label: "safarier.agent.accept", qos: .userInitiated)
-
-    /// 注入到 `WKContentWorld.defaultClient` 的辅助脚本：维护 `window.__safarierRefs` 与 `window.safarier`。
-    private static let bootstrapJS = #"""
-    if (!window.__safarierRefs) window.__safarierRefs = Object.create(null);
-    window.safarier = {
-      visible(el) {
-        const style = getComputedStyle(el);
-        return !el.hidden && style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0;
-      },
-      resolve(target) {
-        if (!target) throw new Error('Empty target');
-        const raw = String(target).trim();
-        const cleaned = raw.replace(/^\[(?:ref=)?(e\d+)\]$/, '$1');
-        if (/^e\d+$/.test(cleaned)) {
-          const el = window.__safarierRefs[cleaned];
-          if (!el || !el.isConnected) throw new Error('Stale element reference; take a new snapshot: ' + cleaned);
-          return el;
-        }
-        const el = document.querySelector(raw);
-        if (!el) throw new Error('Element not found: ' + raw);
-        return el;
-      },
-      snapshot() {
-        const refs = Object.create(null);
-        window.__safarierRefs = refs;
-        const selector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="checkbox"], [role="tab"], [role="menuitem"], [role="option"], [role="combobox"], [contenteditable]:not([contenteditable="false"]), iframe, summary, [onclick]';
-        const elements = [], lines = [];
-        for (const el of document.querySelectorAll(selector)) {
-          const tag = el.tagName.toLowerCase();
-          const type = (el.getAttribute('type') || '').toLowerCase();
-          if (type === 'hidden' || !this.visible(el)) continue;
-          const ref = 'e' + (elements.length + 1);
-          refs[ref] = el;
-          const secret = type === 'password';
-          const label = String(el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') ||
-            el.getAttribute('name') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 160);
-          const r = el.getBoundingClientRect();
-          const x = r.x + r.width / 2, y = r.y + r.height / 2;
-          const value = secret ? '[redacted]' : ('value' in el ? String(el.value) : (el.isContentEditable ? el.innerText : null));
-          const checked = 'checked' in el ? Boolean(el.checked) : (el.hasAttribute('aria-checked') ? el.getAttribute('aria-checked') === 'true' : null);
-          const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
-          const inViewport = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
-          elements.push({ ref, tag, type: type || null, label, x, y, width: r.width, height: r.height, value, checked, disabled, inViewport });
-          let desc = '[' + ref + '] <' + tag + (type ? ' type="' + type + '"' : '') + '>';
-          if (label) desc += ' ' + JSON.stringify(label);
-          desc += ' @(' + Math.round(x) + ',' + Math.round(y) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ')';
-          if (value !== null) desc += ' value=' + JSON.stringify(value.slice(0, 160));
-          if (checked !== null) desc += ' checked=' + checked;
-          if (disabled) desc += ' disabled';
-          if (!inViewport) desc += ' offscreen';
-          lines.push(desc);
-        }
-        const title = document.title || '', url = location.href || '';
-        const textSummary = (document.body ? document.body.innerText || '' : '').trim().replace(/\s+/g, ' ').slice(0, 1000);
-        const header = 'Title: ' + title + '\nURL: ' + url + (textSummary ? '\nText: ' + textSummary : '');
-        return { title, url, textSummary, elements, formatted: header + '\nElements:\n' + (lines.join('\n') || '(none)') };
-      },
-      prepare(target) {
-        const el = this.resolve(target);
-        el.scrollIntoView({ block: 'center', inline: 'center' });
-        if (el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true') throw new Error('Element is not editable or enabled');
-        if (typeof el.focus === 'function') el.focus();
-        return el;
-      },
-      click(target) {
-        const el = this.prepare(target);
-        el.click();
-        return { clicked: String(target), tag: el.tagName.toLowerCase() };
-      },
-      setValue(el, value) {
-        const w = el.ownerDocument.defaultView;
-        const prototype = el instanceof w.HTMLInputElement ? w.HTMLInputElement.prototype :
-          el instanceof w.HTMLTextAreaElement ? w.HTMLTextAreaElement.prototype :
-          el instanceof w.HTMLSelectElement ? w.HTMLSelectElement.prototype : null;
-        if (prototype) {
-          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, value);
-        } else if (el.isContentEditable) {
-          el.textContent = value;
-        } else {
-          throw new Error('Target is not an input, textarea, select or editable element');
-        }
-      },
-      input(el, value, data, inputType) {
-        const w = el.ownerDocument.defaultView;
-        if (!el.dispatchEvent(new w.InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType, data }))) return false;
-        this.setValue(el, value);
-        el.dispatchEvent(new w.InputEvent('input', { bubbles: true, composed: true, inputType, data }));
-        return true;
-      },
-      fill(target, value) {
-        const el = this.prepare(target), text = String(value);
-        if (!this.input(el, text, text, 'insertText')) throw new Error('Page cancelled beforeinput');
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        return { filled: String(target), length: text.length };
-      },
-      async type(target, text, delayMs = 30) {
-        this.prepare(target);
-        const delay = Number(delayMs);
-        if (!Number.isFinite(delay) || delay < 0 || delay > 1000) throw new Error('delayMs must be between 0 and 1000');
-        let count = 0;
-        for (const key of String(text)) {
-          const el = document.activeElement;
-          if (!el || el.disabled || el.readOnly) throw new Error('Active element is not editable');
-          const options = { key, bubbles: true, cancelable: true, composed: true };
-          const down = el.dispatchEvent(new KeyboardEvent('keydown', options));
-          const press = down && el.dispatchEvent(new KeyboardEvent('keypress', options));
-          if (press) {
-            const current = el.isContentEditable ? el.textContent : el.value;
-            if (current === undefined) throw new Error('Active element is not editable');
-            let next;
-            if (el.maxLength === 1) next = key;
-            else if (typeof el.selectionStart === 'number') next = current.slice(0, el.selectionStart) + key + current.slice(el.selectionEnd);
-            else next = current + key;
-            if (el.maxLength > 1) next = next.slice(0, el.maxLength);
-            const caret = typeof el.selectionStart === 'number' ? el.selectionStart + key.length : next.length;
-            if (this.input(el, next, key, 'insertText')) {
-              if (typeof el.setSelectionRange === 'function') {
-                try { el.setSelectionRange(caret, caret); } catch (_) {}
-              }
-              count++;
-            }
-          }
-          el.dispatchEvent(new KeyboardEvent('keyup', options));
-          await this.wait(delay);
-        }
-        return { typed: String(target), characters: count };
-      },
-      press(key) {
-        const active = document.activeElement || document.body;
-        for (const type of ['keydown', 'keypress', 'keyup']) active.dispatchEvent(new KeyboardEvent(type, { key: String(key), bubbles: true, cancelable: true }));
-        return { pressed: String(key) };
-      },
-      wait(msOrSelector) {
-        if (typeof msOrSelector === 'string') return this.waitFor(msOrSelector);
-        return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(msOrSelector) || 0)));
-      },
-      async waitFor(query, timeoutMs = 10000) {
-        const timeout = Number(timeoutMs);
-        if (!query || !Number.isFinite(timeout) || timeout < 0 || timeout > 60000) throw new Error('waitFor requires a query and timeout between 0 and 60000 ms');
-        const deadline = performance.now() + timeout;
-        do {
-          let el;
-          try { el = this.resolve(query); } catch (_) {}
-          if (!el) {
-            const needle = String(query).toLocaleLowerCase();
-            el = Array.from(document.querySelectorAll('body *')).find(node =>
-              this.visible(node) && !['SCRIPT', 'STYLE', 'IFRAME'].includes(node.tagName) &&
-              (node.innerText || '').trim().toLocaleLowerCase().includes(needle));
-          }
-          if (el && this.visible(el)) return { matched: String(query), tag: el.tagName.toLowerCase() };
-          if (performance.now() >= deadline) break;
-          await this.wait(Math.min(100, Math.max(0, deadline - performance.now())));
-        } while (true);
-        throw new Error('Timed out waiting for: ' + query);
-      },
-      text(selector) {
-        const el = selector ? this.resolve(selector) : document.body;
-        return el ? (el.innerText || el.textContent || el.value || '').trim() : '';
-      }
-    };
-    """#
 
     init(session: BrowserSession, socketURL: URL) {
         self.session = session
@@ -317,7 +157,10 @@ final class AgentBridgeServer {
             do {
                 request = try JSONDecoder().decode(AgentRequest.self, from: data)
             } catch {
-                Self.writeResponse(AgentResponse(ok: false, error: L10n.text("请求格式无效：%@", String(describing: error))), to: clientFD)
+                let message = AgentRequest.unknownAction(in: data).map {
+                    "Unknown action \($0): this environment runs an older Safarier than the command. Restart the environment."
+                } ?? L10n.text("请求格式无效：%@", String(describing: error))
+                Self.writeResponse(AgentResponse(ok: false, error: message), to: clientFD)
                 close(clientFD)
                 return
             }
@@ -354,7 +197,7 @@ final class AgentBridgeServer {
                 return try await handleOpen(request)
             case .snapshot:
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let snapshot = try await captureSnapshot(in: controller.webView)
+                let snapshot = try await page(of: controller).snapshot()
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
@@ -367,16 +210,14 @@ final class AgentBridgeServer {
                     return AgentResponse(ok: false, error: L10n.text("click 缺少目标选择器或引用号（如 e1）"))
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let summary = try await runJavaScript(
-                    script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.click(target));",
-                    arguments: ["target": target],
-                    webView: controller.webView
-                )
+                let page = self.page(of: controller)
+                let place = try await page.place(target, frame: request.frame)
+                let summary = try await page.helper("safarier.click(target)", ["target": target], in: place.frame)
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
                     profileName: session.profile.name,
-                    message: "clicked \(target)",
+                    message: "clicked \(place.label)",
                     evalResultJSON: summary
                 )
             case .fill:
@@ -385,16 +226,14 @@ final class AgentBridgeServer {
                 }
                 let value = request.value ?? ""
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let summary = try await runJavaScript(
-                    script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.fill(target, value));",
-                    arguments: ["target": target, "value": value],
-                    webView: controller.webView
-                )
+                let page = self.page(of: controller)
+                let place = try await page.place(target, frame: request.frame)
+                let summary = try await page.helper("safarier.fill(target, value)", ["target": target, "value": value], in: place.frame)
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
                     profileName: session.profile.name,
-                    message: "filled \(target)",
+                    message: "filled \(place.label)",
                     evalResultJSON: summary
                 )
             case .type, .wait:
@@ -402,11 +241,14 @@ final class AgentBridgeServer {
                     return AgentResponse(ok: false, error: "Missing target")
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let method = request.action == .type ? "type(target, value, delay)" : "waitFor(target, timeout)"
-                let summary = try await runJavaScript(
-                    script: "\(Self.bootstrapJS)\nreturn JSON.stringify(await window.safarier.\(method));",
-                    arguments: ["target": target, "value": request.value ?? "", "delay": request.delayMs ?? 30, "timeout": request.timeoutMs ?? 10000],
-                    webView: controller.webView
+                let page = self.page(of: controller)
+                if request.action == .wait {
+                    return AgentResponse(ok: true, evalResultJSON: try await page.wait(for: target, frame: request.frame, milliseconds: request.timeoutMs ?? 10000))
+                }
+                let place = try await page.place(target, frame: request.frame)
+                let summary = try await page.helper(
+                    "safarier.type(target, value, delay)",
+                    ["target": target, "value": request.value ?? "", "delay": request.delayMs ?? 30], in: place.frame
                 )
                 return AgentResponse(ok: true, evalResultJSON: summary)
             case .clickXY:
@@ -426,7 +268,7 @@ final class AgentBridgeServer {
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let pageWorld = request.action == .evalPage
-                let bootstrap = pageWorld ? "" : Self.bootstrapJS + "\nconst safarier = window.safarier;"
+                let bootstrap = pageWorld ? "" : AgentPageScript.helpers + "\nconst safarier = window.safarier;"
                 let wrapped = """
                 \(bootstrap)
                 const __result = await (async () => {
@@ -434,10 +276,9 @@ final class AgentBridgeServer {
                 })();
                 return JSON.stringify(__result === undefined ? null : __result);
                 """
-                let jsonString = try await runJavaScript(
-                    script: wrapped, arguments: [:], webView: controller.webView,
-                    contentWorld: pageWorld ? .page : nil
-                )
+                let page = self.page(of: controller)
+                let place = try await page.place("", frame: request.frame ?? "main")
+                let jsonString = try await page.run(wrapped, in: place.frame, world: pageWorld ? .page : .defaultClient)
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
@@ -535,13 +376,20 @@ final class AgentBridgeServer {
         }
     }
 
+    private func page(of controller: BrowserWindowController) -> AgentPage {
+        let names = frameNames.object(forKey: controller) ?? AgentFrameNames()
+        frameNames.setObject(names, forKey: controller)
+        return AgentPage(controller: controller, names: names)
+    }
+
     private func makeTabsResponse(message: String? = nil) -> AgentResponse {
         AgentResponse(
             ok: true,
             profileID: session.profile.id.uuidString,
             profileName: session.profile.name,
             message: message,
-            tabs: collectTabInfos()
+            tabs: collectTabInfos(),
+            protocolVersion: AgentRequest.currentProtocol
         )
     }
 
@@ -658,42 +506,6 @@ final class AgentBridgeServer {
             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0
         ) {
             recipient.mouseUp(with: upEvent)
-        }
-    }
-
-    private func captureSnapshot(in webView: WKWebView) async throws -> AgentSnapshotPayload {
-        let jsonString = try await runJavaScript(
-            script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.snapshot());",
-            arguments: [:],
-            webView: webView
-        )
-        guard let data = jsonString.data(using: .utf8) else {
-            throw NSError(domain: "SafarierAgent", code: 500, userInfo: [NSLocalizedDescriptionKey: L10n.text("无法解码 snapshot JSON")])
-        }
-        return try JSONDecoder().decode(AgentSnapshotPayload.self, from: data)
-    }
-
-    private func runJavaScript(
-        script: String, arguments: [String: Any], webView: WKWebView,
-        contentWorld: WKContentWorld? = nil
-    ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: contentWorld ?? .defaultClient) { result in
-                switch result {
-                case .success(let value):
-                    if let string = value as? String {
-                        continuation.resume(returning: string)
-                    } else if JSONSerialization.isValidJSONObject(value),
-                              let data = try? JSONSerialization.data(withJSONObject: value),
-                              let encoded = String(data: data, encoding: .utf8) {
-                        continuation.resume(returning: encoded)
-                    } else {
-                        continuation.resume(returning: String(describing: value))
-                    }
-                case .failure(let error):
-                    continuation.resume(throwing: error)
-                }
-            }
         }
     }
 

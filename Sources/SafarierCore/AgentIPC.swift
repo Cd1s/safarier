@@ -36,6 +36,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     public var y: Double?
     public var delayMs: Double?
     public var timeoutMs: Double?
+    /// Name of an embedded frame from a snapshot (`f2`), or `main`.
+    public var frame: String?
 
     public init(
         action: AgentCommandAction,
@@ -49,7 +51,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         x: Double? = nil,
         y: Double? = nil,
         delayMs: Double? = nil,
-        timeoutMs: Double? = nil
+        timeoutMs: Double? = nil,
+        frame: String? = nil
     ) {
         self.action = action
         self.tab = tab
@@ -63,6 +66,26 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         self.y = y
         self.delayMs = delayMs
         self.timeoutMs = timeoutMs
+        self.frame = frame
+    }
+}
+
+/// The app and the command can have different versions: an environment keeps running the old app after an update.
+/// Unknown response fields are ignored on both sides, but an old app would also ignore a request field it does not know, and
+/// then act on the wrong element. So a request that needs something newer is only sent after a look at the app's version.
+extension AgentRequest {
+    /// 1: apps that do not report a version. 2: frames.
+    public static let currentProtocol = 2
+
+    public var requiredProtocol: Int {
+        frame != nil ? 2 : 1
+    }
+
+    /// The name of the action, if that is what makes a request unreadable.
+    public static func unknownAction(in data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let action = object["action"] as? String, AgentCommandAction(rawValue: action) == nil else { return nil }
+        return String(action.prefix(40))
     }
 }
 
@@ -94,10 +117,13 @@ public struct AgentElementRef: Codable, Equatable, Sendable {
     public var checked: Bool?
     public var disabled: Bool?
     public var inViewport: Bool?
+    /// The embedded frame that contains the element; nil in the main frame.
+    public var frame: String?
 
     public init(ref: String, tag: String, type: String? = nil, label: String,
                 x: Double? = nil, y: Double? = nil, width: Double? = nil, height: Double? = nil,
-                value: String? = nil, checked: Bool? = nil, disabled: Bool? = nil, inViewport: Bool? = nil) {
+                value: String? = nil, checked: Bool? = nil, disabled: Bool? = nil, inViewport: Bool? = nil,
+                frame: String? = nil) {
         self.ref = ref
         self.tag = tag
         self.type = type
@@ -110,6 +136,22 @@ public struct AgentElementRef: Codable, Equatable, Sendable {
         self.checked = checked
         self.disabled = disabled
         self.inViewport = inViewport
+        self.frame = frame
+    }
+}
+
+public struct AgentFrameInfo: Codable, Equatable, Sendable {
+    public var name: String
+    public var url: String?
+    public var title: String?
+    /// Reference of the element that shows the frame; nil when it could not be told apart from others.
+    public var element: String?
+
+    public init(name: String, url: String? = nil, title: String? = nil, element: String? = nil) {
+        self.name = name
+        self.url = url
+        self.title = title
+        self.element = element
     }
 }
 
@@ -119,13 +161,15 @@ public struct AgentSnapshotPayload: Codable, Equatable, Sendable {
     public var textSummary: String
     public var elements: [AgentElementRef]
     public var formatted: String
+    public var frames: [AgentFrameInfo]?
 
-    public init(title: String, url: String, textSummary: String, elements: [AgentElementRef], formatted: String) {
+    public init(title: String, url: String, textSummary: String, elements: [AgentElementRef], formatted: String, frames: [AgentFrameInfo]? = nil) {
         self.title = title
         self.url = url
         self.textSummary = textSummary
         self.elements = elements
         self.formatted = formatted
+        self.frames = frames
     }
 }
 
@@ -139,6 +183,8 @@ public struct AgentResponse: Codable, Equatable, Sendable {
     public var snapshot: AgentSnapshotPayload?
     public var evalResultJSON: String?
     public var screenshotPath: String?
+    /// Reported with the tab list.
+    public var protocolVersion: Int?
 
     public init(
         ok: Bool,
@@ -149,7 +195,8 @@ public struct AgentResponse: Codable, Equatable, Sendable {
         tabs: [AgentTabInfo]? = nil,
         snapshot: AgentSnapshotPayload? = nil,
         evalResultJSON: String? = nil,
-        screenshotPath: String? = nil
+        screenshotPath: String? = nil,
+        protocolVersion: Int? = nil
     ) {
         self.ok = ok
         self.profileID = profileID
@@ -160,6 +207,7 @@ public struct AgentResponse: Codable, Equatable, Sendable {
         self.snapshot = snapshot
         self.evalResultJSON = evalResultJSON
         self.screenshotPath = screenshotPath
+        self.protocolVersion = protocolVersion
     }
 }
 
@@ -281,6 +329,15 @@ public enum AgentIPCClient {
             throw AgentIPCError.readTimeout
         }
         return try result.get()
+    }
+
+    /// Fails when the running app is too old for `request`, instead of letting it act on something else.
+    public static func checkSupport(for request: AgentRequest, at socketURL: URL) throws {
+        guard request.requiredProtocol > 1 else { return }
+        let status = try send(AgentRequest(action: .status), to: socketURL)
+        guard (status.protocolVersion ?? 1) >= request.requiredProtocol else {
+            throw AgentIPCError.remoteError(L10n.text("这个环境仍在运行旧版 Safarier，不支持此命令；请关闭环境后重新打开。"))
+        }
     }
 
     /// 等待指定环境的 Socket 就绪并返回 `status` 响应。
@@ -424,6 +481,18 @@ public enum AgentSkillGuide {
        Use an OTP supplied by the user or an authorized test fixture. `type` follows the active element on each character, including auto-advancing single-character inputs. `fill` uses native value setters and beforeinput/input/change events; `beforeinput` cancellation is honored. Site-specific controls may still need their own interaction flow.
     4. Re-snapshot and verify the result before a consequential action. A successful command means the interaction was dispatched, not that an account was created or a transaction completed.
 
+    ## Embedded frames
+
+    A snapshot covers the frames that can be seen, cross-origin ones included. Each has a heading `Frame f1 in [e4]`, and its elements have references such as `f1e2`; coordinates are those of the whole page and work with `click-xy`. A frame keeps its name as long as it exists.
+
+    ```sh
+    "$SF" agent fill "Test Space" f1e2 "Example Name"
+    "$SF" agent click "Test Space" 'button[type=submit]' --frame f1
+    "$SF" agent eval "Test Space" 'return location.href;' --frame f1
+    ```
+
+    `click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
+
     ## Batch execution
 
     ```sh
@@ -435,7 +504,7 @@ public enum AgentSkillGuide {
     '
     ```
 
-    Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. DOM operations are scoped to the top document; cross-origin frame DOM remains inaccessible. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` with `--timeout-ms` (maximum 60000) for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+    Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` with `--timeout-ms` (maximum 60000) for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
 
     Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
 
@@ -465,7 +534,7 @@ public enum AgentSkillGuide {
     "$SF" agent focus "Test Space" --tab 1
     ```
 
-    `click-xy <PROFILE> <X> <Y> [--hold-ms MS] [--tab N]` dispatches native AppKit mouse events to the visible web viewport, in CSS viewport pixels from its top-left corner (page zoom is accounted for). Use a fresh snapshot/screenshot; coordinates change after scrolling, zooming, resizing or navigation. It can target ordinary canvas controls and frame surfaces without reading frame DOM. The optional `--hold-ms MS` keeps the left mouse button down for 0–15000 milliseconds before releasing it (default: 0). Use it for ordinary press-and-hold controls; the CLI extends its response timeout by the hold duration. Direct IPC clients pass this duration in `AgentRequest.delayMs` and must allow enough response time. Native dispatch is not a guarantee that a site accepts an action.
+    `click-xy <PROFILE> <X> <Y> [--hold-ms MS] [--tab N]` dispatches native AppKit mouse events to the visible web viewport, in CSS viewport pixels from its top-left corner (page zoom is accounted for). Use a fresh snapshot/screenshot; coordinates change after scrolling, zooming, resizing or navigation. It also reaches canvas controls and content in frames. The optional `--hold-ms MS` keeps the left mouse button down for 0–15000 milliseconds before releasing it (default: 0). Use it for ordinary press-and-hold controls; the CLI extends its response timeout by the hold duration. Direct IPC clients pass this duration in `AgentRequest.delayMs` and must allow enough response time. Native dispatch is not a guarantee that a site accepts an action.
 
     If a CAPTCHA, passkey confirmation, consent prompt or other human-verification step appears, use `focus`, ask the user to complete it, then inspect the result. Do not solve or bypass CAPTCHA challenges, impersonate a human, or promise an undetectable browser. Profile isolation and Skill availability do not grant permission for external actions.
 

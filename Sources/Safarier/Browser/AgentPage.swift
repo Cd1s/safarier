@@ -1,0 +1,343 @@
+import AppKit
+import WebKit
+import SafarierCore
+import SafarierWebKit
+
+/// An error whose text goes to the agent as it is.
+struct AgentPageError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+/// The names (`f1`, `f2`, …) of the frames of one tab. A frame keeps its name as long as it exists.
+@MainActor
+final class AgentFrameNames {
+    private var handles: [Int: NSObject] = [:]
+
+    func update(_ frames: [WebPageFrame]) {
+        let current = frames.filter { $0.parent != nil }.map(\.handle)
+        handles = handles.filter { _, handle in current.contains { $0.isEqual(handle) } }
+        for handle in current where number(of: handle) == nil {
+            var number = 1
+            while handles[number] != nil { number += 1 }
+            handles[number] = handle
+        }
+    }
+
+    func name(of frame: WebPageFrame) -> String? {
+        frame.parent == nil ? nil : number(of: frame.handle).map { "f\($0)" }
+    }
+
+    private func number(of handle: NSObject) -> Int? {
+        handles.first { $0.value.isEqual(handle) }?.key
+    }
+}
+
+/// What an agent command does in the page of one tab, in the main frame and in embedded ones.
+@MainActor
+struct AgentPage {
+    let controller: BrowserWindowController
+    let names: AgentFrameNames
+
+    private var webView: WKWebView { controller.webView }
+
+    /// A place to run a script: a frame (nil is the main one) and the target as the helpers in that frame know it.
+    struct Place {
+        var frame: WebPageFrame?
+        var name: String?
+        var target: String
+
+        /// The target as the agent wrote it, with the frame when a search found it there.
+        var label: String { name.map { target.hasPrefix($0) ? target : "\(target) in frame \($0)" } ?? target }
+    }
+
+    // MARK: - Scripts
+
+    /// `limit` is for scripts that only look at the page: a frame that hangs must not hold up the others.
+    func run(
+        _ script: String, _ arguments: [String: Any] = [:], in frame: WebPageFrame? = nil,
+        world: WKContentWorld = .defaultClient, limit: TimeInterval? = nil
+    ) async throws -> String {
+        try await firstResult(limit: limit) { finish in
+            webView.callAsyncJavaScript(script, arguments: arguments, in: frame?.info, in: world) { result in
+                finish(result.mapError(Self.describe).map(Self.text))
+            }
+        }
+    }
+
+    /// Runs one expression that uses the helpers, and returns its value as JSON.
+    func helper(_ expression: String, _ arguments: [String: Any] = [:], in frame: WebPageFrame? = nil, limit: TimeInterval? = nil) async throws -> String {
+        try await run("\(AgentPageScript.helpers)\nreturn JSON.stringify(await (\(expression)) ?? null);", arguments, in: frame, limit: limit)
+    }
+
+    nonisolated private static func text(_ value: Any) -> String {
+        if let string = value as? String { return string }
+        if JSONSerialization.isValidJSONObject(value), let data = try? JSONSerialization.data(withJSONObject: value) {
+            return String(decoding: data, as: UTF8.self)
+        }
+        return String(describing: value)
+    }
+
+    /// WebKit's own text is only "A JavaScript exception occurred"; the reason is in the user info.
+    nonisolated private static func describe(_ error: Error) -> Error {
+        if let message = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String {
+            return AgentPageError(message.hasPrefix("Error: ") ? String(message.dropFirst(7)) : message)
+        }
+        if (error as? WKError)?.code == .javaScriptInvalidFrameTarget {
+            return AgentPageError("The frame is no longer in the page; take a new snapshot")
+        }
+        return error
+    }
+
+    /// Waits for `start` to report, or for the time limit. Later reports are ignored.
+    private func firstResult<T>(limit: TimeInterval?, _ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
+        let once = Once<T>()
+        let watcher = Task { @MainActor in
+            guard let limit else { return }
+            try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
+            once.finish(.failure(AgentPageError("The page did not answer within \(Int(limit)) seconds")))
+        }
+        defer { watcher.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            once.continuation = continuation
+            start { once.finish($0) }
+        }
+    }
+
+    @MainActor
+    private final class Once<T> {
+        var continuation: CheckedContinuation<T, Error>?
+
+        func finish(_ result: Result<T, Error>) {
+            continuation?.resume(with: result)
+            continuation = nil
+        }
+    }
+
+    // MARK: - Frames
+
+    /// All frames, the main one first; nil when this WebKit cannot list them.
+    func frames() async throws -> [WebPageFrame]? {
+        let list: [WebPageFrame]? = try await firstResult(limit: 3) { finish in
+            WebPageFrames.list(in: webView) { finish(.success($0)) }
+        }
+        if let list { names.update(list) }
+        return list
+    }
+
+    private func frame(named name: String) async throws -> WebPageFrame {
+        guard let frames = try await frames() else {
+            throw AgentPageError("This version of macOS does not let Safarier look into frames")
+        }
+        guard let frame = frames.first(where: { names.name(of: $0) == name }) else {
+            throw AgentPageError("Frame \(name) is no longer in the page; take a new snapshot")
+        }
+        return frame
+    }
+
+    /// `f2e5` and `--frame f2` name the frame. A selector without a frame means the main frame, or else the only other
+    /// frame that has a match: acting on one of several would be a guess.
+    func place(_ target: String, frame requested: String?) async throws -> Place {
+        let requested = requested.flatMap { $0.isEmpty ? nil : $0 }
+        let named = Self.frameName(inReference: target)
+        if let named, let requested, named != requested {
+            throw AgentPageError("\(target) is not in frame \(requested)")
+        }
+        if let name = named ?? requested, name != "main" {
+            return Place(frame: try await frame(named: name), name: name, target: target)
+        }
+        let main = Place(frame: nil, name: nil, target: target)
+        if requested == "main" || Self.isReference(target) { return main }
+        if try await has(target, in: nil) { return main }
+        var matches: [Place] = []
+        for frame in try await frames() ?? [] where frame.parent != nil {
+            if (try? await has(target, in: frame)) == true { matches.append(Place(frame: frame, name: names.name(of: frame), target: target)) }
+        }
+        if matches.count > 1 {
+            throw AgentPageError("\(target) matches in several frames (\(matches.compactMap(\.name).joined(separator: ", "))); choose one with --frame")
+        }
+        return matches.first ?? main
+    }
+
+    private func has(_ target: String, in frame: WebPageFrame?) async throws -> Bool {
+        try await helper("safarier.has(target)", ["target": target], in: frame, limit: 3) == "true"
+    }
+
+    static func isReference(_ target: String) -> Bool {
+        target.trimmingCharacters(in: .whitespaces).range(of: #"^(\[(ref=)?(f\d+)?e\d+\]|(f\d+)?e\d+)$"#, options: .regularExpression) != nil
+    }
+
+    static func frameName(inReference target: String) -> String? {
+        guard isReference(target), let range = target.range(of: #"f\d+(?=e\d)"#, options: .regularExpression) else { return nil }
+        return String(target[range])
+    }
+
+    // MARK: - Snapshot
+
+    private struct FrameIdentity: Decodable {
+        var index: Int
+        var width: Double
+        var height: Double
+    }
+
+    /// Where a frame lies in the viewport of the page; `clip` is the part that can be seen (left, top, right, bottom).
+    private struct FrameView: Codable {
+        var x: Double
+        var y: Double
+        var scaleX: Double
+        var scaleY: Double
+        var clip: [Double]
+    }
+
+    private struct FramePlacement: Decodable {
+        var ref: String
+        var index: Int
+        var width: Double
+        var height: Double
+        var view: FrameView?
+    }
+
+    private struct FrameSnapshot: Decodable {
+        var title: String
+        var url: String
+        var textSummary: String
+        var elements: [AgentElementRef]
+        var lines: [String]
+        var frames: [FramePlacement]
+    }
+
+    /// A page with more frames than this gets a note; hidden frames do not count.
+    private static let maximumFrames = 40
+
+    func snapshot() async throws -> AgentSnapshotPayload {
+        let frames = try await frames() ?? []
+        let main = try decode(FrameSnapshot.self, try await helper("safarier.snapshot()"))
+        var payload = AgentSnapshotPayload(title: main.title, url: main.url, textSummary: main.textSummary, elements: main.elements, formatted: "")
+        var identities: [Int: FrameIdentity] = [:]
+        for index in frames.indices.dropFirst() {
+            identities[index] = try? decode(FrameIdentity.self, try await helper("safarier.identify()", in: frames[index], limit: 3))
+        }
+
+        var sections: [String] = []
+        var infos: [AgentFrameInfo] = []
+        var lines = [main.lines]
+        // Parents come first, so the place of a frame is known before its children need it.
+        var done: [(index: Int, snapshot: FrameSnapshot, section: Int)] = [(0, main, 0)]
+        var next = 0
+        while next < done.count {
+            let parent = done[next]
+            next += 1
+            let children = frames.indices.filter { frames[$0].parent == parent.index }
+            for (child, placement) in Self.match(children, identities, parent.snapshot.frames) {
+                guard let name = names.name(of: frames[child]) else { continue }
+                guard infos.count < Self.maximumFrames else {
+                    sections.append("More frames are not listed; name one with --frame.")
+                    next = done.count
+                    break
+                }
+                var info = AgentFrameInfo(name: name, element: placement?.ref)
+                if let ref = placement?.ref, let line = parent.snapshot.lines.firstIndex(where: { $0.hasPrefix("[\(ref)]") }) {
+                    lines[parent.section][line] += " frame=\(name)"
+                }
+                let view: Any = placement?.view.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) } ?? NSNull()
+                do {
+                    let snapshot = try decode(FrameSnapshot.self, try await helper(
+                        "safarier.snapshot(options)", ["options": ["frame": name, "view": view] as [String: Any]], in: frames[child], limit: 3
+                    ))
+                    info.title = snapshot.title
+                    info.url = snapshot.url
+                    payload.elements += snapshot.elements
+                    sections.append(Self.heading(info, text: snapshot.textSummary))
+                    lines.append(snapshot.lines)
+                    done.append((child, snapshot, lines.count - 1))
+                } catch {
+                    sections.append("Frame \(name): \(error.localizedDescription)")
+                    lines.append([])
+                }
+                infos.append(info)
+            }
+        }
+        payload.frames = infos.isEmpty ? nil : infos
+        payload.formatted = "Title: \(main.title)\nURL: \(main.url)" + (main.textSummary.isEmpty ? "" : "\nText: \(main.textSummary)")
+            + "\nElements:\n" + (lines[0].isEmpty ? "(none)" : lines[0].joined(separator: "\n"))
+        for (index, section) in sections.enumerated() {
+            payload.formatted += "\n\n" + section
+            if lines.indices.contains(index + 1), !lines[index + 1].isEmpty { payload.formatted += "\n" + lines[index + 1].joined(separator: "\n") }
+        }
+        return payload
+    }
+
+    private static func heading(_ info: AgentFrameInfo, text: String) -> String {
+        var heading = "Frame \(info.name)"
+        if let element = info.element { heading += " in [\(element)]" } else { heading += " (position unknown: use references, not coordinates)" }
+        if let title = info.title, !title.isEmpty { heading += "\nTitle: \(title)" }
+        if let url = info.url { heading += "\nURL: \(url)" }
+        return heading + (text.isEmpty ? "" : "\nText: \(text)")
+    }
+
+    /// Pairs frames with the elements that show them. `window.frames` does not list a frame inside a shadow tree, so those
+    /// are paired by size, and only if that is unambiguous: a wrong pair would give wrong coordinates.
+    /// Frames that cannot be seen are left out.
+    private static func match(_ children: [Int], _ identities: [Int: FrameIdentity], _ placements: [FramePlacement]) -> [(Int, FramePlacement?)] {
+        children.compactMap { child in
+            guard let identity = identities[child] else {
+                // It did not answer: list it, so that the agent knows something is there.
+                return placements.count == children.count ? (child, nil) : nil
+            }
+            guard identity.width > 1, identity.height > 1 else { return nil }
+            if identity.index >= 0 {
+                return placements.first { $0.index == identity.index }.map { (child, $0) }
+            }
+            func fits(_ placement: FramePlacement) -> Bool {
+                placement.index < 0 && abs(placement.width - identity.width) <= 1 && abs(placement.height - identity.height) <= 1
+            }
+            let twins = children.filter { other in
+                identities[other].map { $0.index < 0 && abs($0.width - identity.width) <= 1 && abs($0.height - identity.height) <= 1 } ?? false
+            }
+            let candidates = placements.filter(fits)
+            return (child, twins.count == 1 && candidates.count == 1 ? candidates[0] : nil)
+        }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        try JSONDecoder().decode(type, from: Data(json.utf8))
+    }
+
+    // MARK: - Waiting
+
+    /// Looks again and again from here, not inside one long script: a script ends when its frame navigates.
+    func wait(for target: String, frame requested: String?, milliseconds: Double) async throws -> String {
+        guard milliseconds.isFinite, (0...60000).contains(milliseconds) else {
+            throw AgentPageError("The time limit must be between 0 and 60000 milliseconds")
+        }
+        let deadline = Date().addingTimeInterval(milliseconds / 1000)
+        var lastError: Error?
+        while true {
+            do {
+                if let found = try await probe(target, frame: requested) { return found }
+                lastError = nil
+            } catch {
+                // A page that is being replaced cannot answer; the next one can.
+                lastError = error
+            }
+            if Date() >= deadline { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw AgentPageError("Timed out waiting for: \(target)" + (lastError.map { " (\($0.localizedDescription))" } ?? ""))
+    }
+
+    private func probe(_ target: String, frame requested: String?) async throws -> String? {
+        func look(in frame: WebPageFrame?) async throws -> String? {
+            let found = try await helper("safarier.probe(target)", ["target": target], in: frame, limit: 3)
+            return found == "null" ? nil : found
+        }
+        if requested != nil || Self.isReference(target) {
+            return try await look(in: try await place(target, frame: requested).frame)
+        }
+        if let found = try await look(in: nil) { return found }
+        for frame in try await frames() ?? [] where frame.parent != nil {
+            if let found = try? await look(in: frame) { return found }
+        }
+        return nil
+    }
+}

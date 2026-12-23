@@ -32,6 +32,18 @@ In interactive shells, `alias safarier='/Applications/Safarier.app/Contents/MacO
    Use an OTP supplied by the user or an authorized test fixture. `type` follows the active element on each character, including auto-advancing single-character inputs. `fill` uses native value setters and beforeinput/input/change events; `beforeinput` cancellation is honored. Site-specific controls may still need their own interaction flow.
 4. Re-snapshot and verify the result before a consequential action. A successful command means the interaction was dispatched, not that an account was created or a transaction completed.
 
+## Embedded frames
+
+A snapshot covers the frames that can be seen, cross-origin ones included. Each has a heading `Frame f1 in [e4]`, and its elements have references such as `f1e2`; coordinates are those of the whole page and work with `click-xy`. A frame keeps its name as long as it exists.
+
+```sh
+"$SF" agent fill "Test Space" f1e2 "Example Name"
+"$SF" agent click "Test Space" 'button[type=submit]' --frame f1
+"$SF" agent eval "Test Space" 'return location.href;' --frame f1
+```
+
+`click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
+
 ## Batch execution
 
 ```sh
@@ -43,7 +55,7 @@ In interactive shells, `alias safarier='/Applications/Safarier.app/Contents/MacO
 '
 ```
 
-Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. DOM operations are scoped to the top document; cross-origin frame DOM remains inaccessible. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` with `--timeout-ms` (maximum 60000) for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` with `--timeout-ms` (maximum 60000) for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
 
 Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
 
@@ -73,7 +85,7 @@ Targets accept `e1`, `[e1]`, `[ref=e1]` or CSS selectors. DOM helper events are 
 "$SF" agent focus "Test Space" --tab 1
 ```
 
-`click-xy <PROFILE> <X> <Y> [--hold-ms MS] [--tab N]` dispatches native AppKit mouse events to the visible web viewport, in CSS viewport pixels from its top-left corner (page zoom is accounted for). Use a fresh snapshot/screenshot; coordinates change after scrolling, zooming, resizing or navigation. It can target ordinary canvas controls and frame surfaces without reading frame DOM. The optional `--hold-ms MS` keeps the left mouse button down for 0–15000 milliseconds before releasing it (default: 0). Use it for ordinary press-and-hold controls; the CLI extends its response timeout by the hold duration. Direct IPC clients pass this duration in `AgentRequest.delayMs` and must allow enough response time. Native dispatch is not a guarantee that a site accepts an action.
+`click-xy <PROFILE> <X> <Y> [--hold-ms MS] [--tab N]` dispatches native AppKit mouse events to the visible web viewport, in CSS viewport pixels from its top-left corner (page zoom is accounted for). Use a fresh snapshot/screenshot; coordinates change after scrolling, zooming, resizing or navigation. It also reaches canvas controls and content in frames. The optional `--hold-ms MS` keeps the left mouse button down for 0–15000 milliseconds before releasing it (default: 0). Use it for ordinary press-and-hold controls; the CLI extends its response timeout by the hold duration. Direct IPC clients pass this duration in `AgentRequest.delayMs` and must allow enough response time. Native dispatch is not a guarantee that a site accepts an action.
 
 If a CAPTCHA, passkey confirmation, consent prompt or other human-verification step appears, use `focus`, ask the user to complete it, then inspect the result. Do not solve or bypass CAPTCHA challenges, impersonate a human, or promise an undetectable browser. Profile isolation and Skill availability do not grant permission for external actions.
 

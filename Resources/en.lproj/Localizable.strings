@@ -69,6 +69,8 @@
 "AI Agent 接入…" = "AI Agent Setup…";
 "Agent 消息超过 8 MiB 限制" = "Agent message exceeds the 8 MiB limit";
 "Agent 请求执行失败" = "Agent request failed";
+"agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。" = "agent click/fill/type/wait/eval accept --frame NAME to work in an embedded frame from the snapshot (such as f1; main is the main frame).";
+"这个环境仍在运行旧版 Safarier，不支持此命令；请关闭环境后重新打开。" = "This profile is still running an older Safarier version that does not support this command. Close the profile and open it again.";
 "Agent 返回了空响应" = "The agent returned an empty response";
 "Apple Pay 银行卡状态披露" = "Apple Pay card status disclosure";
 "Canvas / WebGL / Audio 动态噪声已启用" = "Canvas / WebGL / Audio noise enabled";

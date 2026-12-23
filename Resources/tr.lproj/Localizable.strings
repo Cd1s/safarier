@@ -66,6 +66,8 @@
 "AI Agent 接入…" = "Yapay Zeka Ajan Kurulumu…";
 "Agent 消息超过 8 MiB 限制" = "Ajan mesajı 8 MiB sınırını aşıyor";
 "Agent 请求执行失败" = "Ajan isteği başarısız oldu";
+"agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。" = "agent click/fill/type/wait/eval, anlık görüntüdeki gömülü bir çerçevede çalışmak için --frame NAME kabul eder (örneğin f1; main ana çerçevedir).";
+"这个环境仍在运行旧版 Safarier，不支持此命令；请关闭环境后重新打开。" = "Bu ortam hâlâ bu komutu desteklemeyen eski bir Safarier sürümünü çalıştırıyor. Ortamı kapatıp yeniden açın.";
 "Agent 返回了空响应" = "Ajan boş yanıt döndürdü";
 "Apple Pay 银行卡状态披露" = "Apple Pay kart durumu bildirimi";
 "Canvas / WebGL / Audio 动态噪声已启用" = "Canvas / WebGL / Audio gürültüsü etkin";

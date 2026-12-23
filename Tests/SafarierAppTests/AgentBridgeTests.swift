@@ -280,7 +280,8 @@ final class AgentBridgeTests: XCTestCase {
         <div contenteditable="true">Edit</div><input type="hidden" value="hidden">
         """)
         let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
-        XCTAssertEqual(snapshot.elements.count, 5)
+        XCTAssertEqual(snapshot.elements.filter { $0.frame == nil }.count, 5)
+        XCTAssertEqual(snapshot.elements.first { $0.frame != nil }?.label, "Frame")
         XCTAssertEqual(snapshot.elements.first?.value, "[redacted]")
         XCTAssertFalse(snapshot.formatted.contains("secret-not-for-snapshots"))
         XCTAssertEqual(snapshot.elements[1].checked, true)
@@ -412,6 +413,118 @@ final class AgentBridgeTests: XCTestCase {
         let snapshot = try XCTUnwrap(response.snapshot)
         XCTAssertEqual(snapshot.title, "Deferred Ready")
         XCTAssertTrue(snapshot.elements.contains { $0.tag == "button" && $0.label == "Wake" })
+    }
+
+    // MARK: - Frames
+
+    /// A page inside a page. `sandbox` gives it an origin of its own, so the page around it cannot touch its document.
+    private func frame(_ html: String, id: String = "", style: String) -> String {
+        let content = html.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+        return "<iframe id='\(id)' sandbox='allow-scripts' style='\(style)' srcdoc=\"<!doctype html>\(content)\"></iframe>"
+    }
+
+    private func failure(_ request: AgentRequest) throws -> String {
+        let response = try AgentIPCClient.send(request, to: workspace.agentSocketURL(for: profile.id))
+        XCTAssertFalse(response.ok, "must fail")
+        return response.error ?? ""
+    }
+
+    func testNestedCrossOriginFramesAreReadAndOperated() throws {
+        let inner = """
+        <style>body{margin:0}</style>
+        <button id="deep" style="position:absolute;left:10px;top:15px;width:80px;height:30px" onclick="this.textContent='trusted '+event.isTrusted">Deep</button>
+        """
+        let outer = """
+        <style>body{margin:0;height:2000px}</style><title>Outer</title>
+        <input id="name" placeholder="Name" style="position:absolute;top:310px"><p id="echo"></p>
+        \(frame(inner, style: "position:absolute;left:30px;top:400px;width:200px;height:100px"))
+        <script>document.querySelector('#name').oninput = e => { document.querySelector('#echo').textContent = 'Hello ' + e.target.value; }; scrollTo(0, 300);</script>
+        """
+        _ = try loadFixture("<button>Main</button>" + frame(outer, style: "position:absolute;left:60px;top:80px;width:300px;height:250px;border:3px solid;padding:4px"))
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.map(\.ref), ["e1", "e2", "f1e1", "f1e2", "f2e1"], snapshot.formatted)
+        XCTAssertEqual(snapshot.frames?.map(\.name), ["f1", "f2"])
+        XCTAssertEqual(snapshot.frames?.map(\.element), ["e2", "f1e2"])
+        XCTAssertEqual(snapshot.frames?.first?.title, "Outer")
+        XCTAssertTrue(snapshot.formatted.contains("Frame f1 in [e2]"), snapshot.formatted)
+
+        // Border and padding of the outer frame, its scroll position, and the default border of the inner one.
+        let deep = try XCTUnwrap(snapshot.elements.last)
+        XCTAssertEqual(deep.frame, "f2")
+        XCTAssertEqual(deep.inViewport, true)
+        XCTAssertEqual(try XCTUnwrap(deep.x), 60 + 3 + 4 + 30 + 2 + 50, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(deep.y), 80 + 3 + 4 + 100 + 2 + 30, accuracy: 1)
+        _ = try send(AgentRequest(action: .clickXY, x: deep.x, y: deep.y))
+        _ = try send(AgentRequest(action: .wait, target: "trusted true", timeoutMs: 3000))
+        _ = try send(AgentRequest(action: .click, target: "f2e1"))
+        _ = try send(AgentRequest(action: .wait, target: "trusted false", timeoutMs: 3000, frame: "f2"))
+
+        XCTAssertEqual(try send(AgentRequest(action: .fill, target: "f1e1", value: "A")).message, "filled f1e1")
+        _ = try send(AgentRequest(action: .type, target: "#name", value: "da", delayMs: 0))
+        _ = try send(AgentRequest(action: .wait, target: "Hello Ada", timeoutMs: 3000))
+        let evaluated = try send(AgentRequest(action: .eval, script: "return [safarier.text('#echo'), typeof document.querySelector('#deep')?.id];", frame: "f1"))
+        XCTAssertEqual(evaluated.evalResultJSON, #"["Hello Ada","undefined"]"#)
+        XCTAssertEqual(try send(AgentRequest(action: .evalPage, script: "return typeof safarier;", frame: "f1")).evalResultJSON, #""undefined""#)
+    }
+
+    func testReferenceIntoAReplacedOrRemovedFrameFailsClearly() throws {
+        _ = try loadFixture(frame("<button>One</button>", id: "a", style: "width:200px;height:80px") + frame("<button>Two</button>", id: "b", style: "width:200px;height:80px"))
+        _ = try send(AgentRequest(action: .snapshot))
+        _ = try send(AgentRequest(action: .click, target: "f1e1"))
+        _ = try evaluate("document.querySelector('#a').srcdoc = '<button>Replaced</button>'; document.querySelector('#b').remove(); return {};")
+        _ = try send(AgentRequest(action: .wait, target: "Replaced", timeoutMs: 3000))
+        let replaced = try failure(AgentRequest(action: .click, target: "f1e1"))
+        XCTAssertTrue(replaced.contains("replaced after the snapshot"), replaced)
+        let removed = try failure(AgentRequest(action: .click, target: "f2e1"))
+        XCTAssertTrue(removed.contains("Frame f2 is no longer in the page"), removed)
+        // The frame that is still there keeps its name.
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.last?.ref, "f1e1")
+        XCTAssertEqual(snapshot.elements.last?.label, "Replaced")
+    }
+
+    func testSelectorInFramesIsNeverAGuess() throws {
+        _ = try loadFixture(
+            frame("<button class='x'>A</button><i id='only'>only</i>", style: "width:200px;height:80px") + frame("<button class='x'>B</button>", style: "width:200px;height:80px")
+        )
+        let ambiguous = try failure(AgentRequest(action: .click, target: ".x"))
+        XCTAssertTrue(ambiguous.contains("f1, f2"), ambiguous)
+        XCTAssertEqual(try send(AgentRequest(action: .click, target: ".x", frame: "f2")).message, "clicked .x in frame f2")
+        XCTAssertEqual(try send(AgentRequest(action: .click, target: "#only")).message, "clicked #only in frame f1")
+        let main = try failure(AgentRequest(action: .click, target: ".x", frame: "main"))
+        XCTAssertEqual(main, "Element not found: .x")
+        XCTAssertTrue(try failure(AgentRequest(action: .click, target: "f1e1", frame: "f2")).contains("not in frame f2"))
+    }
+
+    func testHiddenFramesAreLeftOutAndFramesInShadowTreesAreFound() throws {
+        _ = try loadFixture("""
+        \(frame("<button>Hidden</button>", style: "display:none"))
+        <div id="host" style="position:absolute;left:50px;top:40px"></div>
+        <script>
+        const inner = document.createElement('iframe');
+        inner.srcdoc = "<style>body{margin:0}</style><button style='width:60px;height:20px'>Shadow</button>";
+        inner.style = 'width:180px;height:70px;border:0';
+        document.querySelector('#host').attachShadow({mode: 'open'}).append(inner);
+        </script>
+        """)
+        spin(0.3)
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertFalse(snapshot.formatted.contains("Hidden"), snapshot.formatted)
+        let button = try XCTUnwrap(snapshot.elements.first { $0.label == "Shadow" }, snapshot.formatted)
+        XCTAssertNotNil(button.frame)
+        XCTAssertEqual(try send(AgentRequest(action: .click, target: button.ref)).message, "clicked \(button.ref)")
+    }
+
+    func testRequestsForNewerAppsAreRecognized() throws {
+        XCTAssertEqual(AgentRequest(action: .click, target: "e1").requiredProtocol, 1)
+        XCTAssertEqual(AgentRequest(action: .click, target: "e1", frame: "f1").requiredProtocol, 2, "an older app would click in the main frame")
+        XCTAssertEqual(try send(AgentRequest(action: .status)).protocolVersion, AgentRequest.currentProtocol)
+        XCTAssertNoThrow(try AgentIPCClient.checkSupport(for: AgentRequest(action: .click, frame: "f1"), at: workspace.agentSocketURL(for: profile.id)))
+        XCTAssertEqual(AgentRequest.unknownAction(in: Data(#"{"action":"fromTheFuture"}"#.utf8)), "fromTheFuture")
+        XCTAssertNil(AgentRequest.unknownAction(in: Data(#"{"action":"click"}"#.utf8)))
+        // What an app of version 1.7.0 answers.
+        let old = try JSONDecoder().decode(AgentResponse.self, from: Data(#"{"ok":true,"tabs":[{"index":1,"title":"T","url":"about:blank","isActive":true}]}"#.utf8))
+        XCTAssertNil(old.protocolVersion)
     }
 
 }

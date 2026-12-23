@@ -338,6 +338,18 @@ SFRCallStatus SFRCallWithDataCompletion(id target, NSString *selectorName, void 
     return SFRCallStatusOK;
 }
 
+SFRCallStatus SFRCallWithObjectCompletion(id target, NSString *selectorName, void (^completion)(id), NSString **detail) {
+    SEL sel = NULL;
+    SFRCallStatus status = SFRPrepare(target, selectorName, @encode(void), "@?", &sel, detail);
+    if (status != SFRCallStatusOK) return status;
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(target, sel, [completion copy]);
+    } @catch (NSException *exception) {
+        return SFRException(exception, detail);
+    }
+    return SFRCallStatusOK;
+}
+
 SFRCallStatus SFRNewInstance(NSString *className, id __autoreleasing *instance, NSString **detail) {
     Class cls = NSClassFromString(className);
     if (!cls) {

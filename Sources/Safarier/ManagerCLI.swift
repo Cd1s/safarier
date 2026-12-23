@@ -65,6 +65,7 @@ enum ManagerCLI {
            自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
     """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("profile create/update 的 --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。") + "\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE --page-world [--tab N]"
+        + "\n" + L10n.text("agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。")
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
@@ -615,7 +616,7 @@ enum ManagerCLI {
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: .click, tab: try parseTabOption(args), target: target)
+                request: AgentRequest(action: .click, tab: try parseTabOption(args), target: target, frame: args.value("--frame"))
             )
             print(response.message ?? "clicked \(target)")
             return 0
@@ -627,7 +628,7 @@ enum ManagerCLI {
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: .fill, tab: try parseTabOption(args), target: target, value: text)
+                request: AgentRequest(action: .fill, tab: try parseTabOption(args), target: target, value: text, frame: args.value("--frame"))
             )
             print(response.message ?? "filled \(target)")
             return 0
@@ -656,6 +657,7 @@ enum ManagerCLI {
                 request.delayMs = try numericOption(args, name: "--hold-ms", defaultValue: 0, range: 0...15000)
             default: break
             }
+            if subcommand == "type" || subcommand == "wait" { request.frame = args.value("--frame") }
             var timeout: TimeInterval = 15
             if request.action == .wait {
                 timeout = (request.timeoutMs ?? 10000) / 1000 + 5
@@ -676,7 +678,7 @@ enum ManagerCLI {
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: action, tab: try parseTabOption(args), script: code)
+                request: AgentRequest(action: action, tab: try parseTabOption(args), script: code, frame: args.value("--frame"))
             )
             print(response.evalResultJSON ?? "null")
             return 0
@@ -807,6 +809,7 @@ enum ManagerCLI {
 
     private static func sendAgentRequest(_ workspace: SafarierWorkspace, profile: Profile, request: AgentRequest, timeout: TimeInterval = 15) throws -> AgentResponse {
         let socketURL = workspace.agentSocketURL(for: profile.id)
+        try AgentIPCClient.checkSupport(for: request, at: socketURL)
         let response = try AgentIPCClient.send(request, to: socketURL, timeout: timeout)
         guard response.ok else {
             throw CLIError(response.error ?? L10n.text("Agent 请求执行失败"))

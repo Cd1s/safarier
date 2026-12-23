@@ -107,9 +107,21 @@ public enum BookmarkAddress {
     /// The host the connection goes to, in ASCII: `https://apple.com@example.com` is example.com, and a name with
     /// look-alike letters shows as `xn--…`.
     public static func realHost(of url: URL) -> String? {
-        guard let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty else { return nil }
+        // `host(percentEncoded:)` would turn `xn--…` back into the letters it stands for.
+        guard var host = encodedHost(url), !host.isEmpty else { return nil }
+        // `%D0%B0pple.com` reaches the same server as the name with that letter. Only letters are decoded: an encoded
+        // "/" or "@" must not make the host look shorter than it is.
+        if host.contains("%"), let decoded = host.removingPercentEncoding,
+           decoded.unicodeScalars.allSatisfy({ !$0.isASCII || CharacterSet.alphanumerics.contains($0) || $0 == "." || $0 == "-" }),
+           let again = URL(string: "https://\(decoded)/").flatMap(encodedHost), !again.contains("%") {
+            host = again
+        }
         guard let port = url.port else { return host }
         return host + ":\(port)"
+    }
+
+    private static func encodedHost(_ url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.encodedHost?.lowercased()
     }
 
     /// Equal for two spellings of one address: letter case of scheme and host, default port, empty path and `/`.

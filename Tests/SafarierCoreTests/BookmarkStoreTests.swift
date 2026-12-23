@@ -113,7 +113,12 @@ final class BookmarkTreeTests: XCTestCase {
         XCTAssertNotEqual(key("https://user@example.com/"), key("https://example.com/"))
         XCTAssertEqual(BookmarkAddress.realHost(of: URL(string: "https://apple.com@example.com:8443/apple.com")!), "example.com:8443")
         // The first letter is Cyrillic.
-        XCTAssertEqual(BookmarkAddress.realHost(of: URL(string: "https://\u{0430}pple.com/")!)?.hasPrefix("xn--"), true)
+        for address in ["https://\u{0430}pple.com/", "https://%D0%B0pple.com/", "https://xn--pple-43d.com/"] {
+            XCTAssertEqual(BookmarkAddress.realHost(of: URL(string: address)!), "xn--pple-43d.com", address)
+        }
+        if let url = URL(string: "https://apple.com%2Fx.example.com/") {
+            XCTAssertNotEqual(BookmarkAddress.realHost(of: url), "apple.com")
+        }
     }
 }
 

@@ -1,47 +1,48 @@
 #!/usr/bin/env python3
-"""Print the crashed thread of every xctest / Safarier crash report on this machine.
+"""Print the stack of a test process that was killed by a signal.
 
-CI runs this after a failed test step: when a Swift trap kills the test process, the log only says
-"unexpected signal code 5", and the report in ~/Library/Logs/DiagnosticReports is the only place with the backtrace.
+    ci-crash-summary.py TEST_LOG
+
+When a trap kills the test process, the log only says "unexpected signal code 5", and GitHub's macOS runners write no
+crash report. So this runs the suite that was running at that moment again, under lldb, and prints the crashed thread.
+It does nothing when the log shows no such exit.
 """
-import glob
-import json
-import os
+import re
+import subprocess
 import sys
 
-FRAMES = 45
-folder = os.path.expanduser("~/Library/Logs/DiagnosticReports")
-reports = sorted(
-    path for name in ("xctest*.ips", "Safarier*.ips", "swiftpm-xctest-helper*.ips")
-    for path in glob.glob(os.path.join(folder, name))
-)
-if not reports:
-    print("no crash reports in", folder)
+BUNDLE = ".build/debug/SafarierPackageTests.xctest"
+TIMEOUT = 420
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    log = handle.read()
+if "unexpected signal code" not in log:
+    print("the test process was not killed by a signal")
     sys.exit(0)
 
-for path in reports:
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        handle.readline()  # first line is a separate JSON header
-        try:
-            body = json.loads(handle.read())
-        except ValueError as error:
-            print(f"== {os.path.basename(path)}: unreadable ({error})")
-            continue
-    print(f"== {os.path.basename(path)}")
-    exception = body.get("exception", {})
-    print("exception:", exception.get("type"), exception.get("signal"), exception.get("subtype", ""))
-    print("termination:", (body.get("termination") or {}).get("indicator", ""))
-    for image, messages in (body.get("asi") or {}).items():
-        for message in messages:
-            print(f"info [{image}]: {message}")
-    images = body.get("usedImages", [])
-    index = body.get("faultingThread", 0)
-    threads = body.get("threads", [])
-    if index >= len(threads):
-        continue
-    thread = threads[index]
-    print(f"crashed thread {index}, queue: {thread.get('queue', '-')}, name: {thread.get('name', '-')}")
-    for number, frame in enumerate(thread.get("frames", [])[:FRAMES]):
-        image = images[frame["imageIndex"]].get("name", "?") if frame.get("imageIndex", -1) < len(images) else "?"
-        where = f"{frame['sourceFile']}:{frame.get('sourceLine', '?')}" if frame.get("sourceFile") else ""
-        print(f"{number:3} {image:32} {frame.get('symbol', hex(frame.get('imageOffset', 0)))} {where}")
+# Test output is buffered, so another line can be spliced into the middle of these. The last complete one is close enough.
+started = re.findall(r"Test Case '-\[(\w+)\.(\w+) (\w+)\]' started", log)
+if not started:
+    print("the log names no running test")
+    sys.exit(0)
+target, suite, test = started[-1]
+print(f"== {target}.{suite} again under lldb (last test: {test}; the runner writes no .ips report)", flush=True)
+
+xctest = subprocess.run(["xcrun", "--find", "xctest"], check=True, capture_output=True, text=True).stdout.strip()
+command = [
+    "xcrun", "lldb", "--batch", "-o", "run", "-k", "thread backtrace --count 60", "-k", "quit",
+    "--", xctest, "-XCTest", f"{target}.{suite}", BUNDLE,
+]
+try:
+    text = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT).stdout
+except subprocess.TimeoutExpired as error:
+    text = error.stdout or b""
+    print(f"stopped after {TIMEOUT} seconds")
+
+lines = text.decode("utf-8", "replace").splitlines()
+stop = next((number for number, line in enumerate(lines) if "stop reason =" in line), None)
+if stop is None:
+    print("it did not crash this time; last lines:")
+    print("\n".join(lines[-15:]))
+else:
+    print("\n".join(lines[max(0, stop - 3):stop + 70]))

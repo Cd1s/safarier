@@ -165,7 +165,7 @@ final class PagePromptsTests: XCTestCase {
         var decisions: [WKPermissionDecision] = []
         func ask() {
             controller.webView(
-                controller.webView, requestMediaCapturePermissionFor: StubSecurityOrigin(host: "page.example.invalid"),
+                controller.webView, requestMediaCapturePermissionFor: StubSecurityOrigin.make(host: "page.example.invalid"),
                 initiatedByFrame: StubOriginFrame(host: "frame.example.invalid", isMainFrame: false), type: .camera
             ) { decisions.append($0) }
         }

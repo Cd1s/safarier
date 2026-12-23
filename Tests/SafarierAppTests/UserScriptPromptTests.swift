@@ -43,6 +43,8 @@ final class UserScriptPromptTests: XCTestCase {
         // @grant GM_xmlhttpRequest
         // @connect api.example
         // @require https://cdn.example/lib.js
+        // @resource icon https://files.example:8443/icon.png
+        // @resource page /help.html
         // ==/UserScript==
         """
         return UserScriptCandidate(
@@ -54,7 +56,7 @@ final class UserScriptPromptTests: XCTestCase {
     func testInstallQuestionShowsWhatTheScriptMayDo() throws {
         let (question, answers) = UserScriptPrompts.installAlert(try candidate(), profileName: "Work", enabledCount: 0)
         XCTAssertTrue(question.messageText.contains("Tool") && question.messageText.contains("2.0"))
-        for text in ["https://pages.example/*", "GM_xmlhttpRequest", "api.example", "https://cdn.example/lib.js", "https://scripts.example/tool.user.js"] {
+        for text in ["https://pages.example/*", "GM_xmlhttpRequest", "api.example", "https://cdn.example/lib.js", "https://scripts.example/tool.user.js", "cdn.example, files.example:8443, scripts.example"] {
             XCTAssertTrue(question.informativeText.contains(text), text)
         }
         XCTAssertFalse(question.informativeText.contains("secret"))
@@ -65,7 +67,7 @@ final class UserScriptPromptTests: XCTestCase {
     func testUpdateQuestionShowsWhatChanges() throws {
         let old = SafarierUserScriptRecord(metadata: UserScriptMetadata(name: "Tool", version: "1.0", matches: ["https://pages.example/*"], connects: ["old.example"]))
         let text = UserScriptPrompts.updateAlert(try candidate(replaces: old)).informativeText
-        for part in ["1.0 → 2.0", "+ GM_xmlhttpRequest", "+ api.example", "− old.example", "+ https://cdn.example/lib.js"] { XCTAssertTrue(text.contains(part), "\(part) in \(text)") }
+        for part in ["1.0 → 2.0", "+ GM_xmlhttpRequest", "+ api.example", "− old.example", "+ https://cdn.example/lib.js", "+ https://files.example:8443/icon.png", "cdn.example, files.example:8443"] { XCTAssertTrue(text.contains(part), "\(part) in \(text)") }
         XCTAssertFalse(text.contains("pages.example"), "unchanged parts are not listed")
     }
 

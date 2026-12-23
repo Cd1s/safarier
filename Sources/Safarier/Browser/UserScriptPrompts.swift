@@ -59,6 +59,7 @@ enum UserScriptPrompts {
         lines += list(L10n.text("权限："), metadata.grants)
         lines += list(L10n.text("可以访问的网站："), metadata.connects)
         lines += list(L10n.text("加载的外部代码："), metadata.requires)
+        lines += list(L10n.text("下载文件的网站："), candidate.fileHosts, limit: 30)
         lines.append(L10n.text("油猴脚本可以读取和修改它运行的网页。只安装你信任的脚本。"))
         alert.informativeText = lines.joined(separator: "\n")
         let choices: [(String, InstallAnswer)] = [
@@ -80,12 +81,14 @@ enum UserScriptPrompts {
             for (title, change) in [
                 (L10n.text("运行网页："), changes.pages), (L10n.text("排除网页："), changes.exclusions), (L10n.text("权限："), changes.grants),
                 (L10n.text("可以访问的网站："), changes.connects), (L10n.text("加载的外部代码："), changes.requires),
+                (L10n.text("加载的其他文件："), changes.resources),
             ] {
                 lines += list(title, change.added.map { "+ \($0)" } + change.removed.map { "− \($0)" })
             }
         } else {
             lines.append(L10n.text("权限和运行网页没有变化。"))
         }
+        lines += list(L10n.text("下载文件的网站："), candidate.fileHosts, limit: 30)
         alert.informativeText = lines.joined(separator: "\n")
         add([(L10n.text("更新"), false), (L10n.text("取消"), true)], to: alert)
         return alert

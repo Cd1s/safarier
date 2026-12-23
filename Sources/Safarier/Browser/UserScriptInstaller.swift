@@ -25,7 +25,7 @@ extension BrowserWindowController {
         let candidate: UserScriptCandidate
         do {
             // WebKit already loaded this address, so the local network rules let the navigation through.
-            candidate = try await runtime.fetchUserScript(from: url, allowingLocalHost: UserScriptHost.canonical(of: url))
+            candidate = try await runtime.fetchUserScript(from: url, allowingLocal: UserScriptOrigin(url))
         } catch {
             // Not a userscript, or it cannot be read: then it is an ordinary file.
             return showUserScriptSource(url)

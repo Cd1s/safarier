@@ -27,7 +27,7 @@ A userscript that talks to a tool on this Mac or in the network, such as aria2, 
 1. The script names the address in its header, for example `// @connect 127.0.0.1`. `@connect *` is not enough.
 2. You allow that script to contact that address in this environment. Safarier asks the first time and remembers **Always Allow** and **Deny**. To take a decision back, click the network button next to the script in the **Userscripts & Extensions** panel.
 
-An environment that allows local network access skips the second step. A script on a local page can always contact that page's own host.
+An environment that allows local network access skips the second step. A script on a local page can always contact that page's own address with the same port.
 
 In an environment that connects directly, Safarier also resolves the name first and treats a name that leads to a local address as local. If the name leads somewhere else by the time the connection is made, the request is sent, but the script does not get the answer. With a proxy, a node or a system proxy, Safarier does not resolve names, because that would reveal them to the local DNS server; the limits below apply.
 

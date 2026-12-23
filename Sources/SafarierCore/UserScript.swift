@@ -72,6 +72,29 @@ public struct UserScriptMetadata: Codable, Equatable, Sendable {
     }
 }
 
+public extension UserScriptMetadata {
+    func resolvedAddress(_ address: String, sourceURL: String?) -> String {
+        guard let base = (sourceURL ?? downloadURL).flatMap({ URL(string: $0) }), base.scheme != nil,
+              let url = URL(string: address, relativeTo: base) else { return address }
+        return url.absoluteString
+    }
+
+    /// The complete addresses of all `@require` and `@resource` files.
+    func files(sourceURL: String?) -> [String] {
+        (requires + resources.map(\.url)).map { resolvedAddress($0, sourceURL: sourceURL) }
+    }
+
+    /// Where those files come from. An address without a host is shown as it is written.
+    func fileHosts(sourceURL: String?) -> [String] {
+        var hosts: [String] = []
+        for file in files(sourceURL: sourceURL) {
+            let host = URL(string: file).flatMap { url in UserScriptHost.canonical(of: url).map { host in url.port.map { "\(host):\($0)" } ?? host } } ?? file
+            if !hosts.contains(host) { hosts.append(host) }
+        }
+        return hosts
+    }
+}
+
 public enum UserScriptError: Error, Equatable, LocalizedError {
     case sourceNotFound(String)
     case invalidMetadataHeader
@@ -328,13 +351,11 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
 
     /// `@require` and `@resource` lines may be relative to the script's own address.
     public func resolvedAddress(_ address: String) -> String {
-        guard let base = (sourceURL ?? downloadURL).flatMap({ URL(string: $0) }), base.scheme != nil,
-              let url = URL(string: address, relativeTo: base) else { return address }
-        return url.absoluteString
+        metadata.resolvedAddress(address, sourceURL: sourceURL)
     }
 
     /// Every file the script needs before it can run.
-    public var dependencies: [String] { requires.map(resolvedAddress) + resources.map { resolvedAddress($0.url) } }
+    public var dependencies: [String] { metadata.files(sourceURL: sourceURL) }
 
     /// Where a new version is looked for. `nil`: the author turned updates off, or nobody said where to look.
     public var updateCheckURL: URL? {

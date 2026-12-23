@@ -13,6 +13,7 @@ enum UserScriptRequestPolicy {
         case localNetwork(String)
         case notConnectable(String)
         case tooLarge(Int)
+        case tooManyRequests
         case cancelled
 
         var errorDescription: String? {
@@ -24,6 +25,7 @@ enum UserScriptRequestPolicy {
             case .notConnectable(let host):
                 return "Refused to connect to \(host): it is not in the script's @connect list and the user did not allow it"
             case .tooLarge(let limit): return "The response is larger than \(limit / 1_048_576) MB"
+            case .tooManyRequests: return "The script has too many requests waiting"
             case .cancelled: return "ABORTED"
             }
         }
@@ -41,16 +43,18 @@ enum UserScriptRequestPolicy {
         case refuse(Refusal)
     }
 
-    /// `host` and `pageHost` are canonical. `isLocal` is only true in an environment that blocks the local network.
+    /// `isLocal` is only true in an environment that blocks the local network.
     static func verdict(
-        host: String,
-        pageHost: String?,
+        origin: UserScriptOrigin,
+        page: UserScriptOrigin?,
         isLocal: Bool,
         list: UserScriptConnectList,
         decisions: [String: UserScriptConnectDecision]
     ) -> Verdict {
-        // A page can already reach its own host by itself, also when it is a local page the user opened.
-        if host == pageHost { return .allow }
+        let host = origin.host
+        // A page can already reach its own host. On a local address every port is another program (or, behind one name,
+        // another device), so there only the page's own origin counts.
+        if isLocal ? origin == page : host == page?.host { return .allow }
         if decisions[host] == .deny { return .refuse(.notConnectable(host)) }
         if isLocal {
             // Neither `*` nor "allow every host" covers local addresses: the script has to say which one it talks to.
@@ -195,13 +199,17 @@ public enum UserScriptConnectAnswer: Equatable, Sendable {
     case dismissed
 }
 
-/// Hosts one request may reach although they are in the local network.
+/// The local addresses one request may get an answer from.
 final class UserScriptApprovedHosts: @unchecked Sendable {
     private let lock = NSLock()
-    private var hosts: Set<String> = []
+    private var origins: [UserScriptOrigin] = []
 
-    func insert(_ host: String) { lock.lock(); hosts.insert(host); lock.unlock() }
-    func contains(_ host: String) -> Bool { lock.lock(); defer { lock.unlock() }; return hosts.contains(host) }
+    func insert(_ origin: UserScriptOrigin) { lock.lock(); origins.append(origin); lock.unlock() }
+    func contains(_ url: URL) -> Bool {
+        guard let origin = UserScriptOrigin(url) else { return false }
+        lock.lock(); defer { lock.unlock() }
+        return origins.contains(origin)
+    }
 }
 
 /// One running transfer. Its callbacks arrive on the session's serial queue.

@@ -116,8 +116,10 @@ public struct UserScriptChanges: Equatable, Sendable {
     public let connects: Lists
     /// `@require`: code from other addresses.
     public let requires: Lists
+    /// `@resource`: other files, by address.
+    public let resources: Lists
 
-    public var isEmpty: Bool { [grants, pages, exclusions, connects, requires].allSatisfy(\.isEmpty) }
+    public var isEmpty: Bool { [grants, pages, exclusions, connects, requires, resources].allSatisfy(\.isEmpty) }
 
     public init(from old: UserScriptMetadata, to new: UserScriptMetadata) {
         grants = Lists(old.grants, new.grants)
@@ -125,5 +127,6 @@ public struct UserScriptChanges: Equatable, Sendable {
         exclusions = Lists(old.excludes + old.excludeMatches, new.excludes + new.excludeMatches)
         connects = Lists(old.connects, new.connects)
         requires = Lists(old.requires, new.requires)
+        resources = Lists(old.resources.map(\.url), new.resources.map(\.url))
     }
 }

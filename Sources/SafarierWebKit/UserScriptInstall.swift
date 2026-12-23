@@ -10,13 +10,16 @@ public struct UserScriptCandidate {
     /// The installed script it would replace. That script's stored values and website permissions go over to it.
     public let replaces: SafarierUserScriptRecord?
 
+    /// The hosts its `@require` and `@resource` files are downloaded from. They need no `@connect`.
+    public var fileHosts: [String] { metadata.fileHosts(sourceURL: replaces?.sourceURL ?? url.absoluteString) }
+
     public var changes: UserScriptChanges? { replaces.map { UserScriptChanges(from: $0.metadata, to: metadata) } }
 }
 
 public extension UserScriptRuntime {
-    /// `localHost`: the host may be local because the user opened this very address.
-    func fetchUserScript(from url: URL, allowingLocalHost localHost: String? = nil) async throws -> UserScriptCandidate {
-        let file = try await download(url, allowingLocalHost: localHost)
+    /// `origin`: may be local because the user opened this very address.
+    func fetchUserScript(from url: URL, allowingLocal origin: UserScriptOrigin? = nil) async throws -> UserScriptCandidate {
+        let file = try await download(url, allowingLocal: origin)
         let (code, metadata) = try Self.parse(file.data, url: file.url)
         return UserScriptCandidate(code: code, metadata: metadata, url: file.url, replaces: try workspace.installedUserScript(matching: metadata))
     }
@@ -24,12 +27,12 @@ public extension UserScriptRuntime {
     /// The newer version of an installed script, or `nil` when there is none or its author offers no updates.
     func availableUpdate(for record: SafarierUserScriptRecord) async throws -> UserScriptCandidate? {
         guard let checkURL = record.updateCheckURL, let downloadURL = record.updateDownloadURL else { return nil }
-        let localHost = record.sourceURL.flatMap { URL(string: $0) }.flatMap { UserScriptHost.canonical(of: $0) }
-        var file = try await download(checkURL, allowingLocalHost: localHost)
+        let origin = record.sourceURL.flatMap { URL(string: $0) }.flatMap { UserScriptOrigin($0) }
+        var file = try await download(checkURL, allowingLocal: origin)
         var (code, metadata) = try Self.parse(file.data, url: file.url)
         guard UserScriptVersion.isNewer(metadata.version, than: record.version) else { return nil }
         if downloadURL != checkURL {
-            file = try await download(downloadURL, allowingLocalHost: localHost)
+            file = try await download(downloadURL, allowingLocal: origin)
             (code, metadata) = try Self.parse(file.data, url: file.url)
             // The two files are published one after the other: the script itself decides.
             guard UserScriptVersion.isNewer(metadata.version, than: record.version) else { return nil }

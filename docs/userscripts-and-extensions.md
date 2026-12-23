@@ -32,23 +32,23 @@ Parsed from `// ==UserScript==` ... `// ==/UserScript==`:
 
 ### Which Hosts a Script May Contact (`@connect`)
 `GM_xmlhttpRequest` follows Tampermonkey's rules:
-- The host of the page the script runs in is always allowed.
+- The host of the page the script runs in is always allowed. On a local address this means the same scheme and port too.
 - `@connect example.com` allows that domain and its subdomains. An IP address, `localhost` and `self` (the page's own host) are accepted too. A top-level domain such as `com` allows nothing else.
 - For any other host Safarier asks once: **Allow Once**, **Always Allow** or **Deny**. With `@connect *` it also offers **Always Allow All Websites**.
 - Decisions belong to one script in one environment. The network button next to the script in the **Userscripts & Extensions** panel lists them; choose one to forget it.
 - The first address and every redirect are checked.
 - Scripts installed with an earlier version use the `@connect` lines of their stored source, so only hosts they never declared are asked about.
 
-Only `http` and `https` addresses are allowed, for `GM_xmlhttpRequest` and for `GM_openInTab`. Addresses on this Mac and the local network need `@connect` and your approval, see [Local Network Blocking](local-network.md#userscripts). An answer may be up to 64 MB. Requests stop when their page is closed or left, or when the script calls `abort()`.
+Only `http` and `https` addresses are allowed, for `GM_xmlhttpRequest` and for `GM_openInTab`. Addresses on this Mac and the local network need `@connect` and your approval, see [Local Network Blocking](local-network.md#userscripts). An answer may be up to 64 MB. Requests stop when their page is closed or left, or when the script calls `abort()`. A script can run 16 requests at a time; more wait, and beyond 200 they fail.
 
-Requests carry the environment's Safari user agent and languages. They send the cookies its pages have for that address, and cookies in the answer are stored for the pages. With `anonymous: true` no cookies are sent or stored. Scripts do not see `Set-Cookie` headers.
+Requests carry the environment's Safari user agent and languages. They send the cookies its pages have for that address, and cookies in the answer are stored for the pages. With `anonymous: true` no cookies are sent or stored, not even one given as `cookie`. Scripts do not see `Set-Cookie` headers.
 
 Log lines never contain the query, fragment or credentials of an address.
 
 ### Installing, Libraries and Updates
 - **From a link**: opening an address that ends in `.user.js` in a tab shows the script's name, version, pages, permissions and source, and offers to install it for this environment or for all of them. **Show Source** opens the file instead. Frames and background requests never trigger this.
 - A script with the same name and `@namespace` replaces the installed one and takes over its stored data and website permissions. The question says so.
-- **Libraries**: `@require` and `@resource` files are downloaded through the connection of the first environment that needs them, then shared by all environments. The script starts to run once they are there; the panel shows a failed download. A checksum in the address (`#sha256=…`, `#md5=…`) has to match. Files from the local network are refused unless the script itself was installed from that host.
+- **Libraries**: `@require` and `@resource` files are downloaded through the connection of the first environment that needs them, then shared by all environments. The script starts to run once they are there; the panel shows a failed download. A checksum in the address (`#sha256=…`, `#md5=…`) has to match. They need no `@connect`; the question before an installation or update lists the websites they come from. In an environment with a proxy or node they go through it and fail when it is down, never directly. Files from the local network are refused unless the script itself was installed from the same address and port.
 - **Updates**: the download button in the **Userscripts & Extensions** panel checks the scripts enabled in this environment (`@updateURL`, then `@downloadURL`, then the address the script was installed from). For each newer version you see which pages, permissions, websites and libraries change before you apply it. `@downloadURL none` turns this off. Nothing is checked or updated by itself.
 
 ### CLI Commands & Structured Logging

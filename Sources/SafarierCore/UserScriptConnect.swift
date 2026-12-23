@@ -42,6 +42,26 @@ public enum UserScriptHost {
     }
 }
 
+/// Scheme, host and port of an address, each in one spelling.
+public struct UserScriptOrigin: Equatable, Sendable {
+    public let scheme: String
+    public let host: String
+    public let port: Int
+
+    /// `port` 0 stands for the scheme's own port, as WebKit reports it.
+    public init?(scheme: String, host: String, port: Int) {
+        let scheme = scheme.lowercased()
+        guard let standard = ["http": 80, "https": 443][scheme], let host = UserScriptHost.canonical(host) else { return nil }
+        self.scheme = scheme
+        self.host = host
+        self.port = port == 0 ? standard : port
+    }
+
+    public init?(_ url: URL) {
+        self.init(scheme: url.scheme ?? "", host: url.host(percentEncoded: false) ?? "", port: url.port ?? 0)
+    }
+}
+
 /// The hosts a userscript names in `@connect`, with Tampermonkey's meaning: a domain includes its subdomains, `self` is
 /// the page's own host, and `*` only means that the user may be offered to allow every host at once.
 public struct UserScriptConnectList: Equatable, Sendable {

@@ -157,6 +157,41 @@ final class UserScriptRequestTests: XCTestCase {
         XCTAssertEqual(answer["text"] as? String, "")
     }
 
+    /// Behind another port of the same machine is another program: only the page's own origin is free.
+    func testLocalPageOnlyReachesItsOwnPort() async throws {
+        let other = try RecordingServer()
+        let otherPort = try await other.start()
+        defer { other.stop() }
+        let page = try await openPage(address: "http://127.0.0.1:\(port)/app", usesProxy: false)
+        let own = try await page.request("http://127.0.0.1:\(port)/api")
+        XCTAssertEqual(own["event"] as? String, "load", "\(own)")
+        for address in ["http://127.0.0.1:\(otherPort)/x", "https://127.0.0.1:\(port)/x", "http://127.0.0.1/x"] {
+            let answer = try await page.request(address)
+            XCTAssertTrue((answer["error"] as? String ?? "").contains("local network"), "\(address): \(answer)")
+        }
+        XCTAssertEqual(other.requests.count, 0)
+    }
+
+    /// The same for a public name that leads to a local address, also when that only shows at the connection.
+    func testPageOnALocalNameOnlyReachesItsOwnPort() async throws {
+        let name = "127.0.0.1.nip.io"
+        let addresses = await UserScriptRequestPolicy.resolve(name)
+        try XCTSkipUnless(addresses == ["127.0.0.1"], "needs a public name for 127.0.0.1")
+        let other = try RecordingServer()
+        let otherPort = try await other.start()
+        defer { other.stop() }
+        let page = try await openPage(address: "http://\(name):\(port)/app", usesProxy: false)
+        let own = try await page.request("http://\(name):\(port)/api")
+        XCTAssertEqual(own["event"] as? String, "load", "\(own)")
+        let refused = try await page.request("http://\(name):\(otherPort)/x")
+        XCTAssertTrue((refused["error"] as? String ?? "").contains("local network"), "\(refused)")
+        XCTAssertEqual(other.requests.count, 0)
+
+        page.runtime.resolveHost = { _ in ["203.0.113.7"] }
+        let withheld = try await page.request("http://\(name):\(otherPort)/x")
+        XCTAssertTrue((withheld["error"] as? String ?? "").contains("local network"), "\(withheld)")
+    }
+
     // MARK: - @connect
 
     func testConnectListDecidesWhoIsAsked() async throws {
@@ -242,6 +277,32 @@ final class UserScriptRequestTests: XCTestCase {
         transfer.finish(nil)
         guard case .failure(let error)? = result else { return XCTFail("the transfer has to fail") }
         XCTAssertEqual(error as? UserScriptRequestPolicy.Refusal, .tooLarge(10))
+    }
+
+    func testRequestsWaitForAFreeSlot() async throws {
+        server.holds = { $0.path.hasPrefix("/hold") }
+        let page = try await openPage()
+        let running = UserScriptRuntime.maximumRunningRequests, most = UserScriptRuntime.maximumWaitingRequests
+        _ = try await page.call("""
+        window.__errors = [];
+        window.__requests = [];
+        for (let i = 0; i < count; i++) window.__requests.push(GM_xmlhttpRequest({ url: '/hold-' + i, onerror: e => window.__errors.push(e.error) }));
+        return 1;
+        """, ["count": most + 5])
+        try await wait("the limit is reached") { self.server.requests.count >= 1 && page.runtime.activeRequestCount == most }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        // The connection limit per host is lower than ours, so the server sees at most that many.
+        XCTAssertLessThanOrEqual(server.requests.count, running)
+        let errors = try await page.call("return window.__errors.length;") as? Int
+        XCTAssertEqual(errors, 5, "requests over the limit fail at once")
+
+        // Ending the running ones and those before it lets the last one through.
+        server.holds = { _ in false }
+        _ = try await page.call("window.__requests.slice(0, last).forEach(r => r.abort()); return 1;", ["last": most - 1])
+        try await wait("the waiting request runs") { page.runtime.activeRequestCount == 0 }
+        XCTAssertTrue(server.requests.contains { $0.path == "/hold-\(most - 1)" })
+        let after = try await page.request("http://public.safarier.test/after")
+        XCTAssertEqual(after["event"] as? String, "load", "no slot is lost")
     }
 
     func testRequestsEndWithTheirPage() async throws {
@@ -386,7 +447,8 @@ final class UserScriptRequestTests: XCTestCase {
 
         _ = try await page.request("http://public.safarier.test/deep/x", ["cookie": "extra=2; own=mine"])
         XCTAssertEqual(sent("/deep/x"), ["deep=1", "parent=1", "extra=2", "own=mine"])
-        _ = try await page.request("http://public.safarier.test/anonymous", ["anonymous": true])
+        // Tampermonkey: `anonymous` sends no cookies, `cookie` adds one to those that are sent.
+        _ = try await page.request("http://public.safarier.test/anonymous", ["anonymous": true, "cookie": "extra=2", "headers": ["Cookie": "header=3"]])
         XCTAssertEqual(sent("/anonymous"), [])
 
         // Every hop gets its own cookies, and what it answers is stored for the pages.
@@ -471,6 +533,22 @@ final class UserScriptRequestTests: XCTestCase {
         page.runtime.reload()
         XCTAssertEqual(page.runtime.loadedScripts.count, 1, "the files are cached")
         XCTAssertEqual(server.requests.filter { $0.path == "/lib.js" }.count, 1)
+    }
+
+    /// An environment's proxy that is down must stop the download, not send it around the proxy.
+    func testLibrariesNeverBypassTheProxy() async throws {
+        let name = "127.0.0.1.nip.io"
+        let addresses = await UserScriptRequestPolicy.resolve(name)
+        try XCTSkipUnless(addresses == ["127.0.0.1"], "needs a name this Mac could reach directly")
+        let closed = try RecordingServer()
+        let closedPort = try await closed.start()
+        await closed.shutDown()
+        let page = try await openPage(
+            header: ["@require http://\(name):\(port)/lib.js"], expectsScript: false, allowsLocalNetwork: true, proxyPort: closedPort
+        )
+        try await wait("the download fails") { page.runtime.dependencyStates[page.scriptID] != .downloading }
+        XCTAssertEqual(page.runtime.loadedScripts.count, 0)
+        XCTAssertFalse(server.requests.contains { $0.path == "/lib.js" }, "\(server.requests)")
     }
 
     func testWrongChecksumKeepsTheScriptOff() async throws {
@@ -597,7 +675,8 @@ final class UserScriptRequestTests: XCTestCase {
         html: String = "<!doctype html><title>public</title>",
         expectsScript: Bool = true,
         allowsLocalNetwork: Bool = false,
-        usesProxy: Bool = true
+        usesProxy: Bool = true,
+        proxyPort: UInt16? = nil
     ) async throws -> Page {
         let source = root.appendingPathComponent("probe.user.js")
         let lines = (grants ? ["@grant GM_xmlhttpRequest", "@grant GM_openInTab"] : []) + header
@@ -622,7 +701,7 @@ final class UserScriptRequestTests: XCTestCase {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.applicationNameForUserAgent = Self.applicationName
-        let proxy = ProxySettings(name: "probe", kind: .httpConnect, host: "127.0.0.1", port: Int(port))
+        let proxy = ProxySettings(name: "probe", kind: .httpConnect, host: "127.0.0.1", port: Int(proxyPort ?? port))
         try ProxyConfigurationBuilder.apply(usesProxy ? proxy : nil, password: nil, to: configuration.websiteDataStore)
         let runtime = try XCTUnwrap(try UserScriptSupport.attach(profile: profile, workspace: workspace, to: configuration, proxy: usesProxy ? proxy : nil).runtime)
         if expectsScript { try await wait("the script's files are there") { runtime.loadedScripts.count == 1 } }

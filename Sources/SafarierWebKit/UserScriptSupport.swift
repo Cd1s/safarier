@@ -135,7 +135,7 @@ public final class UserScriptRuntime: NSObject {
         let scriptID: UUID
         let scriptName: String
         let documentID: String
-        let pageHost: String?
+        let page: UserScriptOrigin?
         let connects: UserScriptConnectList
         let localHosts = UserScriptApprovedHosts()
         weak var webView: WKWebView?
@@ -148,23 +148,23 @@ public final class UserScriptRuntime: NSObject {
         /// Ends whatever the request is waiting for: the user's answer or the network.
         var onCancel: (@MainActor () -> Void)?
 
-        init(record: SafarierUserScriptRecord, documentID: String, pageHost: String?, webView: WKWebView?) {
+        init(record: SafarierUserScriptRecord, documentID: String, page: UserScriptOrigin?, webView: WKWebView?) {
             scriptID = record.id
             scriptName = "\(record.name)@\(record.version)"
             connects = UserScriptConnectList(record.connects)
             self.documentID = documentID
-            self.pageHost = pageHost
+            self.page = page
             self.webView = webView
             isDownload = false
         }
 
-        /// `localHost`: a host the user already chose to load a script from, which may be local.
-        init(downloadAllowingLocalHost localHost: String?) {
+        /// `origin`: where the user already chose to load a script from, which may be local.
+        init(downloadAllowingLocal origin: UserScriptOrigin?) {
             scriptID = UUID()
             scriptName = ""
             connects = UserScriptConnectList([])
             documentID = ""
-            pageHost = localHost
+            page = origin
             isDownload = true
         }
 
@@ -179,6 +179,11 @@ public final class UserScriptRuntime: NSObject {
     /// Files the browser itself fetches for scripts (source, updates, `@require`). They belong to no page.
     private var downloads: [UUID: ActiveRequest] = [:]
     var activeRequestCount: Int { activeRequests.count }
+    static let maximumRunningRequests = 16
+    /// Running and waiting ones together. A script that asks for more gets an error.
+    static let maximumWaitingRequests = 200
+    private var runningRequests: [UUID: Int] = [:]
+    private var waitingRequests: [UUID: [(waiter: UUID, continuation: CheckedContinuation<Bool, Never>)]] = [:]
 
     private struct QuestionKey: Hashable {
         let scriptID: UUID
@@ -397,7 +402,7 @@ public final class UserScriptRuntime: NSObject {
         do {
             for address in record.dependencies where cache.entry(for: address) == nil {
                 guard let url = URL(string: address) else { throw UserScriptRequestPolicy.Refusal.unsupportedScheme }
-                let file = try await download(url, allowingLocalHost: record.sourceURL.flatMap { URL(string: $0) }.flatMap { UserScriptHost.canonical(of: $0) })
+                let file = try await download(url, allowingLocal: record.sourceURL.flatMap { URL(string: $0) }.flatMap { UserScriptOrigin($0) })
                 guard UserScriptIntegrity.accepts(file.data, for: address) else { throw DownloadError.wrongChecksum(Self.sanitizedURLForLog(url)) }
                 try cache.store(file.data, mimeType: file.mimeType, for: address)
             }
@@ -427,8 +432,8 @@ public final class UserScriptRuntime: NSObject {
     }
 
     /// Fetches a file through the environment's own connection, without cookies.
-    func download(_ url: URL, allowingLocalHost localHost: String?) async throws -> (data: Data, mimeType: String, url: URL) {
-        let request = ActiveRequest(downloadAllowingLocalHost: localHost)
+    func download(_ url: URL, allowingLocal origin: UserScriptOrigin?) async throws -> (data: Data, mimeType: String, url: URL) {
+        let request = ActiveRequest(downloadAllowingLocal: origin)
         let id = UUID()
         downloads[id] = request
         defer { downloads[id] = nil }
@@ -593,7 +598,7 @@ public final class UserScriptRuntime: NSObject {
             let request = ActiveRequest(
                 record: record,
                 documentID: payload["documentId"] as? String ?? "",
-                pageHost: page.host,
+                page: page.origin,
                 webView: message.webView
             )
             if payload["anonymous"] as? Bool != true, let store = configuration?.websiteDataStore.httpCookieStore {
@@ -621,14 +626,15 @@ public final class UserScriptRuntime: NSObject {
     /// The page a message comes from. `startedAt` is the address the script was started for: a page may change its own
     /// address later (`history.pushState`), and its scripts keep running like in other userscript managers. It only
     /// counts for the same origin, which WebKit reports.
-    private static func page(of frame: WKFrameInfo, startedAt: String?) -> (url: URL, host: String?)? {
+    private static func page(of frame: WKFrameInfo, startedAt: String?) -> (url: URL, origin: UserScriptOrigin?)? {
         guard let current = frame.request.url else { return nil }
-        let host = UserScriptHost.canonical(frame.securityOrigin.host) ?? UserScriptHost.canonical(of: current)
+        let security = frame.securityOrigin
+        let origin = UserScriptOrigin(scheme: security.protocol, host: security.host, port: security.port) ?? UserScriptOrigin(current)
         guard let start = startedAt.flatMap({ URL(string: $0) }),
               start.scheme?.lowercased() == current.scheme?.lowercased(),
               start.host?.lowercased() == current.host?.lowercased(),
-              start.port == current.port else { return (current, host) }
-        return (start, host)
+              start.port == current.port else { return (current, origin) }
+        return (start, origin)
     }
 
     private func performXMLHttpRequest(
@@ -647,20 +653,27 @@ public final class UserScriptRuntime: NSObject {
             return
         }
         let key = RequestKey(scriptID: active.scriptID, requestID: payload["requestId"] as? String ?? UUID().uuidString)
-        guard let request = UserScriptRequestPolicy.makeRequest(url: url, payload: payload), activeRequests[key] == nil else {
+        guard activeRequests.values.filter({ $0.scriptID == active.scriptID }).count < Self.maximumWaitingRequests else {
+            replyHandler(nil, UserScriptRequestPolicy.Refusal.tooManyRequests.localizedDescription)
+            return
+        }
+        guard var request = UserScriptRequestPolicy.makeRequest(url: url, payload: payload), activeRequests[key] == nil else {
             replyHandler(nil, UserScriptRequestPolicy.Refusal.invalidRequest.localizedDescription)
             return
         }
         activeRequests[key] = active
-        active.scriptCookie = [request.value(forHTTPHeaderField: "Cookie"), payload["cookie"] as? String]
+        // "Don't send cookies with the request" (Tampermonkey): `cookie` only adds to cookies that are sent.
+        if active.cookies == nil { request.setValue(nil, forHTTPHeaderField: "Cookie") }
+        active.scriptCookie = active.cookies == nil ? nil : [request.value(forHTTPHeaderField: "Cookie"), payload["cookie"] as? String]
             .compactMap { $0 }.filter { !$0.isEmpty && UserScriptRequestPolicy.isHeaderValue($0) }.joined(separator: "; ")
         let method = request.httpMethod ?? "GET"
         let safeURL = Self.sanitizedURLForLog(url)
+        let sent = request
         let responseType = (payload["responseType"] as? String ?? "text").lowercased()
         let mimeType = payload["overrideMimeType"] as? String
         let startedAt = Date()
         Task {
-            let result = await self.send(request, for: active)
+            let result = await self.send(sent, for: active)
             self.activeRequests.removeValue(forKey: key)
             let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
             switch result {
@@ -708,9 +721,13 @@ public final class UserScriptRuntime: NSObject {
 
     private func send(_ request: URLRequest, for active: ActiveRequest) async -> Result<UserScriptTransfer.Answer, any Error> {
         var request = request
+        var holdsSlot = false
+        defer { if holdsSlot { releaseSlot(of: active.scriptID) } }
         do {
             guard let url = request.url else { throw UserScriptRequestPolicy.Refusal.invalidRequest }
+            // A request that waits for the user must not keep the script's other requests waiting.
             try await authorize(url, for: active)
+            if !active.isDownload { holdsSlot = await takeSlot(for: active) }
             if request.value(forHTTPHeaderField: "User-Agent") == nil { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
             request = await addingCookies(to: request, for: active)
             guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
@@ -729,7 +746,7 @@ public final class UserScriptRuntime: NSObject {
                 accepts: { address, url in
                     guard checksAddress, LocalNetworkGuard.isLocal(host: address) else { return true }
                     guard let url else { return false }
-                    return UserScriptHost.canonical(of: url).map(localHosts.contains) == true || UserScriptRequestPolicy.usesSystemProxy(url)
+                    return localHosts.contains(url) || UserScriptRequestPolicy.usesSystemProxy(url)
                 },
                 redirect: { [weak self] response, next in
                     await self?.follow(next, from: response, for: active) ?? .failure(.cancelled)
@@ -748,6 +765,34 @@ public final class UserScriptRuntime: NSObject {
     var userAgent: String {
         let name = configuration?.applicationNameForUserAgent ?? ""
         return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)" + (name.isEmpty ? "" : " \(name)")
+    }
+
+    /// Lets a script run a limited number of requests at a time; the others wait in order. `false`: cancelled meanwhile.
+    private func takeSlot(for active: ActiveRequest) async -> Bool {
+        let id = active.scriptID
+        if runningRequests[id, default: 0] < Self.maximumRunningRequests {
+            runningRequests[id, default: 0] += 1
+            return true
+        }
+        let waiter = UUID()
+        let isGranted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            waitingRequests[id, default: []].append((waiter, continuation))
+            active.onCancel = { [weak self] in
+                guard let self, let index = self.waitingRequests[id]?.firstIndex(where: { $0.waiter == waiter }) else { return }
+                self.waitingRequests[id]?.remove(at: index).continuation.resume(returning: false)
+            }
+        }
+        active.onCancel = nil
+        return isGranted
+    }
+
+    private func releaseSlot(of id: UUID) {
+        if waitingRequests[id]?.isEmpty == false {
+            // The slot goes to the next one, so the count stays.
+            waitingRequests[id]?.removeFirst().continuation.resume(returning: true)
+        } else {
+            runningRequests[id, default: 1] -= 1
+        }
     }
 
     private func addingCookies(to request: URLRequest, for active: ActiveRequest) async -> URLRequest {
@@ -774,7 +819,8 @@ public final class UserScriptRuntime: NSObject {
     /// Every address a request goes to passes here first, the ones it is redirected to as well.
     private func authorize(_ url: URL, for active: ActiveRequest) async throws {
         guard UserScriptRequestPolicy.isWebAddress(url) else { throw UserScriptRequestPolicy.Refusal.unsupportedScheme }
-        guard let host = UserScriptHost.canonical(of: url) else { throw UserScriptRequestPolicy.Refusal.invalidRequest }
+        guard let origin = UserScriptOrigin(url) else { throw UserScriptRequestPolicy.Refusal.invalidRequest }
+        let host = origin.host
         var isLocal = false
         if !allowsLocalNetwork {
             isLocal = LocalNetworkGuard.isLocal(host: host)
@@ -784,13 +830,13 @@ public final class UserScriptRuntime: NSObject {
             }
         }
         if active.isDownload {
-            guard !isLocal || host == active.pageHost else { throw UserScriptRequestPolicy.Refusal.localNetwork(host) }
-            if isLocal { active.localHosts.insert(host) }
+            guard !isLocal || origin == active.page else { throw UserScriptRequestPolicy.Refusal.localNetwork(host) }
+            if isLocal { active.localHosts.insert(origin) }
             guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
             return
         }
         let decisions = connectStore.decisions(profileID: profileID, scriptID: active.scriptID)
-        switch UserScriptRequestPolicy.verdict(host: host, pageHost: active.pageHost, isLocal: isLocal, list: active.connects, decisions: decisions) {
+        switch UserScriptRequestPolicy.verdict(origin: origin, page: active.page, isLocal: isLocal, list: active.connects, decisions: decisions) {
         case .allow: break
         case .refuse(let reason): throw reason
         case .ask:
@@ -798,7 +844,7 @@ public final class UserScriptRuntime: NSObject {
             guard isAllowed || active.isCancelled else { throw UserScriptRequestPolicy.Refusal.notConnectable(host) }
         }
         guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
-        if isLocal || host == active.pageHost { active.localHosts.insert(host) }
+        if isLocal || origin == active.page { active.localHosts.insert(origin) }
     }
 
     private func askUser(about host: String, isLocal: Bool, for active: ActiveRequest) async -> Bool {
@@ -818,7 +864,7 @@ public final class UserScriptRuntime: NSObject {
             }
             guard isNew else { return }
             let request = UserScriptConnectRequest(
-                scriptID: active.scriptID, scriptName: active.scriptName, host: host, pageHost: active.pageHost,
+                scriptID: active.scriptID, scriptName: active.scriptName, host: host, pageHost: active.page?.host,
                 isLocal: isLocal, offersAllHosts: active.connects.declaresAll && !isLocal, webView: active.webView
             )
             let id = question.id

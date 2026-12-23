@@ -1124,6 +1124,8 @@
 "没有可更新的脚本。" = "No script updates available.";
 "已更新：%@（刷新网页后生效）" = "Updated: %@ (reload the page to apply)";
 "更新失败：%@" = "Update failed: %@";
+"下载文件的网站：" = "Downloads files from: ";
+"加载的其他文件：" = "Other files: ";
 "匹配当前页" = "Matches page";
 "未匹配当前页" = "Not matched";
 "全局已排除" = "Excluded from global";

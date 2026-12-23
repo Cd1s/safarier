@@ -565,6 +565,8 @@ final class LeakOrigin: @unchecked Sendable {
         /// Last path component without its extension.
         let tag: String
         let proxied: Bool
+        /// User-Agent, to tell which program asked.
+        var agent = ""
     }
 
     struct Reply: Sendable {
@@ -578,6 +580,7 @@ final class LeakOrigin: @unchecked Sendable {
     let tlsPort: UInt16
     /// Ports that only record who connects, by channel.
     let barePorts: [String: UInt16]
+    let certificate: LeakCertificate.Made
     private let queue: DispatchQueue
     private let listeners: [NWListener]
     private let state: State
@@ -597,7 +600,7 @@ final class LeakOrigin: @unchecked Sendable {
     /// of their own; nil means any free port.
     init(
         bare: [String: UInt16?], takeTicket: @escaping @Sendable (UInt16) -> Bool,
-        identity: (UInt16) throws -> (identity: SecIdentity, issuer: Data)
+        identity: (UInt16) throws -> LeakCertificate.Made
     ) async throws {
         let queue = DispatchQueue(label: "LeakOrigin")
         let state = State(takeTicket: takeTicket)
@@ -605,6 +608,7 @@ final class LeakOrigin: @unchecked Sendable {
         let http = try NWListener(using: plain)
         httpPort = try await Self.start(http, on: queue, state: state)
         let certificate = try identity(httpPort)
+        self.certificate = certificate
         guard let local = sec_identity_create(certificate.identity) else { throw LeakProbeError("sec_identity_create") }
         let options = NWProtocolTLS.Options()
         sec_protocol_options_set_local_identity(options.securityProtocolOptions, local)
@@ -696,7 +700,8 @@ final class LeakOrigin: @unchecked Sendable {
         let request = lines[0].split(separator: " ").map(String.init)
         guard request.count >= 2 else { return connection.cancel() }
         let path = request[1].components(separatedBy: "?")[0]
-        state.hits.append(Hit(tag: ((path as NSString).lastPathComponent as NSString).deletingPathExtension, proxied: proxied))
+        let agent = lines.first { $0.lowercased().hasPrefix("user-agent:") }?.dropFirst("user-agent:".count).trimmingCharacters(in: .whitespaces) ?? ""
+        state.hits.append(Hit(tag: ((path as NSString).lastPathComponent as NSString).deletingPathExtension, proxied: proxied, agent: agent))
         if let line = lines.first(where: { $0.lowercased().hasPrefix("sec-websocket-key:") }) {
             let key = line.dropFirst("sec-websocket-key:".count).trimmingCharacters(in: .whitespaces)
             let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
@@ -738,7 +743,13 @@ final class LeakOrigin: @unchecked Sendable {
 
 /// A throwaway certificate authority and a server certificate that points at an issuer URL and an OCSP responder.
 enum LeakCertificate {
-    static func make(names: [String], issuerURL: String, ocspURL: String) throws -> (identity: SecIdentity, issuer: Data) {
+    struct Made {
+        let identity: SecIdentity
+        /// The authority's certificate, DER.
+        let issuer: Data
+    }
+
+    static func make(names: [String], issuerURL: String, ocspURL: String) throws -> Made {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("leak-certificate-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -775,6 +786,6 @@ enum LeakCertificate {
         guard status == errSecSuccess, let first = (items as? [[String: Any]])?.first, let value = first[kSecImportItemIdentity as String] else {
             throw LeakProbeError("SecPKCS12Import: \(status)")
         }
-        return (value as! SecIdentity, try Data(contentsOf: directory.appendingPathComponent("ca.der")))
+        return Made(identity: value as! SecIdentity, issuer: try Data(contentsOf: directory.appendingPathComponent("ca.der")))
     }
 }

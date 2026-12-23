@@ -56,7 +56,9 @@ final class LeakLab {
         names = LeakNameServer.shared
         lookupStart = names?.lookups.count ?? 0
         let run = self.run
-        let host = names == nil ? LeakSocket.text(machine) : "certificate.\(run).\(Self.domain)"
+        // Two names, so a lookup alone tells an issuer download from a revocation check.
+        let issuerHost = names == nil ? LeakSocket.text(machine) : "aia.\(run).\(Self.domain)"
+        let revocationHost = names == nil ? LeakSocket.text(machine) : "ocsp.\(run).\(Self.domain)"
         let proxy = try kind.map { _ in try LeakProxy() }
         self.proxy = proxy
         var bare: [String: UInt16?] = ["preconnect": nil, "webrtc-turn": nil]
@@ -65,8 +67,8 @@ final class LeakLab {
         origin = try await LeakOrigin(bare: bare, takeTicket: { proxy?.takeTicket($0) ?? false }) { port in
             try LeakCertificate.make(
                 names: ["*.\(run).\(Self.domain)", "*.\(Self.domain)", Self.domain, "*.\(Self.otherDomain)", Self.otherDomain],
-                issuerURL: "http://\(host):\(port)/r/aia.cer",
-                ocspURL: "http://\(host):\(port)/r/ocsp"
+                issuerURL: "http://\(issuerHost):\(port)/r/aia.cer",
+                ocspURL: "http://\(revocationHost):\(port)/r/ocsp"
             )
         }
         let isRelaying: @Sendable (UInt16) -> Bool = { proxy?.isRelaying($0) ?? false }
@@ -346,6 +348,8 @@ final class LeakBrowser: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     let webView: WKWebView
     /// false: certificate errors take the system's default path, as in the app.
     var trustsServer = true
+    /// Replaces `trustsServer` when set.
+    var answerTrust: ((SecTrust, URLAuthenticationChallenge, @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) -> Void)?
     private let window: NSWindow
     private var outcome: String??
     private(set) var downloads: [WKDownload] = []
@@ -395,7 +399,9 @@ final class LeakBrowser: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { outcome = .some("\(error)") }
 
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if trustsServer, let trust = challenge.protectionSpace.serverTrust {
+        if let answerTrust, let trust = challenge.protectionSpace.serverTrust {
+            answerTrust(trust, challenge, completionHandler)
+        } else if trustsServer, let trust = challenge.protectionSpace.serverTrust {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.performDefaultHandling, nil)

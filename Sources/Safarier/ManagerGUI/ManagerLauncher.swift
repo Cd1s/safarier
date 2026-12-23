@@ -92,7 +92,7 @@ enum ManagerLauncher {
 
     nonisolated private static let retryInterval: TimeInterval = 0.1
     /// Together about as long as a manager may take to replace itself.
-    private static let maximumRetries = 150
+    private static let maximumRetries = 300
     private static var isRequestPending = false
 
     /// For a manager that was started to show the switcher and found another one running, which may itself be starting.

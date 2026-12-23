@@ -93,8 +93,8 @@ enum UILanguageLaunchPolicy {
 ///
 /// The new instance needs `manager.lock`, so the old one lets go of it first. "The app was opened" is not proof that
 /// the new instance survived, and neither is the lock, which it takes before it has an interface: the old one leaves only
-/// after another manager has reported that it is ready. In every other case (launch failed, new instance died, nothing
-/// happened in time) it takes the lock back and stays.
+/// after another manager has reported that it is ready. In every other case (launch failed, new instance died or hangs,
+/// nothing happened in time) it takes the lock back and stays.
 /// A new instance that shows up after that finds the lock taken, brings this one to the front and exits.
 @MainActor
 final class UILanguageRelauncher {
@@ -120,6 +120,8 @@ final class UILanguageRelauncher {
         var releaseLock: () -> Void
         /// False when another process has taken the lock in the meantime.
         var reclaimLock: () -> Bool
+        /// The process that took the lock last, read without touching the lock.
+        var lockOwner: () -> Int32?
         /// Another process that owns the lock and has finished starting, read without touching the lock.
         var readyManager: () -> Int32?
         var isAlive: (Int32) -> Bool
@@ -129,12 +131,17 @@ final class UILanguageRelauncher {
         var open: (_ language: String?, _ id: String) -> () -> LaunchState
         /// Makes the instance with this identifier exit by itself, however late it shows up.
         var revoke: (_ id: String) -> Void
-        var terminate: (Int32) -> Void
+        /// Politely, or by force when that did not help.
+        var terminate: (_ pid: Int32, _ force: Bool) -> Void
         var now: () -> Date
     }
 
     /// Covers a slow first launch (Gatekeeper scan); after this the user gets the old window back.
-    static let handoverTimeout: TimeInterval = 15
+    static let handoverTimeout: TimeInterval = 30
+    /// How long a new instance that hangs may take to exit before it is killed.
+    static let terminationGrace: TimeInterval = 2
+    /// Not even killing it helped. This manager goes on without the lock rather than leave the user with a hung one.
+    static let terminationTimeout: TimeInterval = 10
 
     private struct Launch {
         let id: String
@@ -142,6 +149,8 @@ final class UILanguageRelauncher {
         let deadline: Date
         /// False when the lock is unusable; then "the app was opened" has to do.
         let watchesLock: Bool
+        /// Set once the new instance has been told to exit because it hangs.
+        var stoppingSince: Date?
     }
 
     private let environment: Environment
@@ -174,6 +183,12 @@ final class UILanguageRelauncher {
     func poll() -> Outcome {
         guard let launch else { return .failed }
         let state = launch.state()
+        if let since = launch.stoppingSince, case .running(let pid) = state, environment.isAlive(pid) {
+            let elapsed = environment.now().timeIntervalSince(since)
+            if elapsed >= Self.terminationTimeout { return stay() }
+            if elapsed >= Self.terminationGrace { environment.terminate(pid, true) }
+            return .waiting
+        }
         if launch.watchesLock {
             // Any other process will do: the instance we started may itself have been replaced
             // because the user switched the language once more.
@@ -198,7 +213,7 @@ final class UILanguageRelauncher {
         self.launch = nil
         environment.revoke(launch.id)
         environment.recordAttempt(nil)
-        if case .running(let pid) = launch.state(), environment.isAlive(pid) { environment.terminate(pid) }
+        if case .running(let pid) = launch.state(), environment.isAlive(pid) { environment.terminate(pid, false) }
     }
 
     /// The choice may have changed while a relaunch that then failed was under way.
@@ -207,11 +222,21 @@ final class UILanguageRelauncher {
     }
 
     private func giveUp(_ launch: Launch) -> Outcome {
-        // Somebody else holds the lock after all: a manager that is starting and may still fail. There cannot be two,
-        // so when the time is up it is the manager even if it has not reported.
+        // Somebody else holds the lock after all: a manager that is starting and may still fail.
         guard environment.reclaimLock() else {
-            return environment.now() < launch.deadline ? .waiting : finish(.handedOver)
+            guard environment.now() >= launch.deadline else { return .waiting }
+            // Not ours to stop: the user started it, or our instance replaced itself and watches over its successor.
+            guard case .running(let pid) = launch.state(), environment.isAlive(pid), environment.lockOwner() == pid else {
+                return finish(.handedOver)
+            }
+            environment.terminate(pid, false)
+            self.launch?.stoppingSince = environment.now()
+            return .waiting
         }
+        return stay()
+    }
+
+    private func stay() -> Outcome {
         // The attempt did not get as far as a wrong language, so it says nothing about loops: allow the next one.
         environment.recordAttempt(nil)
         return finish(.failed)
@@ -249,6 +274,7 @@ extension UILanguageRelauncher {
             ownsLock: { ManagerGUI.managerLock != nil },
             releaseLock: { ManagerGUI.releaseManagerLock() },
             reclaimLock: { ManagerGUI.acquireManagerLock(for: workspace) },
+            lockOwner: { ManagerLock.lastOwnerPID(in: workspace.locksDirectory) },
             readyManager: {
                 let pid = ManagerLock.readyPID(in: workspace.locksDirectory)
                 return pid == getpid() ? nil : pid
@@ -272,10 +298,14 @@ extension UILanguageRelauncher {
                         box.set(.failed)
                     }
                 }
-                return { box.get() }
+                return {
+                    let state = box.get()
+                    if state == .pending, let pid = UILanguage.announcedInstance(id) { return .running(pid: pid) }
+                    return state
+                }
             },
             revoke: { UILanguage.revokeRelaunch($0) },
-            terminate: { kill($0, SIGTERM) },
+            terminate: { pid, force in kill(pid, force ? SIGKILL : SIGTERM) },
             now: { Date() }
         )
     }

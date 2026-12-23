@@ -66,7 +66,9 @@ enum UILanguage {
     private static let attemptLanguageKey = "SafarierUILanguageRelaunchLanguage"
     private static let attemptDateKey = "SafarierUILanguageRelaunchDate"
     private static let attemptCountKey = "SafarierUILanguageRelaunchCount"
-    private static let revokedKey = "SafarierRevokedUILanguageRelaunch"
+    private static let revokedKey = "SafarierRevokedUILanguageRelaunches"
+    /// Several revoked instances can be on their way at once, but not many.
+    private static let maximumRevoked = 8
 
     static let relaunchIDKey = "SAFARIER_RELAUNCH_ID"
 
@@ -78,8 +80,26 @@ enum UILanguage {
         return id
     }()
 
+    private static let instanceKey = "SafarierUILanguageRelaunchInstance"
+
+    /// The new instance leaves its process ID as the first thing it does. LaunchServices may report it only once the app
+    /// has come up, and never for one that hangs before that.
+    static func announceInstance(_ id: String? = relaunchID, pid: Int32 = getpid(), in defaults: UserDefaults = .standard) {
+        guard let id else { return }
+        defaults.set("\(id) \(pid)", forKey: instanceKey)
+        defaults.synchronize()
+    }
+
+    static func announcedInstance(_ id: String, in defaults: UserDefaults = .standard) -> Int32? {
+        defaults.synchronize()
+        let parts = (defaults.string(forKey: instanceKey) ?? "").split(separator: " ")
+        guard parts.count == 2, parts[0] == id else { return nil }
+        return Int32(parts[1])
+    }
+
     static func revokeRelaunch(_ id: String, in defaults: UserDefaults = .standard) {
-        defaults.set(id, forKey: revokedKey)
+        let others = (defaults.stringArray(forKey: revokedKey) ?? []).filter { $0 != id }
+        defaults.set(Array((others + [id]).suffix(maximumRevoked)), forKey: revokedKey)
         defaults.synchronize()
     }
 
@@ -87,7 +107,7 @@ enum UILanguage {
     static func isRevoked(_ id: String? = relaunchID, in defaults: UserDefaults = .standard) -> Bool {
         guard let id else { return false }
         defaults.synchronize()
-        return defaults.string(forKey: revokedKey) == id
+        return defaults.stringArray(forKey: revokedKey)?.contains(id) == true
     }
 
     static func lastAttempt(in defaults: UserDefaults = .standard) -> UILanguageLaunchPolicy.Attempt? {

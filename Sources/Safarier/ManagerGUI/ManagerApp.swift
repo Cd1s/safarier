@@ -10,6 +10,7 @@ enum ManagerGUI {
 
     static func start() -> Never {
         if UILanguage.isRevoked() { exit(0) }
+        UILanguage.announceInstance()
         let workspace: SafarierWorkspace
         do {
             workspace = try SafarierWorkspace.default()

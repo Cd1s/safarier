@@ -266,11 +266,25 @@ final class UILanguageTests: XCTestCase {
         XCTAssertNil(UILanguage.lastAttempt(in: defaults))
     }
 
+    func testNewInstanceAnnouncesItself() {
+        XCTAssertNil(UILanguage.announcedInstance("a", in: defaults))
+        UILanguage.announceInstance(nil, pid: 1, in: defaults)
+        UILanguage.announceInstance("a", pid: 4242, in: defaults)
+        XCTAssertEqual(UILanguage.announcedInstance("a", in: defaults), 4242)
+        XCTAssertNil(UILanguage.announcedInstance("b", in: defaults), "left by an earlier relaunch")
+    }
+
     func testOnlyTheRevokedRelaunchIsStopped() {
         XCTAssertFalse(UILanguage.isRevoked("a", in: defaults))
         UILanguage.revokeRelaunch("a", in: defaults)
         XCTAssertTrue(UILanguage.isRevoked("a", in: defaults))
         XCTAssertFalse(UILanguage.isRevoked("b", in: defaults))
+        UILanguage.revokeRelaunch("b", in: defaults)
+        XCTAssertTrue(UILanguage.isRevoked("a", in: defaults), "a later one does not bring the first one back")
+        XCTAssertTrue(UILanguage.isRevoked("b", in: defaults))
+        for index in 0..<100 { UILanguage.revokeRelaunch("\(index)", in: defaults) }
+        XCTAssertFalse(UILanguage.isRevoked("a", in: defaults), "the list does not grow forever")
+        XCTAssertTrue(UILanguage.isRevoked("98", in: defaults))
         XCTAssertFalse(UILanguage.isRevoked(nil, in: defaults), "a normal start")
     }
 
@@ -287,6 +301,7 @@ final class UILanguageTests: XCTestCase {
         var openedIDs: [String] = []
         var revoked: [String] = []
         var terminated: [Int32] = []
+        var killed: [Int32] = []
         var alive: Set<Int32> = [FakeSystem.ownPID]
         var state = UILanguageRelauncher.LaunchState.pending
         var now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -319,6 +334,7 @@ final class UILanguageTests: XCTestCase {
                     self.holder = Self.ownPID
                     return true
                 },
+                lockOwner: { self.holder },
                 readyManager: { self.holder == self.ready ? self.ready : nil },
                 isAlive: { self.alive.contains($0) },
                 lastAttempt: { self.attempt },
@@ -330,7 +346,9 @@ final class UILanguageTests: XCTestCase {
                     return { self.state }
                 },
                 revoke: { self.revoked.append($0) },
-                terminate: { self.terminated.append($0) },
+                terminate: { pid, force in
+                    if force { self.killed.append(pid) } else { self.terminated.append(pid) }
+                },
                 now: { self.now }
             ))
         }
@@ -369,6 +387,48 @@ final class UILanguageTests: XCTestCase {
         system.exit(pid: 200)
         XCTAssertEqual(relauncher.poll(), .failed)
         XCTAssertEqual(system.holder, FakeSystem.ownPID)
+    }
+
+    /// It got the lock and hangs before it has an interface. Leaving would make it the only manager.
+    func testNewInstanceThatHangsWithTheLockIsStopped() {
+        for needsForce in [false, true] {
+            let system = FakeSystem()
+            let relauncher = system.makeRelauncher()
+            relauncher.begin(language: "ru")
+            system.state = .running(pid: 200)
+            system.startManager(pid: 200)
+            system.now += 29
+            XCTAssertEqual(relauncher.poll(), .waiting)
+            XCTAssertEqual(system.terminated, [], "a slow start gets its time")
+
+            system.now += 2
+            XCTAssertEqual(relauncher.poll(), .waiting)
+            XCTAssertEqual(system.terminated, [200])
+            XCTAssertEqual(relauncher.poll(), .waiting)
+            XCTAssertEqual(system.killed, [])
+            if needsForce {
+                system.now += UILanguageRelauncher.terminationGrace
+                XCTAssertEqual(relauncher.poll(), .waiting)
+                XCTAssertEqual(system.killed, [200])
+            }
+            system.exit(pid: 200)
+            XCTAssertEqual(relauncher.poll(), .failed)
+            XCTAssertEqual(system.holder, FakeSystem.ownPID)
+            XCTAssertEqual(system.terminated, [200], "asked once")
+        }
+    }
+
+    func testManagerStaysEvenIfHangingInstanceCannotBeKilled() {
+        let system = FakeSystem()
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: "ru")
+        system.state = .running(pid: 200)
+        system.startManager(pid: 200)
+        system.now += UILanguageRelauncher.handoverTimeout + 1
+        XCTAssertEqual(relauncher.poll(), .waiting)
+        system.now += UILanguageRelauncher.terminationTimeout + 1
+        XCTAssertEqual(relauncher.poll(), .failed)
+        XCTAssertFalse(relauncher.isBusy)
     }
 
     /// Quitting while the new instance is on its way: it must not come up afterwards.
@@ -436,6 +496,7 @@ final class UILanguageTests: XCTestCase {
         XCTAssertEqual(relauncher.poll(), .waiting)
         system.now += UILanguageRelauncher.handoverTimeout + 1
         XCTAssertEqual(relauncher.poll(), .handedOver, "there cannot be two managers")
+        XCTAssertEqual(system.terminated, [], "this process did not start it")
         XCTAssertEqual(system.holder, 300)
     }
 

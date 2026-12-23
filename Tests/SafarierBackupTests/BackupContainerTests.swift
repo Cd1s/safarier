@@ -53,7 +53,7 @@ final class BackupContainerTests: XCTestCase {
         XCTAssertNotEqual(try write(passphrase: testPassphrase).suffix(1000), try write(passphrase: testPassphrase).suffix(1000))
     }
 
-    func testPassphrase() throws {
+    func testOnlyTheRightPassphraseOpensABackup() throws {
         _ = try write(passphrase: "pässword-long")
         assertThrows(.wrongPassphrase, try readAll(passphrase: "password-long"))
         assertThrows(.passphraseRequired, try readAll(passphrase: nil))

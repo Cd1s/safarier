@@ -64,6 +64,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private var reportPrinted = false
     private var didFinishLaunching = false
     private var pendingStartup: (urls: [URL], background: Bool)?
+    /// 启动页签要等扩展载入完成再打开（最多等 `extensionStartupTimeout` 秒），见 `start(urls:background:)`。
+    private var waitedForExtensions = false
+    static let extensionStartupTimeout: Double = 5
     /// 默认关闭：普通浏览时不向系统登记可远程检查的调试目标。「开发 → 允许检查网页元素」打开，
     /// ⌥⌘I / ⌥⌘C 打开检查器时也会自动打开（之后新开的窗口、网页弹窗都跟着这个值）。网页读不到它。
     private(set) var inspectable = false
@@ -256,7 +259,16 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 启动页签共用一个窗口，全部挂好后再统一选中第一项并决定前后台显示，避免中途切页和窗口闪烁。
     func start(urls: [URL], background: Bool = false) {
-        _ = try? startAgentBridge()
+        // 扩展的后台脚本还没注册好监听器时，起始页里的内容脚本发出的消息会丢失：等扩展载入，最多等这么久。
+        // Agent socket 也等到这之后：它一应答，Agent 就会把环境当作已经打开了启动页签。
+        // The runtime also exists without extensions (they can be enabled later): nothing to wait for then.
+        if let runtime = extensionRuntime, !runtime.states.isEmpty, !waitedForExtensions {
+            waitedForExtensions = true
+            Self.runOnce(after: { await runtime.waitUntilSettled() }, timeout: Self.extensionStartupTimeout) { [weak self] in
+                self?.start(urls: urls, background: background)
+            }
+            return
+        }
         let first = openWindow(url: urls.first, background: true)
         first.window.center()
         var anchor = first
@@ -268,6 +280,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             NSApp.activate(ignoringOtherApps: true)
             first.window.makeKeyAndOrderFront(nil)
         }
+        // 启动页签建好、选好之后再接受 Agent：它一应答，Agent 就会把环境当作已经打开。
+        _ = try? startAgentBridge()
     }
 
     /// Runner 入口在 `app.run()` 之前调这里：等 `applicationDidFinishLaunching` 完成再建窗并激活，
@@ -477,8 +491,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     var openControllers: [BrowserWindowController] { controllers }
 
     func controllerClosed(_ controller: BrowserWindowController) {
-        extensionHooks?.tabClosed(controller)
         controllers.removeAll { $0 === controller }
+        extensionHooks?.tabClosed(controller)
     }
 
     private func registerExtensionController(_ controller: BrowserWindowController, activate: Bool) {

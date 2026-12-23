@@ -423,6 +423,19 @@ final class ExtensionBridgeTests: XCTestCase {
         XCTAssertEqual(context_.openTabs.count, 2, "both restored tabs are announced to the extension")
     }
 
+    /// Startup tabs open after the extensions have loaded, so messages from their content scripts find a listener.
+    func testStartupTabsWaitForExtensions() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, _, _, _, _) = try await makeSession(settle: false)
+        let runtime = try XCTUnwrap(session.extensionRuntime)
+        session.start(urls: [URL(string: "about:blank#one")!], background: true)
+        XCTAssertTrue(session.openControllers.isEmpty, "opened a tab before the extensions were loaded")
+        let deadline = Date().addingTimeInterval(BrowserSession.extensionStartupTimeout + 5)
+        while session.openControllers.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(session.openControllers.count, 1)
+        XCTAssertFalse(runtime.states.values.contains(.pending), "\(runtime.states)")
+    }
+
     /// The first `status` an Agent receives already lists the startup tabs, in order, with the first one selected.
     func testAgentSeesStartupTabsOnFirstStatus() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }

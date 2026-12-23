@@ -143,7 +143,7 @@ enum AboutAndUpdateController {
             NSWorkspace.shared.open(release.htmlURL)
             return
         }
-        let session = URLSession(configuration: .ephemeral)
+        let session = UpdateChecker.makeSession()
         defer { session.finishTasksAndInvalidate() }
 
         onProgress?(L10n.text("正在下载 %@…", zipAsset.name))

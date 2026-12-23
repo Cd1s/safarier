@@ -246,6 +246,7 @@
 "--color 只能是 %@" = "--color must be one of %@";
 "找不到组「%@」，还没有任何组。用 group create --name NAME 新建。" = "Group “%@” not found; there are no groups yet. Create one with group create --name NAME.";
 "找不到组「%@」，现有：%@" = "Group “%@” not found. Existing groups: %@";
+"有多个名为「%@」的组，请改用 ID：\n%@" = "There are several groups named “%@”. Use the ID instead:\n%@";
 "组名不能是 none，它表示不分组" = "A group can't be named none, which stands for no group";
 "请提供 --name 或 --color" = "Provide --name or --color";
 "不能把组合并到它自己" = "A group can't be merged into itself";

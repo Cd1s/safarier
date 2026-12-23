@@ -75,6 +75,122 @@ final class ManagerOrganizeTests: XCTestCase {
         XCTAssertEqual(ManagerModel(workspace: workspace, defaults: defaults).collapsedGroups, [])
     }
 
+    func testCollapsingAGroupMovesTheSelectionToItAndOpeningBringsItBack() throws {
+        let work = try workspace.createProfileGroup(name: "Work"), shops = try workspace.createProfileGroup(name: "Shops")
+        let a = try insert("a", group: work), b = try insert("b", group: work), c = try insert("c", group: shops)
+        let model = makeModel()
+        defer { model.setCollapsed(false, groups: [work.id, shops.id]) }
+        for selected in [[a], [a, b]] {
+            model.select(Set(selected.map(\.id)))
+            model.setCollapsed(true, groups: [work.id])
+            XCTAssertEqual(model.selectedProfileIDs, [], "a shortcut has nothing to act on")
+            XCTAssertNil(model.selection)
+            XCTAssertEqual(model.selectedGroup, work.id)
+            XCTAssertEqual(model.groupOfSelection?.id, work.id)
+            model.setCollapsed(false, groups: [work.id])
+            XCTAssertEqual(model.selectedProfileIDs, Set(selected.map(\.id)))
+            XCTAssertNil(model.selectedGroup)
+        }
+
+        model.selection = .profile(a.id)
+        model.setCollapsed(true, groups: [work.id])
+        model.selection = .profile(c.id)
+        model.setCollapsed(false, groups: [work.id])
+        XCTAssertEqual(model.selection, .profile(c.id), "what was selected since stays")
+
+        model.select([a.id, c.id])
+        model.setCollapsed(true, groups: [work.id, shops.id])
+        XCTAssertNil(model.selectedGroup, "two groups: neither stands for the selection")
+        XCTAssertEqual(model.selectedProfileIDs, [])
+        XCTAssertEqual(model.selectedItems, [])
+
+        model.selectGroup(shops.id)
+        model.deleteGroup(shops)
+        XCTAssertNil(model.selectedGroup)
+    }
+
+    /// Without any click of the user: another process files the selected environment in a collapsed group.
+    func testAnEnvironmentThatBecomesHiddenIsNoLongerActedOn() throws {
+        let work = try workspace.createProfileGroup(name: "Work")
+        let a = try insert("a")
+        let model = makeModel()
+        model.setCollapsed(true, groups: [work.id])
+        defer { model.setCollapsed(false, groups: [work.id]) }
+        model.selection = .profile(a.id)
+        try workspace.profiles.mutate(id: a.id) { $0.groupID = work.id }
+        model.reload()
+        XCTAssertEqual(model.selectedProfileIDs, [])
+        try workspace.profiles.mutate(id: a.id) { $0.isPinned = true }
+        model.reload()
+        XCTAssertEqual(model.selectedProfileIDs, [a.id], "pinned ones are listed above the groups")
+    }
+
+    func testSearchWithoutHitsLeavesNothingToActOn() throws {
+        let work = try workspace.createProfileGroup(name: "Work")
+        let a = try insert("alpha"), b = try insert("beta"), hidden = try insert("hidden", group: work)
+        let model = makeModel()
+        defer { model.setCollapsed(false, groups: [work.id]) }
+        model.select([a.id, b.id])
+        model.searchQuery = "zzz"
+        XCTAssertEqual(model.selectedProfileIDs, [])
+        XCTAssertNil(model.selection)
+        model.searchQuery = "zzzz"
+        model.searchQuery = ""
+        XCTAssertEqual(model.selectedProfileIDs, [a.id, b.id], "back after the search")
+
+        model.setCollapsed(true, groups: [work.id])
+        model.searchQuery = "hidden"
+        XCTAssertEqual(model.selectedProfileIDs, [hidden.id], "a result is visible whatever its group")
+        // Renamed elsewhere, so that it is no longer a result of the same search.
+        try workspace.profiles.mutate(id: hidden.id) { $0.name = "renamed" }
+        model.reload()
+        XCTAssertEqual(model.selectedProfileIDs, [])
+        try workspace.profiles.mutate(id: hidden.id) { $0.name = "hidden" }
+        model.reload()
+        model.searchQuery = ""
+        XCTAssertEqual(model.selection, .profile(hidden.id))
+        XCTAssertEqual(model.collapsedGroups, [], "what was found is visible in the list as well")
+
+        model.searchQuery = "alpha"
+        model.selection = .profile(b.id)
+        XCTAssertEqual(model.searchQuery, "", "going to an environment ends a search that hides it")
+        XCTAssertEqual(model.selectedProfileIDs, [b.id])
+    }
+
+    /// Groups and environments are two files. After a crash between the two writes, one may refer to a group that is not there.
+    func testAnUnknownGroupMeansNoGroupEverywhere() async throws {
+        let empty = try workspace.createProfileGroup(name: "Empty")
+        let lost = ProfileGroup(name: "Lost")
+        let a = try insert("a", group: lost), b = try insert("b")
+        let model = makeModel()
+        XCTAssertEqual(names(model), [[], ["a", "b"]])
+        XCTAssertEqual(model.selectedProfileIDs, [a.id])
+        XCTAssertNil(model.groupOfSelection)
+        XCTAssertNil(model.group(of: a))
+        XCTAssertEqual(model.profiles(matching: "a").map(\.id), [a.id])
+
+        XCTAssertTrue(model.canStep([a.id], by: 1))
+        model.step([a.id], by: 1)
+        XCTAssertEqual(names(model), [[], ["b", "a"]])
+        model.perform(.pin, on: [a.id])
+        model.perform(.unpin, on: [a.id])
+        model.perform(.duplicate, on: [a.id, b.id])
+        XCTAssertEqual(model.sections.last?.profiles.count, 4)
+        let editor = model.editor(for: try XCTUnwrap(model.profile(a.id)))
+        editor.values.notes = "still editable"
+        let saved = await editor.save(using: model, selectSavedProfile: false)
+        XCTAssertTrue(saved, editor.errorText ?? "")
+
+        let listed = try json(run("profile", "list", "--group", "none", "--json"))
+        XCTAssertEqual(listed.count, 4)
+        XCTAssertTrue(listed.allSatisfy { $0["group"] is NSNull && $0["groupID"] is NSNull })
+        XCTAssertEqual(try json(run("group", "list", "--json")).map { $0["profiles"] as? Int }, [0])
+
+        model.perform(.move(to: empty.id), on: [a.id])
+        XCTAssertEqual(names(model).first, ["a"], "and it can be filed again")
+        XCTAssertNil(model.message)
+    }
+
     // MARK: - Changes and undo
 
     func testGroupLifecycleCanBeUndoneStepByStep() throws {
@@ -355,6 +471,7 @@ final class ManagerOrganizeTests: XCTestCase {
         model.select(ids)
         let views: [(String, AnyView)] = [
             ("sidebar", AnyView(ManagerSidebar(model: model))),
+            ("group", AnyView(ProfileGroupDetailView(model: model, group: work))),
             ("selection", AnyView(BulkSelectionView(model: model, ids: ids))),
             ("bulk", AnyView(BulkActionSheet(model: model, action: .move(to: work.id), ids: ids))),
             ("delete", AnyView(BulkActionSheet(model: model, action: .delete, ids: ids))),
@@ -453,6 +570,22 @@ final class ManagerOrganizeTests: XCTestCase {
         let record = try XCTUnwrap(workspace.profiles.record(id: XCTUnwrap(UUID(uuidString: created))))
         XCTAssertTrue(record.isPinned)
         XCTAssertNotNil(record.groupID)
+    }
+
+    func testTwoGroupsWithOneNameAreNotGuessed() throws {
+        let a = try insert("a")
+        let twins = [ProfileGroup(name: "Work"), ProfileGroup(name: "work")]
+        try JSONDocumentStore<ProfileGroup>(fileURL: root.appendingPathComponent("groups.json")).save(twins)
+        _ = run("profile", "update", a.id.uuidString, "--group", "Work", status: 64)
+        _ = run("group", "delete", "Work", status: 64)
+        XCTAssertEqual(try workspace.profiles.all(), [a])
+        XCTAssertEqual(try workspace.profileGroups.all(), twins)
+        XCTAssertThrowsError(try ManagerCLI.parseGroup("Work", in: twins)) { error in
+            let message = (error as? CLIError)?.message ?? ""
+            for twin in twins { XCTAssertTrue(message.contains(twin.id.uuidString), message) }
+        }
+        _ = run("profile", "update", a.id.uuidString, "--group", twins[1].id.uuidString)
+        XCTAssertEqual(try workspace.profiles.record(id: a.id)?.groupID, twins[1].id)
     }
 
     /// Subscription nodes and custom outbounds are stored with their credentials.

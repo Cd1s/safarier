@@ -92,7 +92,12 @@ extension ManagerCLI {
 
     private static func resolveGroup(_ raw: String, in groups: [ProfileGroup]) throws -> ProfileGroup {
         if let id = UUID(uuidString: raw), let group = groups.first(where: { $0.id == id }) { return group }
-        if let group = groups.first(where: { $0.name.caseInsensitiveCompare(raw) == .orderedSame }) { return group }
+        let named = groups.filter { $0.name.caseInsensitiveCompare(raw) == .orderedSame }
+        // This version does not create two groups with one name, but the file may have been edited by hand.
+        if named.count > 1 {
+            throw CLIError(L10n.text("有多个名为「%@」的组，请改用 ID：\n%@", raw, named.map { "\($0.id.uuidString) \($0.name)" }.joined(separator: "\n")))
+        }
+        if let group = named.first { return group }
         throw CLIError(groups.isEmpty
             ? L10n.text("找不到组「%@」，还没有任何组。用 group create --name NAME 新建。", raw)
             : L10n.text("找不到组「%@」，现有：%@", raw, groups.map(\.name).joined(separator: ", ")))

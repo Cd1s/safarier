@@ -282,6 +282,7 @@
 "--color 只能是 %@" = "--color şunlardan biri olmalı: %@";
 "找不到组「%@」，还没有任何组。用 group create --name NAME 新建。" = "“%@” grubu bulunamadı; henüz grup yok. group create --name NAME ile oluşturun.";
 "找不到组「%@」，现有：%@" = "“%@” grubu bulunamadı. Mevcut gruplar: %@";
+"有多个名为「%@」的组，请改用 ID：\n%@" = "“%@” adlı birden fazla grup var. Bunun yerine kimliği kullanın:\n%@";
 "组名不能是 none，它表示不分组" = "Bir grubun adı none olamaz; bu, grupsuz anlamına gelir";
 "请提供 --name 或 --color" = "--name veya --color belirtin";
 "不能把组合并到它自己" = "Bir grup kendisiyle birleştirilemez";

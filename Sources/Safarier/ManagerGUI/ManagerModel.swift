@@ -124,8 +124,24 @@ final class ManagerModel: ObservableObject {
     @Published private(set) var refreshing: Set<UUID> = []
     /// 正在清理网站数据的 profile。
     @Published private(set) var purging: Set<UUID> = []
-    /// Everything that is selected in the sidebar.
-    @Published var selectedItems: Set<Selection> = []
+    /// Everything that is selected in the sidebar. Actions use `selectedProfileIDs`, which leaves out what is not visible.
+    @Published var selectedItems: Set<Selection> = [] {
+        didSet {
+            guard !selectedItems.isEmpty else { return }
+            if selectedGroup != nil { selectedGroup = nil }
+            selectionInCollapsedGroup = []
+        }
+    }
+    /// The group the detail area shows. Only while no item is selected: a list cannot select its section headers.
+    @Published private(set) var selectedGroup: UUID?
+    /// What was selected in `selectedGroup` when it was collapsed; it comes back when the group is opened.
+    private var selectionInCollapsedGroup: Set<Selection> = []
+    /// The text in the search field of the sidebar.
+    @Published var searchQuery = "" {
+        didSet { if searchQuery != oldValue { searchQueryChanged() } }
+    }
+    /// What was selected before a search found nothing.
+    private var selectionBeforeSearch: Set<Selection> = []
     /// The one item the detail area shows; nil if none or several are selected.
     var selection: Selection? {
         get { selectedItems.count == 1 ? selectedItems.first : nil }
@@ -301,14 +317,41 @@ final class ManagerModel: ObservableObject {
             report(L10n.text("读取数据失败"), error)
         }
         refreshRunningState()
-        let existing = selectedItems.filter { item in
-            switch item {
-            case .profile(let id): return profile(id) != nil
-            case .subscription(let id): return subscription(id) != nil
-            case .proxy(let id): return proxy(id) != nil
-            }
-        }
+        let existing = selectedItems.filter(exists)
         if existing != selectedItems { selectedItems = existing }
+        if let id = selectedGroup, group(id) == nil { selectedGroup = nil }
+    }
+
+    private func exists(_ item: Selection) -> Bool {
+        switch item {
+        case .profile(let id): return profile(id) != nil
+        case .subscription(let id): return subscription(id) != nil
+        case .proxy(let id): return proxy(id) != nil
+        }
+    }
+
+    func selectGroup(_ id: UUID) {
+        selectedItems = []
+        selectionInCollapsedGroup = []
+        selectedGroup = id
+    }
+
+    private func searchQueryChanged() {
+        guard isSearching else {
+            if selectedItems.isEmpty { selectedItems = selectionBeforeSearch.filter(exists) }
+            selectionBeforeSearch = []
+            // Back in the grouped list, where the environment that was found may be in a collapsed group.
+            if case .profile(let id) = selection { revealInSidebar(id) }
+            return
+        }
+        // Return opens the best match right after typing, and the list shows which one that is.
+        if let best = searchProfiles(searchQuery).first {
+            selectedItems = [.profile(best.id)]
+        } else {
+            if !selectedItems.isEmpty { selectionBeforeSearch = selectedItems }
+            selectedItems = []
+            selectedGroup = nil
+        }
     }
 
     func setCollapsed(_ collapsed: Bool, groups ids: Set<UUID>) {
@@ -316,8 +359,20 @@ final class ManagerModel: ObservableObject {
         guard next != collapsedGroups else { return }
         collapsedGroups = next
         defaults.set(next.map(\.uuidString).sorted(), forKey: Self.collapsedGroupsKey)
-        // An action must not reach environments that the user no longer sees.
-        if collapsed, selectedItems.count > 1 { selectedItems.subtract(hiddenProfileIDs.map(Selection.profile)) }
+        // Search results are listed whatever their group.
+        guard !isSearching else { return }
+        if collapsed {
+            let hidden = selectedItems.intersection(hiddenProfileIDs.map(Selection.profile))
+            selectedItems.subtract(hidden)
+            guard selectedItems.isEmpty else { return }
+            let owners = hidden.isEmpty ? ids : Set(hidden.compactMap { item -> UUID? in
+                if case .profile(let id) = item { return profile(id)?.groupID } else { return nil }
+            })
+            selectedGroup = owners.count == 1 ? owners.first : nil
+            selectionInCollapsedGroup = hidden
+        } else if let selectedGroup, ids.contains(selectedGroup) {
+            selectedItems = selectionInCollapsedGroup.filter(exists)
+        }
     }
 
     /// Runner 是独立进程，状态只能看锁：定时轮询，回到前台时顺便重读数据。

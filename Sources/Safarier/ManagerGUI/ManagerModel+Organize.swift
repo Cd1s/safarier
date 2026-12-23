@@ -13,8 +13,20 @@ extension ManagerModel {
 
     // MARK: - Selection
 
+    /// The selected environments that are listed right now. A shortcut must not start, stop or delete something that the user
+    /// cannot see, however it came to be hidden: by hand, by a search, or because another process filed or renamed it.
     var selectedProfileIDs: Set<UUID> {
-        Set(selectedItems.compactMap { item -> UUID? in if case .profile(let id) = item { return id } else { return nil } })
+        let selected = Set(selectedItems.compactMap { item -> UUID? in if case .profile(let id) = item { return id } else { return nil } })
+        return selected.isEmpty ? [] : selected.intersection(listedProfileIDs)
+    }
+
+    var isSearching: Bool { !ProfileSearch.isBlank(searchQuery) }
+
+    /// In the order of the list.
+    var listedProfileIDs: [UUID] {
+        if isSearching { return searchProfiles(searchQuery).map(\.id) }
+        let hidden = hiddenProfileIDs
+        return sections.flatMap(\.profiles).map(\.id).filter { !hidden.contains($0) }
     }
 
     /// What a menu or a drag that starts at `id` is about: the whole selection if `id` is part of it.
@@ -37,6 +49,10 @@ extension ManagerModel {
     }
 
     func revealInSidebar(_ id: UUID) {
+        if isSearching {
+            if listedProfileIDs.contains(id) { return }
+            searchQuery = ""
+        }
         guard hiddenProfileIDs.contains(id), let group = profile(id)?.groupID else { return }
         setCollapsed(false, groups: [group])
     }
@@ -136,8 +152,9 @@ extension ManagerModel {
         }
     }
 
-    /// The group all selected environments are in: where a new one most likely belongs.
+    /// The selected group, or the one all selected environments are in: where a new one most likely belongs.
     var groupOfSelection: ProfileGroup? {
+        if let selectedGroup { return group(selectedGroup) }
         let ids = selectedProfileIDs
         let selected = profiles.filter { ids.contains($0.id) }
         guard let group = selected.first.flatMap({ self.group(of: $0) }), selected.allSatisfy({ $0.groupID == group.id }) else { return nil }

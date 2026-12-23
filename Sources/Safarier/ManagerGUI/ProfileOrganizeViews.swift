@@ -138,17 +138,21 @@ struct ProfileGroupHeader: View {
 
     var body: some View {
         let isCollapsed = model.collapsedGroups.contains(group.id)
+        let isSelected = model.selectedGroup == group.id
         HStack(spacing: 6) {
             Circle().fill(group.color.swiftUI).frame(width: 8, height: 8)
             Text(group.name).lineLimit(1)
             Text(verbatim: "\(count)").foregroundStyle(.tertiary).monospacedDigit()
             Spacer(minLength: 0)
         }
+        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(isSelected ? 0.12 : 0)).padding(.horizontal, -4))
         .profileDropTarget(model: model, section: .group(group.id))
+        .onTapGesture { model.selectGroup(group.id) }
         .onDrag { ProfileDrag.provider(forGroup: group.id) }
         .contextMenu { ProfileGroupMenu(model: model, group: group) }
         .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isHeader)
+        .accessibilityAddTraits(isSelected ? [.isHeader, .isSelected] : .isHeader)
+        .accessibilityAction { model.selectGroup(group.id) }
         .accessibilityLabel(Text(L10n.text("组「%@」，%lld 个环境", group.name, count)))
         .accessibilityValue(Text(isCollapsed ? L10n.text("已折叠") : L10n.text("已展开")))
         .accessibilityAction(named: Text(isCollapsed ? L10n.text("展开") : L10n.text("折叠"))) {
@@ -641,7 +645,47 @@ enum BulkText {
     }
 }
 
-// MARK: - Several environments selected
+// MARK: - A group or several environments selected
+
+struct ProfileGroupDetailView: View {
+    @ObservedObject var model: ManagerModel
+    let group: ProfileGroup
+
+    var body: some View {
+        let members = model.members(of: group)
+        let ids = Set(members.map(\.id))
+        Form {
+            Section {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10, alignment: .leading)], alignment: .leading, spacing: 10) {
+                    Button { model.sheet = .newProfile(group: group.id) } label: { Label("在组内新建环境…", systemImage: "plus") }
+                    Button { model.sheet = .bulk(.start, ids) } label: { Label("启动组内环境…", systemImage: "play.fill") }
+                        .disabled(members.isEmpty)
+                    Button { model.sheet = .bulk(.stop, ids) } label: { Label("结束组内环境…", systemImage: "stop.fill") }
+                        .disabled(members.isEmpty)
+                    Button { model.select(ids) } label: { Label("选择组内全部环境", systemImage: "checklist") }
+                        .disabled(members.isEmpty)
+                    Button { model.sheet = .editGroup(group) } label: { Label("编辑组…", systemImage: "pencil") }
+                    Button(role: .destructive) { model.confirmation = .deleteGroup(group) } label: { Label("删除组…", systemImage: "trash") }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                HStack(spacing: 6) {
+                    Circle().fill(group.color.swiftUI).frame(width: 10, height: 10)
+                    Text(L10n.text("组「%@」，%lld 个环境", group.name, members.count))
+                }
+            }
+            Section("环境") {
+                ForEach(members) { profile in
+                    ProfileRow(profile: profile, proxy: model.proxyBinding(for: profile), state: model.runState(profile.id))
+                }
+                if members.isEmpty { Text("还没有环境").foregroundStyle(.tertiary) }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(group.name)
+        .navigationSubtitle("")
+    }
+}
 
 struct BulkSelectionView: View {
     @ObservedObject var model: ManagerModel

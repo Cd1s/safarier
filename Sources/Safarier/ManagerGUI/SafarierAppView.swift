@@ -117,7 +117,9 @@ struct SafarierAppView: View {
                 placeholder
             }
         case nil:
-            if model.selectedProfileIDs.count > 1 {
+            if let group = model.selectedGroup.flatMap(model.group) {
+                ProfileGroupDetailView(model: model, group: group)
+            } else if model.selectedProfileIDs.count > 1 {
                 BulkSelectionView(model: model, ids: model.selectedProfileIDs)
             } else {
                 placeholder
@@ -283,17 +285,16 @@ struct UpdateNotesSheet: View {
 
 struct ManagerSidebar: View {
     @ObservedObject var model: ManagerModel
-    @State private var query = ""
 
-    private var isSearching: Bool { !ProfileSearch.isBlank(query) }
+    private var query: String { model.searchQuery }
 
     var body: some View {
         let hits = model.searchProfiles(query)
         VStack(spacing: 0) {
             ProfileSearchField(
-                text: $query, prompt: L10n.text("搜索环境、账号或备注"),
+                text: $model.searchQuery, prompt: L10n.text("搜索环境、账号或备注"),
                 wantsFocus: model.wantsSearchFocus, onFocused: { model.wantsSearchFocus = false },
-                onCommand: { perform($0, on: isSearching ? hits.map(\.id) : visibleIDs) }
+                onCommand: { perform($0, on: model.listedProfileIDs) }
             )
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -305,21 +306,6 @@ struct ManagerSidebar: View {
                     }
             }
         }
-        // Return opens the best match right after typing, and the list shows which one that is.
-        .onChange(of: query) { _, query in
-            guard !ProfileSearch.isBlank(query) else {
-                // Back in the grouped list, where the environment that was found may be in a collapsed group.
-                if case .profile(let id) = model.selection { model.revealInSidebar(id) }
-                return
-            }
-            if let best = model.searchProfiles(query).first { model.selectedItems = [.profile(best.id)] }
-        }
-    }
-
-    /// In the order of the list, without those in collapsed groups.
-    private var visibleIDs: [UUID] {
-        let hidden = model.hiddenProfileIDs
-        return model.sections.flatMap(\.profiles).map(\.id).filter { !hidden.contains($0) }
     }
 
     private func perform(_ command: ProfileSearchField.Command, on ids: [UUID]) -> Bool {
@@ -340,7 +326,7 @@ struct ManagerSidebar: View {
         case .cancel:
             // The second Esc is the system's: it leaves the field.
             guard !query.isEmpty else { return false }
-            query = ""
+            model.searchQuery = ""
         }
         return true
     }
@@ -348,7 +334,7 @@ struct ManagerSidebar: View {
     private func list(_ hits: [ProfileSearchHit]) -> some View {
         List(selection: $model.selectedItems) {
             // The search covers environments only; the other lists would just push the results apart.
-            if isSearching {
+            if model.isSearching {
                 Section("环境") {
                     // Best match first, whatever the group; the row says which group it is.
                     ForEach(hits) { hit in row(hit.profile, match: hit.match, showsGroup: true) }

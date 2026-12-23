@@ -1189,6 +1189,9 @@
 "无法识别 %lld 行" = "%lld unrecognized";
 "粘贴或输入多行代理后，这里会实时显示解析结果与重名自动编号预览。" = "Paste or type multiple proxy lines to preview parsed results and automatic duplicate numbering.";
 "含认证" = "Auth";
+"与前面的一条重复。" = "Same as an earlier entry.";
+"已保存为「%@」。" = "Already saved as “%@”.";
+"%@ 另外，刚写入钥匙串的 %lld 条密码未能删除，请在“钥匙串访问”中搜索 app.safarier.proxy 手动清理。" = "%@ In addition, %lld passwords just written to the keychain could not be removed. Search for app.safarier.proxy in Keychain Access and delete them.";
 "钥匙串访问失败：%@" = "Keychain access failed: %@";
 "第 %lld 行缺少认证密码：%@" = "Line %lld is missing an authentication password: %@";
 "第 %lld 行无法识别：%@" = "Line %lld unrecognized: %@";

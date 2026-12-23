@@ -13,6 +13,7 @@ enum ProxyManagementError: Error, LocalizedError {
     case inUse([String])
     case usedAsUpstream([String])
     case credentialRollbackFailed
+    case credentialCleanupFailed(count: Int, reason: String)
 
     var errorDescription: String? {
         switch self {
@@ -28,6 +29,8 @@ enum ProxyManagementError: Error, LocalizedError {
             return L10n.text("这些代理仍将它用作前置：%@。请先更换前置连接。",
                              names.joined(separator: L10n.text("、")))
         case .credentialRollbackFailed: return L10n.text("配置保存失败，且原密码未能恢复。请重新设置该代理的认证密码。")
+        case .credentialCleanupFailed(let count, let reason):
+            return L10n.text("%@ 另外，刚写入钥匙串的 %lld 条密码未能删除，请在“钥匙串访问”中搜索 app.safarier.proxy 手动清理。", reason, count)
         }
     }
 }

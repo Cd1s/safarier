@@ -659,8 +659,8 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
 
     func webView(for context: WKWebExtensionContext) -> WKWebView? { browser?.webView }
     func title(for context: WKWebExtensionContext) -> String? { browser?.webView.title }
-    func url(for context: WKWebExtensionContext) -> URL? { browser?.webView.url }
-    func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !(browser?.webView.isLoading ?? false) }
+    func url(for context: WKWebExtensionContext) -> URL? { browser?.pageURL }
+    func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !(browser?.isPageLoading ?? false) }
 
     func isSelected(for context: WKWebExtensionContext) -> Bool {
         guard let browser else { return false }
@@ -691,7 +691,7 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     }
 
     func reload(fromOrigin: Bool, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        browser?.reload(fromOrigin: fromOrigin, initiator: .content(source: browser?.webView.url))
+        browser?.reload(fromOrigin: fromOrigin, initiator: .content(source: browser?.pageURL))
         completionHandler(nil)
     }
 

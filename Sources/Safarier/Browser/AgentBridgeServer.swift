@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import WebKit
 import SafarierCore
+import SafarierWebKit
 
 /// 每个运行中的 `BrowserSession` 持有的本地 Unix Domain Socket 自动化桥接服务端。
 /// 所有页面脚本均在 `WKContentWorld.defaultClient` 隔离世界中执行，不污染网页自身的 `window` 全局对象。
@@ -13,168 +14,10 @@ final class AgentBridgeServer {
     private let bindPath: String
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
+    private let tabs = NSMapTable<BrowserWindowController, AgentTab>.weakToStrongObjects()
+    /// Downloads whose end a wait has already told the agent.
+    private var reportedDownloads: Set<Int> = []
     private let acceptQueue = DispatchQueue(label: "safarier.agent.accept", qos: .userInitiated)
-
-    /// 注入到 `WKContentWorld.defaultClient` 的辅助脚本：维护 `window.__safarierRefs` 与 `window.safarier`。
-    private static let bootstrapJS = #"""
-    if (!window.__safarierRefs) window.__safarierRefs = Object.create(null);
-    window.safarier = {
-      visible(el) {
-        const style = getComputedStyle(el);
-        return !el.hidden && style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0;
-      },
-      resolve(target) {
-        if (!target) throw new Error('Empty target');
-        const raw = String(target).trim();
-        const cleaned = raw.replace(/^\[(?:ref=)?(e\d+)\]$/, '$1');
-        if (/^e\d+$/.test(cleaned)) {
-          const el = window.__safarierRefs[cleaned];
-          if (!el || !el.isConnected) throw new Error('Stale element reference; take a new snapshot: ' + cleaned);
-          return el;
-        }
-        const el = document.querySelector(raw);
-        if (!el) throw new Error('Element not found: ' + raw);
-        return el;
-      },
-      snapshot() {
-        const refs = Object.create(null);
-        window.__safarierRefs = refs;
-        const selector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="checkbox"], [role="tab"], [role="menuitem"], [role="option"], [role="combobox"], [contenteditable]:not([contenteditable="false"]), iframe, summary, [onclick]';
-        const elements = [], lines = [];
-        for (const el of document.querySelectorAll(selector)) {
-          const tag = el.tagName.toLowerCase();
-          const type = (el.getAttribute('type') || '').toLowerCase();
-          if (type === 'hidden' || !this.visible(el)) continue;
-          const ref = 'e' + (elements.length + 1);
-          refs[ref] = el;
-          const secret = type === 'password';
-          const label = String(el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') ||
-            el.getAttribute('name') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 160);
-          const r = el.getBoundingClientRect();
-          const x = r.x + r.width / 2, y = r.y + r.height / 2;
-          const value = secret ? '[redacted]' : ('value' in el ? String(el.value) : (el.isContentEditable ? el.innerText : null));
-          const checked = 'checked' in el ? Boolean(el.checked) : (el.hasAttribute('aria-checked') ? el.getAttribute('aria-checked') === 'true' : null);
-          const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
-          const inViewport = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
-          elements.push({ ref, tag, type: type || null, label, x, y, width: r.width, height: r.height, value, checked, disabled, inViewport });
-          let desc = '[' + ref + '] <' + tag + (type ? ' type="' + type + '"' : '') + '>';
-          if (label) desc += ' ' + JSON.stringify(label);
-          desc += ' @(' + Math.round(x) + ',' + Math.round(y) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ')';
-          if (value !== null) desc += ' value=' + JSON.stringify(value.slice(0, 160));
-          if (checked !== null) desc += ' checked=' + checked;
-          if (disabled) desc += ' disabled';
-          if (!inViewport) desc += ' offscreen';
-          lines.push(desc);
-        }
-        const title = document.title || '', url = location.href || '';
-        const textSummary = (document.body ? document.body.innerText || '' : '').trim().replace(/\s+/g, ' ').slice(0, 1000);
-        const header = 'Title: ' + title + '\nURL: ' + url + (textSummary ? '\nText: ' + textSummary : '');
-        return { title, url, textSummary, elements, formatted: header + '\nElements:\n' + (lines.join('\n') || '(none)') };
-      },
-      prepare(target) {
-        const el = this.resolve(target);
-        el.scrollIntoView({ block: 'center', inline: 'center' });
-        if (el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true') throw new Error('Element is not editable or enabled');
-        if (typeof el.focus === 'function') el.focus();
-        return el;
-      },
-      click(target) {
-        const el = this.prepare(target);
-        el.click();
-        return { clicked: String(target), tag: el.tagName.toLowerCase() };
-      },
-      setValue(el, value) {
-        const w = el.ownerDocument.defaultView;
-        const prototype = el instanceof w.HTMLInputElement ? w.HTMLInputElement.prototype :
-          el instanceof w.HTMLTextAreaElement ? w.HTMLTextAreaElement.prototype :
-          el instanceof w.HTMLSelectElement ? w.HTMLSelectElement.prototype : null;
-        if (prototype) {
-          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, value);
-        } else if (el.isContentEditable) {
-          el.textContent = value;
-        } else {
-          throw new Error('Target is not an input, textarea, select or editable element');
-        }
-      },
-      input(el, value, data, inputType) {
-        const w = el.ownerDocument.defaultView;
-        if (!el.dispatchEvent(new w.InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType, data }))) return false;
-        this.setValue(el, value);
-        el.dispatchEvent(new w.InputEvent('input', { bubbles: true, composed: true, inputType, data }));
-        return true;
-      },
-      fill(target, value) {
-        const el = this.prepare(target), text = String(value);
-        if (!this.input(el, text, text, 'insertText')) throw new Error('Page cancelled beforeinput');
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        return { filled: String(target), length: text.length };
-      },
-      async type(target, text, delayMs = 30) {
-        this.prepare(target);
-        const delay = Number(delayMs);
-        if (!Number.isFinite(delay) || delay < 0 || delay > 1000) throw new Error('delayMs must be between 0 and 1000');
-        let count = 0;
-        for (const key of String(text)) {
-          const el = document.activeElement;
-          if (!el || el.disabled || el.readOnly) throw new Error('Active element is not editable');
-          const options = { key, bubbles: true, cancelable: true, composed: true };
-          const down = el.dispatchEvent(new KeyboardEvent('keydown', options));
-          const press = down && el.dispatchEvent(new KeyboardEvent('keypress', options));
-          if (press) {
-            const current = el.isContentEditable ? el.textContent : el.value;
-            if (current === undefined) throw new Error('Active element is not editable');
-            let next;
-            if (el.maxLength === 1) next = key;
-            else if (typeof el.selectionStart === 'number') next = current.slice(0, el.selectionStart) + key + current.slice(el.selectionEnd);
-            else next = current + key;
-            if (el.maxLength > 1) next = next.slice(0, el.maxLength);
-            const caret = typeof el.selectionStart === 'number' ? el.selectionStart + key.length : next.length;
-            if (this.input(el, next, key, 'insertText')) {
-              if (typeof el.setSelectionRange === 'function') {
-                try { el.setSelectionRange(caret, caret); } catch (_) {}
-              }
-              count++;
-            }
-          }
-          el.dispatchEvent(new KeyboardEvent('keyup', options));
-          await this.wait(delay);
-        }
-        return { typed: String(target), characters: count };
-      },
-      press(key) {
-        const active = document.activeElement || document.body;
-        for (const type of ['keydown', 'keypress', 'keyup']) active.dispatchEvent(new KeyboardEvent(type, { key: String(key), bubbles: true, cancelable: true }));
-        return { pressed: String(key) };
-      },
-      wait(msOrSelector) {
-        if (typeof msOrSelector === 'string') return this.waitFor(msOrSelector);
-        return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(msOrSelector) || 0)));
-      },
-      async waitFor(query, timeoutMs = 10000) {
-        const timeout = Number(timeoutMs);
-        if (!query || !Number.isFinite(timeout) || timeout < 0 || timeout > 60000) throw new Error('waitFor requires a query and timeout between 0 and 60000 ms');
-        const deadline = performance.now() + timeout;
-        do {
-          let el;
-          try { el = this.resolve(query); } catch (_) {}
-          if (!el) {
-            const needle = String(query).toLocaleLowerCase();
-            el = Array.from(document.querySelectorAll('body *')).find(node =>
-              this.visible(node) && !['SCRIPT', 'STYLE', 'IFRAME'].includes(node.tagName) &&
-              (node.innerText || '').trim().toLocaleLowerCase().includes(needle));
-          }
-          if (el && this.visible(el)) return { matched: String(query), tag: el.tagName.toLowerCase() };
-          if (performance.now() >= deadline) break;
-          await this.wait(Math.min(100, Math.max(0, deadline - performance.now())));
-        } while (true);
-        throw new Error('Timed out waiting for: ' + query);
-      },
-      text(selector) {
-        const el = selector ? this.resolve(selector) : document.body;
-        return el ? (el.innerText || el.textContent || el.value || '').trim() : '';
-      }
-    };
-    """#
 
     init(session: BrowserSession, socketURL: URL) {
         self.session = session
@@ -317,7 +160,10 @@ final class AgentBridgeServer {
             do {
                 request = try JSONDecoder().decode(AgentRequest.self, from: data)
             } catch {
-                Self.writeResponse(AgentResponse(ok: false, error: L10n.text("请求格式无效：%@", String(describing: error))), to: clientFD)
+                let message = AgentRequest.unknownAction(in: data).map {
+                    "Unknown action \($0): this environment runs an older Safarier than the command. Restart the environment."
+                } ?? L10n.text("请求格式无效：%@", String(describing: error))
+                Self.writeResponse(AgentResponse(ok: false, error: message), to: clientFD)
                 close(clientFD)
                 return
             }
@@ -346,6 +192,14 @@ final class AgentBridgeServer {
     // MARK: - 请求分发
 
     func handle(_ request: AgentRequest) async -> AgentResponse {
+        var response = await perform(request)
+        if response.dialog == nil, let controller = try? existingController(tab: request.tab) {
+            response.dialog = controller.pageQuestions.first?.agentDialog
+        }
+        return response
+    }
+
+    private func perform(_ request: AgentRequest) async -> AgentResponse {
         do {
             switch request.action {
             case .status, .tabs:
@@ -354,7 +208,7 @@ final class AgentBridgeServer {
                 return try await handleOpen(request)
             case .snapshot:
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let snapshot = try await captureSnapshot(in: controller.webView)
+                let snapshot = try await page(of: controller).snapshot(limit: request.limit)
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
@@ -367,52 +221,75 @@ final class AgentBridgeServer {
                     return AgentResponse(ok: false, error: L10n.text("click 缺少目标选择器或引用号（如 e1）"))
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let summary = try await runJavaScript(
-                    script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.click(target));",
-                    arguments: ["target": target],
-                    webView: controller.webView
-                )
-                return AgentResponse(
-                    ok: true,
-                    profileID: session.profile.id.uuidString,
-                    profileName: session.profile.name,
-                    message: "clicked \(target)",
-                    evalResultJSON: summary
-                )
+                let page = self.page(of: controller)
+                let place = try await page.place(target, frame: request.frame)
+                return try await act(page, "safarier.click(target)", ["target": target], in: place.frame, done: "clicked \(place.label)")
             case .fill:
                 guard let target = request.target, !target.isEmpty else {
                     return AgentResponse(ok: false, error: L10n.text("fill 缺少目标选择器或引用号（如 e1）"))
                 }
                 let value = request.value ?? ""
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let summary = try await runJavaScript(
-                    script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.fill(target, value));",
-                    arguments: ["target": target, "value": value],
-                    webView: controller.webView
+                let page = self.page(of: controller)
+                let place = try await page.place(target, frame: request.frame)
+                return try await act(page, "safarier.fill(target, value)", ["target": target, "value": value], in: place.frame, done: "filled \(place.label)")
+            case .wait:
+                guard let condition = AgentWaitCondition(rawValue: request.condition ?? "visible") else {
+                    throw AgentPageError("Unknown condition \(request.condition ?? "")")
+                }
+                let controller = try await resolveLoadedController(tab: request.tab)
+                let found = try await page(of: controller).wait(
+                    for: condition, request.target ?? "", frame: request.frame, milliseconds: request.timeoutMs ?? 10000
                 )
-                return AgentResponse(
-                    ok: true,
-                    profileID: session.profile.id.uuidString,
-                    profileName: session.profile.name,
-                    message: "filled \(target)",
-                    evalResultJSON: summary
-                )
-            case .type, .wait:
+                return AgentResponse(ok: true, evalResultJSON: found)
+            case .type:
                 guard let target = request.target, !target.isEmpty else {
                     return AgentResponse(ok: false, error: "Missing target")
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
-                let method = request.action == .type ? "type(target, value, delay)" : "waitFor(target, timeout)"
-                let summary = try await runJavaScript(
-                    script: "\(Self.bootstrapJS)\nreturn JSON.stringify(await window.safarier.\(method));",
-                    arguments: ["target": target, "value": request.value ?? "", "delay": request.delayMs ?? 30, "timeout": request.timeoutMs ?? 10000],
-                    webView: controller.webView
+                let page = self.page(of: controller)
+                let place = try await page.place(target, frame: request.frame)
+                let summary = try await page.helper(
+                    "safarier.type(target, value, delay)",
+                    ["target": target, "value": request.value ?? "", "delay": request.delayMs ?? 30], in: place.frame
                 )
                 return AgentResponse(ok: true, evalResultJSON: summary)
             case .clickXY:
                 let controller = try await resolveLoadedController(tab: request.tab)
+                if let question = controller.pageQuestions.first {
+                    throw AgentDialogError(dialog: question.agentDialog, openedByScript: false)
+                }
                 try await clickAtViewportPoint(request, in: controller.webView)
-                return AgentResponse(ok: true, message: "clicked viewport coordinates")
+                // The event reaches the page later; a dialog it opens belongs in this answer.
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                let opened = controller.pageQuestions.first.map { "; the page opened a dialog: \($0.agentDialog.summary)" } ?? ""
+                return AgentResponse(ok: true, message: "clicked viewport coordinates" + opened)
+            case .upload:
+                guard let target = request.target, !target.isEmpty else { throw AgentPageError("Missing target") }
+                let controller = try await resolveLoadedController(tab: request.tab)
+                let page = self.page(of: controller)
+                let place = try await page.place(target, frame: request.frame)
+                let upload = try AgentUpload(paths: request.files ?? [], frame: place.frame)
+                guard controller.agentUpload == nil else { throw AgentPageError("Another upload is waiting in this tab") }
+                controller.agentUpload = upload
+                defer { if controller.agentUpload === upload { controller.agentUpload = nil } }
+                let summary = try await page.helper("safarier.click(target)", ["target": target], in: place.frame)
+                for _ in 0..<60 where upload.outcome == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+                guard let outcome = upload.outcome else {
+                    throw AgentPageError("\(place.label) did not open a file chooser. Use the file input itself; a snapshot lists it as <input type=\"file\"> even when it is hidden")
+                }
+                try outcome.get()
+                return AgentResponse(
+                    ok: true,
+                    profileID: session.profile.id.uuidString,
+                    profileName: session.profile.name,
+                    message: "gave \(upload.files.map(\.lastPathComponent).joined(separator: ", ")) to \(place.label)",
+                    evalResultJSON: summary
+                )
+            case .downloads:
+                return try await handleDownloads(request)
+            case .dialog:
+                return try await handleDialog(request)
             case .focus:
                 let controller = try resolveController(tab: request.tab)
                 controller.loadDeferredIfNeeded()
@@ -426,7 +303,7 @@ final class AgentBridgeServer {
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let pageWorld = request.action == .evalPage
-                let bootstrap = pageWorld ? "" : Self.bootstrapJS + "\nconst safarier = window.safarier;"
+                let bootstrap = pageWorld ? "" : AgentPageScript.helpers + "\nconst safarier = window.safarier;"
                 let wrapped = """
                 \(bootstrap)
                 const __result = await (async () => {
@@ -434,10 +311,9 @@ final class AgentBridgeServer {
                 })();
                 return JSON.stringify(__result === undefined ? null : __result);
                 """
-                let jsonString = try await runJavaScript(
-                    script: wrapped, arguments: [:], webView: controller.webView,
-                    contentWorld: pageWorld ? .page : nil
-                )
+                let page = self.page(of: controller)
+                let place = try await page.place("", frame: request.frame ?? "main")
+                let jsonString = try await page.run(wrapped, in: place.frame, world: pageWorld ? .page : nil)
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
@@ -462,7 +338,7 @@ final class AgentBridgeServer {
                 let host = session.frontmostController ?? session.openControllers.last
                 let created = session.openTab(in: host, url: url, background: true)
                 if url != nil {
-                    await waitUntilLoaded(created.webView)
+                    await waitUntilLoaded(created)
                 }
                 return makeTabsResponse(message: "opened tab \(session.openControllers.count)")
             case .reloadScripts:
@@ -535,13 +411,105 @@ final class AgentBridgeServer {
         }
     }
 
+    private func page(of controller: BrowserWindowController) -> AgentPage {
+        let tab = tabs.object(forKey: controller) ?? AgentTab(webView: controller.webView)
+        tabs.setObject(tab, forKey: controller)
+        return AgentPage(controller: controller, tab: tab)
+    }
+
+    /// `alert` and its like stop the script inside the click or the input event: the action itself is done then.
+    private func act(_ page: AgentPage, _ expression: String, _ arguments: [String: Any], in frame: WebPageFrame?, done: String) async throws -> AgentResponse {
+        var response = AgentResponse(ok: true, profileID: session.profile.id.uuidString, profileName: session.profile.name, message: done)
+        do {
+            response.evalResultJSON = try await page.helper(expression, arguments, in: frame)
+        } catch let error as AgentDialogError where error.openedByScript {
+            response.message = "\(done); the page opened a dialog: \(error.dialog.summary)"
+            response.dialog = error.dialog
+        }
+        return response
+    }
+
+    private func handleDownloads(_ request: AgentRequest) async throws -> AgentResponse {
+        func all() -> [AgentDownload] { session.downloads.items.reversed().map { $0.agentDownload } }
+        func response(_ downloads: [AgentDownload]) -> AgentResponse {
+            AgentResponse(ok: true, profileID: session.profile.id.uuidString, profileName: session.profile.name, downloads: downloads)
+        }
+        if let number = request.download, !all().contains(where: { $0.number == number }) {
+            throw AgentPageError("There is no download \(number)")
+        }
+        guard request.waits == true else {
+            return response(all().filter { request.download == nil || $0.number == request.download })
+        }
+        let limit = request.timeoutMs ?? 60000
+        guard limit.isFinite, (0...600_000).contains(limit) else {
+            throw AgentPageError("The time limit must be between 0 and 600000 milliseconds")
+        }
+        let deadline = Date().addingTimeInterval(limit / 1000)
+        while true {
+            // Without a number: whatever ends first, also if that was before the agent began to wait.
+            let ended = all().first { item in
+                guard item.state != .running else { return false }
+                if let number = request.download { return item.number == number }
+                return !reportedDownloads.contains(item.number)
+            }
+            if let ended {
+                reportedDownloads.insert(ended.number)
+                var result = response([ended])
+                if ended.state == .failed {
+                    result.ok = false
+                    result.error = "The download failed: \(ended.summary)"
+                }
+                return result
+            }
+            if Date() >= deadline { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let running = all().filter { $0.state == .running }
+        throw AgentPageError("No download ended within \(Int(limit)) ms. "
+            + (running.isEmpty ? "None is running" : "Still running: " + running.map(\.summary).joined(separator: "; ")))
+    }
+
+    private func handleDialog(_ request: AgentRequest) async throws -> AgentResponse {
+        let controller: BrowserWindowController
+        if request.tab == nil, let waiting = session.openControllers.first(where: { !$0.pageQuestions.isEmpty }), session.frontmostController?.pageQuestions.isEmpty != false {
+            controller = waiting
+        } else {
+            controller = try existingController(tab: request.tab)
+        }
+        guard let question = controller.pageQuestions.first else {
+            guard request.answer == nil else { throw AgentPageError("No dialog is open") }
+            return AgentResponse(ok: true, message: "no dialog is open")
+        }
+        let dialog = question.agentDialog
+        guard let answer = request.answer else {
+            return AgentResponse(ok: true, message: dialog.summary, dialog: dialog)
+        }
+        guard answer == "accept" || answer == "dismiss" else { throw AgentPageError("The answer must be accept or dismiss") }
+        if answer == "accept", question.kind.needsPerson {
+            throw AgentPageError("Only the person at the computer can accept this: \(dialog.summary)")
+        }
+        if request.value != nil, answer != "accept" || question.kind != .prompt {
+            throw AgentPageError("Text can only be given to accept a prompt")
+        }
+        question.answer(answer == "accept", request.value)
+        for _ in 0..<60 where controller.pageQuestions.contains(where: { $0 === question }) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard !controller.pageQuestions.contains(where: { $0 === question }) else { throw AgentPageError("The dialog did not close") }
+        // A page often asks the next question right away.
+        try await Task.sleep(nanoseconds: 80_000_000)
+        let next = controller.pageQuestions.first?.agentDialog
+        return AgentResponse(ok: true, message: "\(answer)ed \(dialog.kind)" + (next.map { "; the next dialog is \($0.summary)" } ?? ""), dialog: next)
+    }
+
     private func makeTabsResponse(message: String? = nil) -> AgentResponse {
         AgentResponse(
             ok: true,
             profileID: session.profile.id.uuidString,
             profileName: session.profile.name,
             message: message,
-            tabs: collectTabInfos()
+            tabs: collectTabInfos(),
+            protocolVersion: AgentRequest.currentProtocol
         )
     }
 
@@ -554,7 +522,7 @@ final class AgentBridgeServer {
                 ? controller.requestedURL
                 : displayURL
             let url = candidate?.absoluteString ?? "about:blank"
-            return AgentTabInfo(index: idx + 1, title: title, url: url, isActive: controller === active)
+            return AgentTabInfo(index: idx + 1, title: title, url: url, isActive: controller === active, dialog: controller.pageQuestions.first?.agentDialog)
         }
     }
 
@@ -562,6 +530,10 @@ final class AgentBridgeServer {
         if session.openControllers.isEmpty {
             _ = session.openWindow(url: nil, background: true)
         }
+        return try existingController(tab: tab)
+    }
+
+    private func existingController(tab: Int?) throws -> BrowserWindowController {
         if let tab {
             let zeroBased = tab - 1
             guard session.openControllers.indices.contains(zeroBased) else {
@@ -582,7 +554,7 @@ final class AgentBridgeServer {
     private func resolveLoadedController(tab: Int?) async throws -> BrowserWindowController {
         let controller = try resolveController(tab: tab)
         if controller.loadDeferredIfNeeded() {
-            await waitUntilLoaded(controller.webView)
+            await waitUntilLoaded(controller)
         }
         return controller
     }
@@ -599,9 +571,12 @@ final class AgentBridgeServer {
             }
         }
         if parsedURL != nil {
-            await waitUntilLoaded(targetController.webView)
+            await waitUntilLoaded(targetController)
         }
-        return makeTabsResponse(message: parsedURL.map { "opened \($0.absoluteString)" } ?? "ready")
+        if let question = targetController.pageQuestions.first(where: { $0.kind.blocksScripts }) {
+            return makeTabsResponse(message: "the page opened a dialog: \(question.agentDialog.summary)")
+        }
+        return makeTabsResponse(message: parsedURL.map { "opened \($0.absoluteString)" + (targetController.webView.isLoading ? " (still loading)" : "") } ?? "ready")
     }
 
     private static func parseURL(_ raw: String) throws -> URL {
@@ -614,10 +589,11 @@ final class AgentBridgeServer {
         throw NSError(domain: "SafarierAgent", code: 400, userInfo: [NSLocalizedDescriptionKey: L10n.text("无效的 URL：%@", raw)])
     }
 
-    private func waitUntilLoaded(_ webView: WKWebView, timeout: TimeInterval = 8) async {
+    /// Also ends when the page asks something: it does not go on loading before the answer.
+    private func waitUntilLoaded(_ controller: BrowserWindowController, timeout: TimeInterval = 8) async {
         let deadline = Date().addingTimeInterval(timeout)
         try? await Task.sleep(nanoseconds: 50_000_000)
-        while webView.isLoading && Date() < deadline {
+        while controller.webView.isLoading && Date() < deadline && !controller.pageQuestions.contains(where: { $0.kind.blocksScripts }) {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }
@@ -661,42 +637,6 @@ final class AgentBridgeServer {
         }
     }
 
-    private func captureSnapshot(in webView: WKWebView) async throws -> AgentSnapshotPayload {
-        let jsonString = try await runJavaScript(
-            script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.snapshot());",
-            arguments: [:],
-            webView: webView
-        )
-        guard let data = jsonString.data(using: .utf8) else {
-            throw NSError(domain: "SafarierAgent", code: 500, userInfo: [NSLocalizedDescriptionKey: L10n.text("无法解码 snapshot JSON")])
-        }
-        return try JSONDecoder().decode(AgentSnapshotPayload.self, from: data)
-    }
-
-    private func runJavaScript(
-        script: String, arguments: [String: Any], webView: WKWebView,
-        contentWorld: WKContentWorld? = nil
-    ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: contentWorld ?? .defaultClient) { result in
-                switch result {
-                case .success(let value):
-                    if let string = value as? String {
-                        continuation.resume(returning: string)
-                    } else if JSONSerialization.isValidJSONObject(value),
-                              let data = try? JSONSerialization.data(withJSONObject: value),
-                              let encoded = String(data: data, encoding: .utf8) {
-                        continuation.resume(returning: encoded)
-                    } else {
-                        continuation.resume(returning: String(describing: value))
-                    }
-                case .failure(let error):
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-
     private func takePNGScreenshot(of webView: WKWebView, to destinationURL: URL) async throws {
         let image: NSImage = try await withCheckedThrowingContinuation { continuation in
             webView.takeSnapshot(with: nil) { image, error in
@@ -716,5 +656,22 @@ final class AgentBridgeServer {
         }
         try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try png.write(to: destinationURL, options: .atomic)
+    }
+}
+
+private extension DownloadsController.Item {
+    var agentDownload: AgentDownload {
+        let progress = download.progress
+        return AgentDownload(
+            number: number,
+            name: name,
+            state: failure != nil ? .failed : finished ? .finished : .running,
+            path: destination?.path,
+            // A data URL is the file itself.
+            url: (download.originalRequest?.url?.absoluteString).map { String($0.prefix(500)) },
+            receivedBytes: progress.completedUnitCount,
+            totalBytes: progress.totalUnitCount > 0 ? progress.totalUnitCount : nil,
+            error: failure
+        )
     }
 }

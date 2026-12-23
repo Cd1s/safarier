@@ -69,6 +69,11 @@
 "AI Agent 接入…" = "AI Agent Setup…";
 "Agent 消息超过 8 MiB 限制" = "Agent message exceeds the 8 MiB limit";
 "Agent 请求执行失败" = "Agent request failed";
+"等待这个条件时不要再写选择器或文字：%@" = "This wait condition takes no selector or text: %@";
+"wait 一次只能等待一个条件：%@" = "wait takes one condition at a time: %@";
+"agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。" = "agent dialog shows or answers a dialog of the page (alert, confirm, prompt, leaving the page). Only you can allow permissions, logins and opening other apps.";
+"agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。" = "agent click/fill/type/wait/eval accept --frame NAME to work in an embedded frame from the snapshot (such as f1; main is the main frame).";
+"这个环境仍在运行旧版 Safarier，不支持此命令；请关闭环境后重新打开。" = "This profile is still running an older Safarier version that does not support this command. Close the profile and open it again.";
 "Agent 返回了空响应" = "The agent returned an empty response";
 "Apple Pay 银行卡状态披露" = "Apple Pay card status disclosure";
 "Canvas / WebGL / Audio 动态噪声已启用" = "Canvas / WebGL / Audio noise enabled";
@@ -153,10 +158,17 @@
 "上一个" = "Previous";
 "下一个" = "Next";
 "下载" = "Downloads";
+"下载编号必须是整数：%@" = "The download number must be an integer: %@";
 "下载内容的 SHA-256 与发布的校验值不一致，已放弃安装" = "The downloaded SHA-256 doesn't match the published checksum, so installation was cancelled.";
 "下载失败（HTTP %lld）" = "Download failed (HTTP %lld)";
 "不允许" = "Don’t Allow";
 "不再询问（直接关闭）" = "Don't Ask Again (Close Directly)";
+"不再显示此网页的对话框" = "Don't show more dialogs from this page";
+"网页要求选择文件。" = "The page asks for a file.";
+"留在此网页" = "Stay on Page";
+"离开网页" = "Leave Page";
+"你在此网页中所做的更改可能不会保存。" = "Changes you made on this page may not be saved.";
+"要离开此网页吗？" = "Leave this page?";
 "不安全" = "Not Secure";
 "不支持的扩展 manifest 版本：%@。" = "Unsupported extension manifest version: %@.";
 "不支持的节点协议：%@。" = "Unsupported node protocol: %@.";
@@ -200,6 +212,7 @@
 "像素比要在 WebView 创建后设置" = "The pixel ratio is set after the WebView is created";
 "允许" = "Allow";
 "允许「%@」使用你的%@吗？" = "Allow “%@” to use your %@?";
+"请求来自嵌在「%@」网页里的内容。" = "The request comes from content embedded in a page on “%@”.";
 "允许检查网页元素" = "Allow Inspecting Web Elements";
 "先连接前置，再连接当前代理。" = "Connects to the upstream first, then to this proxy.";
 "全选" = "Select All";
@@ -481,6 +494,7 @@
 "无法打开页面" = "Cannot Open Page";
 "无法核验 sing-box 进程 %lld 的身份，已停止启动。" = "Could not verify the identity of sing-box process %lld; startup was aborted.";
 "无法获取 SHA-256 校验文件，已放弃安装" = "Couldn't fetch the SHA-256 checksum file, so installation was cancelled.";
+"这个版本没有发布 SHA-256 校验文件，无法确认下载内容，已放弃安装" = "This release has no SHA-256 checksum file, so the download can't be verified. Installation was cancelled.";
 "无法解析 Agent 响应：%@" = "Could not parse the agent response: %@";
 "无法解析代理服务器地址。" = "Could not resolve the proxy server address.";
 "无法解析测试站点地址。" = "Could not resolve the test site address.";
@@ -515,6 +529,14 @@
 "智能防跟踪没有确认开启（%@）" = "ITP could not be confirmed enabled (%@)";
 "智能防跟踪（ITP）开启（回读一致）" = "Intelligent Tracking Prevention (ITP) enabled (readback verified)";
 "更新包里没有 Safarier.app" = "The update package doesn't contain Safarier.app.";
+"更新包里有不该出现的内容（%@），已放弃安装" = "The update package contains something it shouldn't (%@), so installation was cancelled.";
+"更新包里的 App 不是 Safarier，已放弃安装" = "The app in the update package isn't Safarier, so installation was cancelled.";
+"更新包里的版本是 %@，不是发布的 %@，已放弃安装" = "The update package contains version %@ instead of the published %@, so installation was cancelled.";
+"更新包的版本 %@ 不高于已安装的 %@，已放弃安装" = "The update package's version %@ isn't newer than the installed %@, so installation was cancelled.";
+"新版本需要 macOS %@ 或更高版本，已保留当前版本" = "The new version requires macOS %@ or later. The current version was kept.";
+"Safarier 正在从系统的临时位置运行，无法更新。请退出后把 Safarier.app 移到「应用程序」文件夹再打开" = "Safarier is running from a temporary system location and can't be updated. Quit it, move Safarier.app to the Applications folder, and open it again.";
+"没有权限写入 %@，无法更新。请把 Safarier.app 移到「应用程序」文件夹，或手动下载安装" = "Can't update: no permission to write to %@. Move Safarier.app to the Applications folder, or download and install the update yourself.";
+"还有 %lld 个环境正在运行。请先关闭它们的浏览器窗口再更新" = "Profiles still running: %lld. Close their browser windows before updating.";
 "更新失败" = "Update Failed";
 "更早" = "Earlier";
 "最小化" = "Minimize";
@@ -523,7 +545,7 @@
 "未保存的修改" = "Unsaved Changes";
 "未启用" = "Disabled";
 "未找到" = "Not found";
-"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、tab-list、tab-new、tab-close）" = "Unknown agent subcommand: %@ (available: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, tab-list, tab-new, tab-close)";
+"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、upload、downloads、tab-list、tab-new、tab-close）" = "Unknown agent subcommand: %@ (available: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, upload, downloads, tab-list, tab-new, tab-close)";
 "未知" = "Unknown";
 "未知原因" = "Unknown reason";
 "未知命令：%@\n%@" = "Unknown command: %@\n%@";
@@ -1077,6 +1099,7 @@
 "「%@」正在运行但没有同步，重新启动这个环境后生效：%@" = "“%@” is running but did not apply the change. It takes effect after the profile restarts: %@";
 "油猴脚本和扩展默认关闭，按环境分别启用；扩展启用前会列出它申请的权限，数据和后台请求只属于这个环境。运行中的环境会自动同步，刷新网页即可生效。" = "Userscripts and extensions are off by default and enabled per profile. Before an extension is enabled, the permissions it requests are listed; its data and background requests belong to this profile only. Running profiles sync automatically; refresh pages to apply.";
 "允许「%@」打开「%@」吗？" = "Allow “%@” to open “%@”?";
+"链接：%@" = "Link: %@";
 "要在「%@」中打开此链接吗？" = "Open this link in “%@”?";
 "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。" = "This will use “%@” to open the external app “%@”. External apps don't use this environment's proxy, time zone, or language, and don't share its cookies or logins.";
 "没有可打开「%@」链接的应用" = "No App Can Open “%@” Links";

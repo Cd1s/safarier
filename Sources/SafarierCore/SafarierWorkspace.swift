@@ -240,6 +240,16 @@ public struct SafarierWorkspace: Sendable {
         ProfileLock.holderPID(profileID: profileID, in: locksDirectory)
     }
 
+    /// 其它进程正持有锁的环境，包括已经从 `profiles.json` 里删掉的。
+    public func runningProfileIDs() -> [UUID] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: locksDirectory.path)) ?? []
+        return names.compactMap { name in
+            guard name.hasSuffix(".lock"), let id = UUID(uuidString: String(name.dropLast(5))),
+                  isRunning(id), runnerPID(id) != getpid() else { return nil }
+            return id
+        }
+    }
+
     /// 图形管理器是否正在运行（按 `locks/manager.lock` 判断）。
     public func isManagerRunning() -> Bool {
         ManagerLock.isHeld(in: locksDirectory)

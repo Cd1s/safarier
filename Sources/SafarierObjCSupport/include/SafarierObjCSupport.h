@@ -78,4 +78,8 @@ FOUNDATION_EXPORT SFRCallStatus SFRCallVoid(id target, NSString *selectorName, N
 /// 只检查参数是 block（类型编码 `@?`）；回调在 WebKit 给的线程上执行（WKWebView 的回调在主线程）。
 FOUNDATION_EXPORT SFRCallStatus SFRCallWithDataCompletion(id target, NSString *selectorName, void (^completion)(NSData * _Nullable data, NSError * _Nullable error), NSString * _Nullable * _Nullable detail);
 
+/// `-(void)<selector>(void (^)(id))`
+/// Only checks that the argument is a block (type encoding `@?`); the block runs on the thread WebKit chooses.
+FOUNDATION_EXPORT SFRCallStatus SFRCallWithObjectCompletion(id target, NSString *selectorName, void (^completion)(id _Nullable object), NSString * _Nullable * _Nullable detail);
+
 NS_ASSUME_NONNULL_END

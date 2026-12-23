@@ -7,13 +7,18 @@ import WebKit
 final class DownloadsController: NSObject, WKDownloadDelegate {
     @MainActor
     final class Item {
+        /// Counts up from 1 while the environment runs.
+        let number: Int
         let download: WKDownload
         var destination: URL?
         var finished = false
         var failure: String?
         var observation: NSKeyValueObservation?
 
-        init(download: WKDownload) { self.download = download }
+        init(number: Int, download: WKDownload) {
+            self.number = number
+            self.download = download
+        }
 
         var name: String { destination?.lastPathComponent ?? download.originalRequest?.url?.lastPathComponent ?? L10n.text("下载") }
     }
@@ -21,7 +26,7 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
     private(set) var items: [Item] = []
     /// 有新下载或进度变化时通知（窗口据此显示工具栏按钮、刷新列表）。
     var onChange: (() -> Void)?
-    let directory: URL
+    var directory: URL
 
     init(directory: URL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")) {
@@ -30,7 +35,7 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
 
     func track(_ download: WKDownload) {
         download.delegate = self
-        let item = Item(download: download)
+        let item = Item(number: (items.first?.number ?? 0) + 1, download: download)
         item.observation = download.progress.observe(\.fractionCompleted) { [weak self] _, _ in
             DispatchQueue.main.async { self?.onChange?() }
         }

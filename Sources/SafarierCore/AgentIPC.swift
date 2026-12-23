@@ -21,6 +21,9 @@ public enum AgentCommandAction: String, Codable, Equatable, Sendable {
     case tabClose
     case reloadScripts
     case reloadExtensions
+    case dialog
+    case upload
+    case downloads
 }
 
 public struct AgentRequest: Codable, Equatable, Sendable {
@@ -36,6 +39,19 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     public var y: Double?
     public var delayMs: Double?
     public var timeoutMs: Double?
+    /// Name of an embedded frame from a snapshot (`f2`), or `main`.
+    public var frame: String?
+    /// For `dialog`: `accept` or `dismiss`; without it the open dialog is only reported. `value` is the text for a prompt.
+    public var answer: String?
+    /// Absolute paths for `upload`.
+    public var files: [String]?
+    /// For `downloads`: wait until one has ended, the one with this number or the next one not reported by a wait yet.
+    public var waits: Bool?
+    public var download: Int?
+    /// For `wait`: `visible` (the default), `gone`, `enabled`, `load`, `url` or `network-idle`.
+    public var condition: String?
+    /// For `snapshot`: about how many characters `formatted` may have. An older app ignores it, which does no harm.
+    public var limit: Int?
 
     public init(
         action: AgentCommandAction,
@@ -49,7 +65,14 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         x: Double? = nil,
         y: Double? = nil,
         delayMs: Double? = nil,
-        timeoutMs: Double? = nil
+        timeoutMs: Double? = nil,
+        frame: String? = nil,
+        answer: String? = nil,
+        files: [String]? = nil,
+        waits: Bool? = nil,
+        download: Int? = nil,
+        condition: String? = nil,
+        limit: Int? = nil
     ) {
         self.action = action
         self.tab = tab
@@ -63,6 +86,91 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         self.y = y
         self.delayMs = delayMs
         self.timeoutMs = timeoutMs
+        self.frame = frame
+        self.answer = answer
+        self.files = files
+        self.waits = waits
+        self.download = download
+        self.condition = condition
+        self.limit = limit
+    }
+}
+
+/// The app and the command can have different versions: an environment keeps running the old app after an update.
+/// Unknown response fields are ignored on both sides, but an old app would also ignore a request field it does not know, and
+/// then act on the wrong element. So a request that needs something newer is only sent after a look at the app's version.
+extension AgentRequest {
+    /// 1: apps that do not report a version. 2: frames, dialogs, uploads, downloads, wait conditions.
+    public static let currentProtocol = 2
+
+    public var requiredProtocol: Int {
+        frame != nil || condition != nil || [.dialog, .upload, .downloads].contains(action) ? 2 : 1
+    }
+
+    /// The name of the action, if that is what makes a request unreadable.
+    public static func unknownAction(in data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let action = object["action"] as? String, AgentCommandAction(rawValue: action) == nil else { return nil }
+        return String(action.prefix(40))
+    }
+}
+
+/// A question that is open over a tab.
+public struct AgentDialog: Codable, Equatable, Sendable {
+    /// `alert`, `confirm`, `prompt`, `beforeunload`, `file`, `permission`, `login` or `externalApp`.
+    public var kind: String
+    public var message: String
+    public var host: String?
+    public var defaultText: String?
+    /// Only the person at the computer may accept it; an agent can dismiss it.
+    public var needsPerson: Bool
+
+    public init(kind: String, message: String, host: String? = nil, defaultText: String? = nil, needsPerson: Bool = false) {
+        self.kind = kind
+        self.message = message
+        self.host = host
+        self.defaultText = defaultText
+        self.needsPerson = needsPerson
+    }
+
+    /// One line for a person or an agent to read.
+    public var summary: String {
+        "\(kind)\(host.flatMap { $0.isEmpty ? nil : " from \($0)" } ?? ""): \"\(message)\"" + (defaultText.map { " default=\"\($0)\"" } ?? "")
+            + (needsPerson ? " (for the person: use agent focus, or dismiss it)" : "")
+    }
+}
+
+public struct AgentDownload: Codable, Equatable, Sendable {
+    public enum State: String, Codable, Sendable {
+        case running, finished, failed
+    }
+
+    /// Counts up from 1 while the environment runs.
+    public var number: Int
+    public var name: String
+    public var state: State
+    /// Nil until the server has answered and the file has a place.
+    public var path: String?
+    public var url: String?
+    public var receivedBytes: Int64
+    public var totalBytes: Int64?
+    public var error: String?
+
+    public init(number: Int, name: String, state: State, path: String? = nil, url: String? = nil, receivedBytes: Int64 = 0, totalBytes: Int64? = nil, error: String? = nil) {
+        self.number = number
+        self.name = name
+        self.state = state
+        self.path = path
+        self.url = url
+        self.receivedBytes = receivedBytes
+        self.totalBytes = totalBytes
+        self.error = error
+    }
+
+    public var summary: String {
+        var text = "\(number)  \(state.rawValue)  \(path ?? name)"
+        if state == .running { text += "  \(receivedBytes)" + (totalBytes.map { " of \($0)" } ?? "") + " bytes" }
+        return text + (error.map { "  \($0)" } ?? "")
     }
 }
 
@@ -71,12 +179,14 @@ public struct AgentTabInfo: Codable, Equatable, Sendable {
     public var title: String
     public var url: String
     public var isActive: Bool
+    public var dialog: AgentDialog?
 
-    public init(index: Int, title: String, url: String, isActive: Bool) {
+    public init(index: Int, title: String, url: String, isActive: Bool, dialog: AgentDialog? = nil) {
         self.index = index
         self.title = title
         self.url = url
         self.isActive = isActive
+        self.dialog = dialog
     }
 }
 
@@ -94,10 +204,27 @@ public struct AgentElementRef: Codable, Equatable, Sendable {
     public var checked: Bool?
     public var disabled: Bool?
     public var inViewport: Bool?
+    /// The embedded frame that contains the element; nil in the main frame.
+    public var frame: String?
+    public var role: String?
+    public var selected: Bool?
+    public var expanded: Bool?
+    public var pressed: Bool?
+    /// Neither on nor off: `checked` or `pressed` is nil then.
+    public var mixed: Bool?
+    public var required: Bool?
+    public var invalid: Bool?
+    public var readonly: Bool?
+    /// A file input that the page does not show; it has no position.
+    public var hidden: Bool?
+    /// Texts of the choices of a `select`, at most 30.
+    public var options: [String]?
 
     public init(ref: String, tag: String, type: String? = nil, label: String,
                 x: Double? = nil, y: Double? = nil, width: Double? = nil, height: Double? = nil,
-                value: String? = nil, checked: Bool? = nil, disabled: Bool? = nil, inViewport: Bool? = nil) {
+                value: String? = nil, checked: Bool? = nil, disabled: Bool? = nil, inViewport: Bool? = nil,
+                frame: String? = nil, role: String? = nil, selected: Bool? = nil, expanded: Bool? = nil, pressed: Bool? = nil,
+                mixed: Bool? = nil, required: Bool? = nil, invalid: Bool? = nil, readonly: Bool? = nil, hidden: Bool? = nil, options: [String]? = nil) {
         self.ref = ref
         self.tag = tag
         self.type = type
@@ -110,6 +237,32 @@ public struct AgentElementRef: Codable, Equatable, Sendable {
         self.checked = checked
         self.disabled = disabled
         self.inViewport = inViewport
+        self.frame = frame
+        self.role = role
+        self.selected = selected
+        self.expanded = expanded
+        self.pressed = pressed
+        self.mixed = mixed
+        self.required = required
+        self.invalid = invalid
+        self.readonly = readonly
+        self.hidden = hidden
+        self.options = options
+    }
+}
+
+public struct AgentFrameInfo: Codable, Equatable, Sendable {
+    public var name: String
+    public var url: String?
+    public var title: String?
+    /// Reference of the element that shows the frame; nil when it could not be told apart from others.
+    public var element: String?
+
+    public init(name: String, url: String? = nil, title: String? = nil, element: String? = nil) {
+        self.name = name
+        self.url = url
+        self.title = title
+        self.element = element
     }
 }
 
@@ -119,13 +272,15 @@ public struct AgentSnapshotPayload: Codable, Equatable, Sendable {
     public var textSummary: String
     public var elements: [AgentElementRef]
     public var formatted: String
+    public var frames: [AgentFrameInfo]?
 
-    public init(title: String, url: String, textSummary: String, elements: [AgentElementRef], formatted: String) {
+    public init(title: String, url: String, textSummary: String, elements: [AgentElementRef], formatted: String, frames: [AgentFrameInfo]? = nil) {
         self.title = title
         self.url = url
         self.textSummary = textSummary
         self.elements = elements
         self.formatted = formatted
+        self.frames = frames
     }
 }
 
@@ -139,6 +294,11 @@ public struct AgentResponse: Codable, Equatable, Sendable {
     public var snapshot: AgentSnapshotPayload?
     public var evalResultJSON: String?
     public var screenshotPath: String?
+    /// Reported with the tab list.
+    public var protocolVersion: Int?
+    /// A dialog that is open over the tab the request was for.
+    public var dialog: AgentDialog?
+    public var downloads: [AgentDownload]?
 
     public init(
         ok: Bool,
@@ -149,7 +309,10 @@ public struct AgentResponse: Codable, Equatable, Sendable {
         tabs: [AgentTabInfo]? = nil,
         snapshot: AgentSnapshotPayload? = nil,
         evalResultJSON: String? = nil,
-        screenshotPath: String? = nil
+        screenshotPath: String? = nil,
+        protocolVersion: Int? = nil,
+        dialog: AgentDialog? = nil,
+        downloads: [AgentDownload]? = nil
     ) {
         self.ok = ok
         self.profileID = profileID
@@ -160,6 +323,9 @@ public struct AgentResponse: Codable, Equatable, Sendable {
         self.snapshot = snapshot
         self.evalResultJSON = evalResultJSON
         self.screenshotPath = screenshotPath
+        self.protocolVersion = protocolVersion
+        self.dialog = dialog
+        self.downloads = downloads
     }
 }
 
@@ -281,6 +447,15 @@ public enum AgentIPCClient {
             throw AgentIPCError.readTimeout
         }
         return try result.get()
+    }
+
+    /// Fails when the running app is too old for `request`, instead of letting it act on something else.
+    public static func checkSupport(for request: AgentRequest, at socketURL: URL) throws {
+        guard request.requiredProtocol > 1 else { return }
+        let status = try send(AgentRequest(action: .status), to: socketURL)
+        guard (status.protocolVersion ?? 1) >= request.requiredProtocol else {
+            throw AgentIPCError.remoteError(L10n.text("这个环境仍在运行旧版 Safarier，不支持此命令；请关闭环境后重新打开。"))
+        }
     }
 
     /// 等待指定环境的 Socket 就绪并返回 `status` 响应。
@@ -413,7 +588,7 @@ public enum AgentSkillGuide {
        "$SF" agent open "Test Space" https://example.com --background
        "$SF" agent snapshot "Test Space"
        ```
-    2. Read the snapshot. Each visible interactive element has an `eN` reference, viewport center `@(x,y widthxheight)`, and relevant value/checked/disabled state. Password values are redacted. Offscreen coordinates are marked; scroll and take another snapshot before using them. References last until a new snapshot or document replacement; take a fresh snapshot after navigation or structural changes.
+    2. Read the snapshot. Each visible interactive element has an `eN` reference, its accessible name (label, `aria-labelledby`, `alt`, text, title or placeholder), viewport center `@(x,y widthxheight)`, value and state: `checked`, `selected`, `expanded`, `pressed` with `=true` or `=false`, and `mixed`, `required`, `invalid`, `readonly`, `disabled` when they apply. Content of open shadow trees is included, and selectors find it too. A `select` lists its options; `fill` takes the value or the visible text of one. Password values are redacted. A snapshot is about 20000 characters long at most (`--max-chars N` changes that): on a larger page the text is cut first, then elements far outside the viewport, and a note says how many. Offscreen coordinates are marked; scroll and take another snapshot before using them. References last until a new snapshot or document replacement; take a fresh snapshot after navigation or structural changes.
     3. Fill controlled forms or type through segmented inputs:
        ```sh
        "$SF" agent fill "Test Space" e1 user@example.com
@@ -423,6 +598,63 @@ public enum AgentSkillGuide {
        ```
        Use an OTP supplied by the user or an authorized test fixture. `type` follows the active element on each character, including auto-advancing single-character inputs. `fill` uses native value setters and beforeinput/input/change events; `beforeinput` cancellation is honored. Site-specific controls may still need their own interaction flow.
     4. Re-snapshot and verify the result before a consequential action. A successful command means the interaction was dispatched, not that an account was created or a transaction completed.
+
+    ## Embedded frames
+
+    A snapshot covers the frames that can be seen, cross-origin ones included. Each has a heading `Frame f1 in [e4]`, and its elements have references such as `f1e2`; coordinates are those of the whole page and work with `click-xy`. A frame keeps its name as long as it exists.
+
+    ```sh
+    "$SF" agent fill "Test Space" f1e2 "Example Name"
+    "$SF" agent click "Test Space" 'button[type=submit]' --frame f1
+    "$SF" agent eval "Test Space" 'return location.href;' --frame f1
+    ```
+
+    `click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
+
+    ## Dialogs
+
+    `alert`, `confirm`, `prompt` and the question before leaving a page stop the page until someone answers. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
+
+    ```sh
+    "$SF" agent status "Test Space"
+    "$SF" agent dialog "Test Space"
+    "$SF" agent dialog "Test Space" accept
+    "$SF" agent dialog "Test Space" accept "text for a prompt"
+    "$SF" agent dialog "Test Space" dismiss
+    ```
+
+    Read the message before you accept it: a `confirm` may delete or buy something. Requests for the camera or microphone, logins and links to other apps are reported too, but only the user can accept them (`focus`); you can dismiss them. An open file chooser is dismissed the same way; use `upload` to answer one.
+
+    ## Files
+
+    ```sh
+    "$SF" agent upload "Test Space" e7 ./report.pdf
+    "$SF" agent upload "Test Space" 'input[type=file]' a.png b.png --frame f1
+    ```
+
+    `upload` clicks the element and answers the file chooser it opens with exactly the files on the command line. Name the file input, or the button that opens the chooser; a snapshot lists file inputs even when the page hides them. Upload only files the user meant to share.
+
+    ```sh
+    "$SF" agent click "Test Space" e9
+    "$SF" agent downloads "Test Space" --wait --timeout-ms 120000
+    "$SF" agent downloads "Test Space"
+    "$SF" agent downloads "Test Space" 3 --wait
+    ```
+
+    `downloads` lists number, state (`running`, `finished`, `failed`) and path. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
+
+    ## Waiting
+
+    ```sh
+    "$SF" agent wait "Test Space" "Order confirmed"
+    "$SF" agent wait "Test Space" .spinner --gone
+    "$SF" agent wait "Test Space" 'button[type=submit]' --enabled
+    "$SF" agent wait "Test Space" --url '*/checkout/done*' --timeout-ms 20000
+    "$SF" agent wait "Test Space" --load
+    "$SF" agent wait "Test Space" --network-idle
+    ```
+
+    One condition per command, with a limit of 10 seconds unless `--timeout-ms` (at most 60000) says otherwise. A target is a CSS selector, a reference or visible text, in any frame. In a `--url` pattern `*` stands for anything; without one, any part of the address matches. After a click that opens another page, `--url` or a text of the new page is more exact than `--load`, because the new load may not have begun. `--network-idle` means no request for half a second; streams and requests that run longer than 5 seconds do not count. When the time is up, the error says what was missing and shows the address, title and first text of the page.
 
     ## Batch execution
 
@@ -435,7 +667,7 @@ public enum AgentSkillGuide {
     '
     ```
 
-    Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. DOM operations are scoped to the top document; cross-origin frame DOM remains inaccessible. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` with `--timeout-ms` (maximum 60000) for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+    Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
 
     Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
 
@@ -465,7 +697,7 @@ public enum AgentSkillGuide {
     "$SF" agent focus "Test Space" --tab 1
     ```
 
-    `click-xy <PROFILE> <X> <Y> [--hold-ms MS] [--tab N]` dispatches native AppKit mouse events to the visible web viewport, in CSS viewport pixels from its top-left corner (page zoom is accounted for). Use a fresh snapshot/screenshot; coordinates change after scrolling, zooming, resizing or navigation. It can target ordinary canvas controls and frame surfaces without reading frame DOM. The optional `--hold-ms MS` keeps the left mouse button down for 0–15000 milliseconds before releasing it (default: 0). Use it for ordinary press-and-hold controls; the CLI extends its response timeout by the hold duration. Direct IPC clients pass this duration in `AgentRequest.delayMs` and must allow enough response time. Native dispatch is not a guarantee that a site accepts an action.
+    `click-xy <PROFILE> <X> <Y> [--hold-ms MS] [--tab N]` dispatches native AppKit mouse events to the visible web viewport, in CSS viewport pixels from its top-left corner (page zoom is accounted for). Use a fresh snapshot/screenshot; coordinates change after scrolling, zooming, resizing or navigation. It also reaches canvas controls and content in frames. The optional `--hold-ms MS` keeps the left mouse button down for 0–15000 milliseconds before releasing it (default: 0). Use it for ordinary press-and-hold controls; the CLI extends its response timeout by the hold duration. Direct IPC clients pass this duration in `AgentRequest.delayMs` and must allow enough response time. Native dispatch is not a guarantee that a site accepts an action.
 
     If a CAPTCHA, passkey confirmation, consent prompt or other human-verification step appears, use `focus`, ask the user to complete it, then inspect the result. Do not solve or bypass CAPTCHA challenges, impersonate a human, or promise an undetectable browser. Profile isolation and Skill availability do not grant permission for external actions.
 

@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Network
 import WebKit
 import SafarierCore
 import SafarierWebKit
@@ -280,7 +281,8 @@ final class AgentBridgeTests: XCTestCase {
         <div contenteditable="true">Edit</div><input type="hidden" value="hidden">
         """)
         let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
-        XCTAssertEqual(snapshot.elements.count, 5)
+        XCTAssertEqual(snapshot.elements.filter { $0.frame == nil }.count, 5)
+        XCTAssertEqual(snapshot.elements.first { $0.frame != nil }?.label, "Frame")
         XCTAssertEqual(snapshot.elements.first?.value, "[redacted]")
         XCTAssertFalse(snapshot.formatted.contains("secret-not-for-snapshots"))
         XCTAssertEqual(snapshot.elements[1].checked, true)
@@ -414,4 +416,531 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertTrue(snapshot.elements.contains { $0.tag == "button" && $0.label == "Wake" })
     }
 
+    // MARK: - Frames
+
+    /// A page inside a page. `sandbox` gives it an origin of its own, so the page around it cannot touch its document.
+    private func frame(_ html: String, id: String = "", style: String) -> String {
+        let content = html.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+        return "<iframe id='\(id)' sandbox='allow-scripts' style='\(style)' srcdoc=\"<!doctype html>\(content)\"></iframe>"
+    }
+
+    private func failure(_ request: AgentRequest) throws -> String {
+        let response = try AgentIPCClient.send(request, to: workspace.agentSocketURL(for: profile.id))
+        XCTAssertFalse(response.ok, "must fail")
+        return response.error ?? ""
+    }
+
+    func testNestedCrossOriginFramesAreReadAndOperated() throws {
+        let inner = """
+        <style>body{margin:0}</style>
+        <button id="deep" style="position:absolute;left:10px;top:15px;width:80px;height:30px" onclick="this.textContent='trusted '+event.isTrusted">Deep</button>
+        """
+        let outer = """
+        <style>body{margin:0;height:2000px}</style><title>Outer</title>
+        <input id="name" placeholder="Name" style="position:absolute;top:310px"><p id="echo"></p>
+        \(frame(inner, style: "position:absolute;left:30px;top:400px;width:200px;height:100px"))
+        <script>document.querySelector('#name').oninput = e => { document.querySelector('#echo').textContent = 'Hello ' + e.target.value; }; scrollTo(0, 300);</script>
+        """
+        _ = try loadFixture("<button>Main</button>" + frame(outer, style: "position:absolute;left:60px;top:80px;width:300px;height:250px;border:3px solid;padding:4px"))
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.map(\.ref), ["e1", "e2", "f1e1", "f1e2", "f2e1"], snapshot.formatted)
+        XCTAssertEqual(snapshot.frames?.map(\.name), ["f1", "f2"])
+        XCTAssertEqual(snapshot.frames?.map(\.element), ["e2", "f1e2"])
+        XCTAssertEqual(snapshot.frames?.first?.title, "Outer")
+        XCTAssertTrue(snapshot.formatted.contains("Frame f1 in [e2]"), snapshot.formatted)
+
+        // Border and padding of the outer frame, its scroll position, and the default border of the inner one.
+        let deep = try XCTUnwrap(snapshot.elements.last)
+        XCTAssertEqual(deep.frame, "f2")
+        XCTAssertEqual(deep.inViewport, true)
+        XCTAssertEqual(try XCTUnwrap(deep.x), 60 + 3 + 4 + 30 + 2 + 50, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(deep.y), 80 + 3 + 4 + 100 + 2 + 30, accuracy: 1)
+        _ = try send(AgentRequest(action: .clickXY, x: deep.x, y: deep.y))
+        _ = try send(AgentRequest(action: .wait, target: "trusted true", timeoutMs: 3000))
+        _ = try send(AgentRequest(action: .click, target: "f2e1"))
+        _ = try send(AgentRequest(action: .wait, target: "trusted false", timeoutMs: 3000, frame: "f2"))
+
+        XCTAssertEqual(try send(AgentRequest(action: .fill, target: "f1e1", value: "A")).message, "filled f1e1")
+        _ = try send(AgentRequest(action: .type, target: "#name", value: "da", delayMs: 0))
+        _ = try send(AgentRequest(action: .wait, target: "Hello Ada", timeoutMs: 3000))
+        let evaluated = try send(AgentRequest(action: .eval, script: "return [safarier.text('#echo'), typeof document.querySelector('#deep')?.id];", frame: "f1"))
+        XCTAssertEqual(evaluated.evalResultJSON, #"["Hello Ada","undefined"]"#)
+        XCTAssertEqual(try send(AgentRequest(action: .evalPage, script: "return typeof safarier;", frame: "f1")).evalResultJSON, #""undefined""#)
+    }
+
+    func testReferenceIntoAReplacedOrRemovedFrameFailsClearly() throws {
+        _ = try loadFixture(frame("<button>One</button>", id: "a", style: "width:200px;height:80px") + frame("<button>Two</button>", id: "b", style: "width:200px;height:80px"))
+        _ = try send(AgentRequest(action: .snapshot))
+        _ = try send(AgentRequest(action: .click, target: "f1e1"))
+        _ = try evaluate("document.querySelector('#a').srcdoc = '<button>Replaced</button>'; document.querySelector('#b').remove(); return {};")
+        _ = try send(AgentRequest(action: .wait, target: "Replaced", timeoutMs: 3000))
+        let replaced = try failure(AgentRequest(action: .click, target: "f1e1"))
+        XCTAssertTrue(replaced.contains("replaced after the snapshot"), replaced)
+        let removed = try failure(AgentRequest(action: .click, target: "f2e1"))
+        XCTAssertTrue(removed.contains("Frame f2 is no longer in the page"), removed)
+        // The frame that is still there keeps its name.
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.last?.ref, "f1e1")
+        XCTAssertEqual(snapshot.elements.last?.label, "Replaced")
+    }
+
+    func testSelectorInFramesIsNeverAGuess() throws {
+        _ = try loadFixture(
+            frame("<button class='x'>A</button><i id='only'>only</i>", style: "width:200px;height:80px") + frame("<button class='x'>B</button>", style: "width:200px;height:80px")
+        )
+        let ambiguous = try failure(AgentRequest(action: .click, target: ".x"))
+        XCTAssertTrue(ambiguous.contains("f1, f2"), ambiguous)
+        XCTAssertEqual(try send(AgentRequest(action: .click, target: ".x", frame: "f2")).message, "clicked .x in frame f2")
+        XCTAssertEqual(try send(AgentRequest(action: .click, target: "#only")).message, "clicked #only in frame f1")
+        let main = try failure(AgentRequest(action: .click, target: ".x", frame: "main"))
+        XCTAssertEqual(main, "Element not found: .x")
+        XCTAssertTrue(try failure(AgentRequest(action: .click, target: "f1e1", frame: "f2")).contains("not in frame f2"))
+    }
+
+    func testHiddenFramesAreLeftOutAndFramesInShadowTreesAreFound() throws {
+        _ = try loadFixture("""
+        \(frame("<button>Hidden</button>", style: "display:none"))
+        <div id="host" style="position:absolute;left:50px;top:40px"></div>
+        <script>
+        const inner = document.createElement('iframe');
+        inner.srcdoc = "<style>body{margin:0}</style><button style='width:60px;height:20px'>Shadow</button>";
+        inner.style = 'width:180px;height:70px;border:0';
+        document.querySelector('#host').attachShadow({mode: 'open'}).append(inner);
+        </script>
+        """)
+        spin(0.3)
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertFalse(snapshot.formatted.contains("Hidden"), snapshot.formatted)
+        let button = try XCTUnwrap(snapshot.elements.first { $0.label == "Shadow" }, snapshot.formatted)
+        XCTAssertNotNil(button.frame)
+        XCTAssertEqual(try XCTUnwrap(button.x, snapshot.formatted), 50 + 30, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(button.y), 40 + 10, accuracy: 1)
+        XCTAssertEqual(try send(AgentRequest(action: .click, target: button.ref)).message, "clicked \(button.ref)")
+    }
+
+    func testRequestsForNewerAppsAreRecognized() throws {
+        XCTAssertEqual(AgentRequest(action: .click, target: "e1").requiredProtocol, 1)
+        XCTAssertEqual(AgentRequest(action: .click, target: "e1", frame: "f1").requiredProtocol, 2, "an older app would click in the main frame")
+        XCTAssertEqual(try send(AgentRequest(action: .status)).protocolVersion, AgentRequest.currentProtocol)
+        XCTAssertNoThrow(try AgentIPCClient.checkSupport(for: AgentRequest(action: .click, frame: "f1"), at: workspace.agentSocketURL(for: profile.id)))
+        XCTAssertEqual(AgentRequest.unknownAction(in: Data(#"{"action":"fromTheFuture"}"#.utf8)), "fromTheFuture")
+        XCTAssertNil(AgentRequest.unknownAction(in: Data(#"{"action":"click"}"#.utf8)))
+        // What an app of version 1.7.0 answers.
+        let old = try JSONDecoder().decode(AgentResponse.self, from: Data(#"{"ok":true,"tabs":[{"index":1,"title":"T","url":"about:blank","isActive":true}]}"#.utf8))
+        XCTAssertNil(old.protocolVersion)
+    }
+
+    func testFrameThatRunsNoScriptsDoesNotStopTheOthers() throws {
+        _ = try loadFixture("<iframe sandbox srcdoc='<p>Static</p>' style='width:200px;height:60px'></iframe>" + frame("<button>Works</button>", style: "width:200px;height:60px"))
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertTrue(snapshot.elements.contains { $0.label == "Works" }, snapshot.formatted)
+        _ = try send(AgentRequest(action: .wait, target: "Works", timeoutMs: 2000))
+        _ = try send(AgentRequest(action: .wait, target: "#nowhere", timeoutMs: 2000, condition: "gone"))
+    }
+
+    func testCommandLine() throws {
+        session.downloads.directory = tempRoot
+        _ = try loadFixture("<input type='file'><button>Go</button>" + frame("<button>In frame</button>", style: "width:200px;height:60px"))
+        setenv("SAFARIER_HOME", tempRoot.path, 1)
+        defer { unsetenv("SAFARIER_HOME") }
+        func agent(_ arguments: String...) -> Int32 { ManagerCLI.run(["agent", arguments[0], "AI-Space"] + arguments.dropFirst()) }
+        XCTAssertEqual(agent("status"), 0)
+        XCTAssertEqual(agent("snapshot", "--max-chars", "5000"), 0)
+        XCTAssertEqual(agent("snapshot", "--max-chars", "5"), 64)
+        XCTAssertEqual(agent("click", "button", "--frame", "f1"), 0)
+        XCTAssertEqual(agent("click", "button", "--frame", "f7"), 64)
+        XCTAssertEqual(agent("upload", "input", try file("cli.txt", "x")), 0)
+        XCTAssertEqual(agent("upload", "input"), 64)
+        XCTAssertEqual(try evaluate("return {n: document.querySelector('input').files[0]?.name};")["n"] as? String, "cli.txt")
+        XCTAssertEqual(agent("wait", "Go"), 0)
+        XCTAssertEqual(agent("wait", "Go", "--enabled"), 0)
+        XCTAssertEqual(agent("wait", "--load"), 0)
+        XCTAssertEqual(agent("wait", "--url", "agent.safarier.invalid"), 0)
+        XCTAssertEqual(agent("wait", "--load", "--network-idle"), 64)
+        XCTAssertEqual(agent("wait", "Go", "--load"), 64)
+        XCTAssertEqual(agent("downloads"), 0)
+        XCTAssertEqual(agent("downloads", "7"), 64)
+        XCTAssertEqual(agent("dialog"), 0)
+        XCTAssertEqual(agent("dialog", "accept"), 64)
+    }
+
+    // MARK: - Names and state
+
+    func testAccessibleNames() throws {
+        _ = try loadFixture("""
+        <label for="a">Email <b>address</b><span hidden>secret</span></label><input id="a" name="mail" placeholder="ph">
+        <label>Quantity <input type="number" value="3"> items</label>
+        <button id="del" aria-label="Delete" aria-labelledby="del file">x</button><span id="file" style="display:none">report.pdf</span>
+        <button><img alt="Search"></button><button><svg width="9" height="9"><title>Close</title></svg></button>
+        <button title="Tip"></button><a href="#">Read<span> more</span></a><input type="submit">
+        <input placeholder="Only placeholder"><input name="fallback"><iframe title="Payment"></iframe>
+        <button aria-label="Wins">Text</button><input type="password" value="hunter2" aria-label="Password">
+        """)
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.map(\.label), [
+            "Email address", "Quantity items", "Delete report.pdf", "Search", "Close", "Tip", "Read more", "Submit",
+            "Only placeholder", "fallback", "Payment", "Wins", "Password",
+        ])
+        XCTAssertFalse(snapshot.formatted.contains("hunter2"))
+    }
+
+    func testStatesAreReported() throws {
+        _ = try loadFixture("""
+        <input id="mixed" type="checkbox"><input type="radio" checked><div role="tab" aria-selected="true">Tab</div>
+        <button aria-expanded="false">Menu</button><button aria-pressed="true">Bold</button><details open><summary>More</summary>x</details>
+        <input required aria-invalid="true" readonly><fieldset disabled><button>Off</button></fieldset><div inert><button>Inert</button></div><input>
+        <script>document.querySelector('#mixed').indeterminate = true;</script>
+        """)
+        let elements = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot).elements
+        XCTAssertEqual(elements.count, 10)
+        XCTAssertEqual(elements[0].mixed, true)
+        XCTAssertNil(elements[0].checked)
+        XCTAssertEqual(elements[1].checked, true)
+        XCTAssertEqual(elements[2].selected, true)
+        XCTAssertEqual(elements[2].role, "tab")
+        XCTAssertEqual(elements[3].expanded, false)
+        XCTAssertEqual(elements[4].pressed, true)
+        XCTAssertEqual(elements[5].expanded, true)
+        XCTAssertEqual([elements[6].required, elements[6].invalid, elements[6].readonly], [true, true, true])
+        XCTAssertEqual(elements.map(\.disabled), [false, false, false, false, false, false, false, true, true, false])
+        XCTAssertNil(elements[9].checked, "a text field has no such state")
+        XCTAssertNil(elements[9].required)
+    }
+
+    func testShadowTreesAreReadAndOperated() throws {
+        _ = try loadFixture("""
+        <my-form><b slot="caption">Send</b></my-form>
+        <script>
+        const root = document.querySelector('my-form').attachShadow({mode: 'open'});
+        root.innerHTML = '<input id="field" aria-label="Inner"><button id="send"><slot name="caption"></slot></button><p id="out"></p>';
+        root.querySelector('#send').onclick = () => { root.querySelector('#out').textContent = 'Sent ' + root.querySelector('#field').value; };
+        </script>
+        """)
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.map(\.label), ["Inner", "Send"])
+        _ = try send(AgentRequest(action: .fill, target: "e1", value: "a"))
+        _ = try send(AgentRequest(action: .type, target: "#field", value: "bc", delayMs: 0))
+        _ = try send(AgentRequest(action: .click, target: "#send"))
+        _ = try send(AgentRequest(action: .wait, target: "Sent abc", timeoutMs: 3000))
+    }
+
+    func testSelectTakesTheVisibleTextAndRefusesUnknownOptions() throws {
+        _ = try loadFixture("<select><option value='1'>One</option><option value='2'>Two words</option></select>")
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertEqual(snapshot.elements.first?.options, ["One", "Two words"])
+        _ = try send(AgentRequest(action: .fill, target: "e1", value: "two words"))
+        XCTAssertEqual(try evaluate("return {v: document.querySelector('select').value};")["v"] as? String, "2")
+        let unknown = try failure(AgentRequest(action: .fill, target: "e1", value: "Three"))
+        XCTAssertTrue(unknown.contains("One, Two words"), unknown)
+        XCTAssertEqual(try evaluate("return {v: document.querySelector('select').value};")["v"] as? String, "2", "the choice stays")
+    }
+
+    func testSnapshotLimitKeepsElementsInView() throws {
+        let far = (0..<400).map { "<button style='display:block'>Far button number \($0) with a long name</button>" }.joined()
+        _ = try loadFixture("<button>First</button><p>\(String(repeating: "word ", count: 2000))</p>\(far)\(frame("<button>Pay</button>", style: "position:fixed;left:0;top:0;width:200px;height:60px"))")
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot, limit: 4000)).snapshot)
+        XCTAssertLessThan(snapshot.formatted.count, 7000)
+        XCTAssertTrue(snapshot.elements.contains { $0.label == "First" })
+        XCTAssertTrue(snapshot.elements.contains { $0.label == "Pay" }, "a small frame is not lost to a big page")
+        XCTAssertTrue(snapshot.formatted.contains("more elements are not listed"), snapshot.formatted)
+        XCTAssertFalse(snapshot.elements.contains { $0.label.hasPrefix("Far button number 399") })
+        XCTAssertGreaterThan(try XCTUnwrap(try send(AgentRequest(action: .snapshot, limit: 200_000)).snapshot).elements.count, 400)
+        XCTAssertTrue(try failure(AgentRequest(action: .snapshot, limit: 10)).contains("size limit"))
+    }
+
+    // MARK: - Dialogs
+
+    func testAlertOpenedByAClickIsReportedAndAnswered() throws {
+        _ = try loadFixture("<button onclick=\"alert('Saved & done'); document.body.dataset.after = 'yes'\">Save</button>")
+        _ = try send(AgentRequest(action: .snapshot))
+        let clicked = try send(AgentRequest(action: .click, target: "e1"))
+        XCTAssertEqual(clicked.dialog?.kind, "alert")
+        XCTAssertEqual(clicked.dialog?.message, "Saved & done")
+        XCTAssertTrue(clicked.message?.hasPrefix("clicked e1") == true, clicked.message ?? "")
+        let controller = try XCTUnwrap(session.openControllers.first)
+        XCTAssertNotNil(controller.pageDialog, "a person sees the normal sheet")
+
+        XCTAssertEqual(try send(AgentRequest(action: .status)).tabs?.first?.dialog?.kind, "alert")
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertTrue(snapshot.formatted.contains("Saved & done"), snapshot.formatted)
+        XCTAssertEqual(snapshot.title, "Agent Fixture")
+        let blocked = try AgentIPCClient.send(AgentRequest(action: .click, target: "e1"), to: workspace.agentSocketURL(for: profile.id))
+        XCTAssertFalse(blocked.ok, "nothing was clicked")
+        XCTAssertEqual(blocked.dialog?.kind, "alert")
+
+        XCTAssertEqual(try send(AgentRequest(action: .dialog, answer: "accept")).message, "accepted alert")
+        XCTAssertNil(controller.pageDialog)
+        XCTAssertEqual(try evaluate("return {after: document.body.dataset.after};")["after"] as? String, "yes")
+        XCTAssertTrue(try failure(AgentRequest(action: .dialog, answer: "accept")).contains("No dialog is open"))
+    }
+
+    func testConfirmAndPromptAnswersReachThePage() throws {
+        _ = try loadFixture("""
+        <button id="c" onclick="this.dataset.r = confirm('Delete?')">C</button><button id="p" onclick="this.dataset.r = prompt('Name?', 'Bob')">P</button>
+        """)
+        func result(_ target: String) throws -> String? {
+            try evaluate("return {r: document.querySelector('\(target)').dataset.r};")["r"] as? String
+        }
+        for (answer, expected) in [("dismiss", "false"), ("accept", "true")] {
+            XCTAssertEqual(try send(AgentRequest(action: .click, target: "#c")).dialog?.kind, "confirm")
+            _ = try send(AgentRequest(action: .dialog, answer: answer))
+            XCTAssertEqual(try result("#c"), expected)
+        }
+        for (answer, text, expected) in [("accept", "Ann", "Ann"), ("accept", nil, "Bob"), ("dismiss", nil, "null")] as [(String, String?, String)] {
+            let dialog = try XCTUnwrap(try send(AgentRequest(action: .click, target: "#p")).dialog)
+            XCTAssertEqual(dialog.defaultText, "Bob")
+            _ = try send(AgentRequest(action: .dialog, value: text, answer: answer))
+            XCTAssertEqual(try result("#p"), expected)
+        }
+        // A person who answers in the window needs no agent.
+        _ = try send(AgentRequest(action: .click, target: "#c"))
+        XCTAssertTrue(try failure(AgentRequest(action: .dialog, value: "text", answer: "accept")).contains("only be given to accept a prompt"))
+        try XCTUnwrap(session.openControllers.first?.pageDialog).buttons[0].performClick(nil)
+        spin(0.3)
+        XCTAssertNil(try send(AgentRequest(action: .status)).tabs?.first?.dialog)
+        XCTAssertEqual(try result("#c"), "true")
+    }
+
+    func testDialogEndsAScriptAndAWait() throws {
+        _ = try loadFixture("<p>Page</p>")
+        let evaluated = try AgentIPCClient.send(AgentRequest(action: .eval, script: "setTimeout(() => confirm('Later'), 100); await safarier.wait(400); return 1;"), to: workspace.agentSocketURL(for: profile.id))
+        XCTAssertFalse(evaluated.ok)
+        XCTAssertEqual(evaluated.dialog?.message, "Later")
+        let waited = try failure(AgentRequest(action: .wait, target: "#never", timeoutMs: 5000))
+        XCTAssertTrue(waited.contains("Later"), waited)
+        _ = try send(AgentRequest(action: .dialog, answer: "dismiss"))
+        XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return 2;")).evalResultJSON, "2")
+    }
+
+    func testDialogOfABackgroundTabIsFoundWithoutItsNumber() throws {
+        let front = try XCTUnwrap(session.openControllers.first)
+        let back = session.openTab(in: front, url: nil, background: true)
+        back.webView.loadHTMLString("<title>Back</title><script>setTimeout(() => { document.title = 'answer ' + confirm('From behind'); }, 50)</script>", baseURL: nil)
+        let deadline = Date().addingTimeInterval(8)
+        while back.pageQuestions.isEmpty && Date() < deadline { spin(0.05) }
+        XCTAssertEqual(try send(AgentRequest(action: .status)).tabs?.map { $0.dialog?.message }, [nil, "From behind"])
+        _ = try send(AgentRequest(action: .dialog, answer: "accept"))
+        spin(0.3)
+        XCTAssertEqual(back.webView.title, "answer true")
+    }
+
+    func testLeavingAPageWithUnsavedInputAsks() throws {
+        let view = try loadFixture("<input id='i'><script>addEventListener('beforeunload', e => { e.preventDefault(); e.returnValue = 'x'; });</script>")
+        _ = try send(AgentRequest(action: .click, target: "#i"))
+        let next = "data:text/html,%3Ctitle%3ENext%3C%2Ftitle%3E"
+        let opened = try send(AgentRequest(action: .open, url: next))
+        XCTAssertEqual(opened.dialog?.kind, "beforeunload", opened.message ?? "")
+        _ = try send(AgentRequest(action: .dialog, answer: "dismiss"))
+        spin(0.3)
+        XCTAssertEqual(view.title, "Agent Fixture")
+        XCTAssertNil(session.openControllers.first?.pendingNavigationURL)
+        XCTAssertEqual(try send(AgentRequest(action: .open, url: next)).dialog?.kind, "beforeunload")
+        _ = try send(AgentRequest(action: .dialog, answer: "accept"))
+        let deadline = Date().addingTimeInterval(8)
+        while view.title != "Next" && Date() < deadline { spin(0.05) }
+        XCTAssertEqual(view.title, "Next")
+    }
+
+    func testOnlyThePersonCanGrantPermissions() throws {
+        let controller = try XCTUnwrap(session.openControllers.first)
+        var decision: WKPermissionDecision?
+        controller.webView(
+            controller.webView, requestMediaCapturePermissionFor: StubSecurityOrigin.make(host: "page.example.invalid"),
+            initiatedByFrame: StubOriginFrame(host: "page.example.invalid", isMainFrame: true), type: .camera
+        ) { decision = $0 }
+        let dialog = try XCTUnwrap(try send(AgentRequest(action: .dialog)).dialog)
+        XCTAssertEqual(dialog.kind, "permission")
+        XCTAssertTrue(dialog.needsPerson)
+        XCTAssertTrue(try failure(AgentRequest(action: .dialog, answer: "accept")).contains("Only the person"))
+        XCTAssertNil(decision)
+        _ = try send(AgentRequest(action: .dialog, answer: "dismiss"))
+        XCTAssertEqual(decision, .deny)
+    }
+
+    // MARK: - Uploads
+
+    private func file(_ name: String, _ content: String) throws -> String {
+        let url = tempRoot.appendingPathComponent(name)
+        try Data(content.utf8).write(to: url)
+        return url.path
+    }
+
+    func testUploadGivesThePageExactlyTheNamedFiles() throws {
+        let one = try file("one.txt", "first"), two = try file("two.txt", "second")
+        let inFrame = frame("<input type='file'><script>document.querySelector('input').onchange = async e => { document.title = await e.target.files[0].text(); };</script>", style: "width:300px;height:60px")
+        _ = try loadFixture("""
+        <input type="file" id="single" style="display:none"><button id="pick" onclick="document.querySelector('#single').click()">Choose</button>
+        <input type="file" id="many" multiple><button id="none">Nothing</button><output></output>\(inFrame)
+        <script>for (const input of document.querySelectorAll('input')) input.onchange = async () => {
+          const texts = await Promise.all(Array.from(input.files, async f => f.name + '=' + await f.text()));
+          document.querySelector('output').textContent = input.id + ':' + texts.join(',');
+        };</script>
+        """)
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertTrue(snapshot.formatted.contains("[e1] <input type=\"file\">"), "the hidden input can be named: \(snapshot.formatted)")
+        XCTAssertNil(snapshot.elements.first?.x)
+
+        XCTAssertEqual(try send(AgentRequest(action: .upload, target: "e1", files: [one])).message, "gave one.txt to e1")
+        _ = try send(AgentRequest(action: .wait, target: "single:one.txt=first", timeoutMs: 3000))
+        _ = try send(AgentRequest(action: .upload, target: "#pick", files: [two]))
+        _ = try send(AgentRequest(action: .wait, target: "single:two.txt=second", timeoutMs: 3000))
+        _ = try send(AgentRequest(action: .upload, target: "#many", files: [one, two]))
+        _ = try send(AgentRequest(action: .wait, target: "many:one.txt=first,two.txt=second", timeoutMs: 3000))
+        _ = try send(AgentRequest(action: .upload, target: "input", frame: "f1", files: [one]))
+        spin(0.3)
+        XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return document.title;", frame: "f1")).evalResultJSON, "\"first\"")
+
+        XCTAssertTrue(try failure(AgentRequest(action: .upload, target: "#single", files: [one, two])).contains("only one file"))
+        XCTAssertTrue(try failure(AgentRequest(action: .upload, target: "#single", files: [tempRoot.path])).contains("not folders"))
+        XCTAssertTrue(try failure(AgentRequest(action: .upload, target: "#single", files: [one + ".missing"])).contains("File not found"))
+        XCTAssertTrue(try failure(AgentRequest(action: .upload, target: "#none", files: [one])).contains("did not open a file chooser"))
+        XCTAssertNil(session.openControllers.first?.agentUpload, "a later chooser is the person's again")
+    }
+
+    func testFileChooserWithoutUploadStaysWithThePersonAndIsReported() throws {
+        _ = try loadFixture("<input type='file'>")
+        _ = try send(AgentRequest(action: .click, target: "input"))
+        let controller = try XCTUnwrap(session.openControllers.first)
+        let deadline = Date().addingTimeInterval(8)
+        while controller.pageQuestions.isEmpty && Date() < deadline { spin(0.05) }
+        XCTAssertEqual(try send(AgentRequest(action: .status)).tabs?.first?.dialog?.kind, "file")
+        _ = try send(AgentRequest(action: .dialog, answer: "dismiss"))
+        XCTAssertEqual(try evaluate("return {n: document.querySelector('input').files.length};")["n"] as? Int, 0)
+    }
+
+    // MARK: - Downloads
+
+    func testDownloadsAreListedAndWaitedFor() throws {
+        session.downloads.directory = tempRoot
+        _ = try loadFixture("""
+        <a id="a" download="a.txt" href="data:application/octet-stream,first">A</a> <a id="b" download="b.txt" href="data:application/octet-stream,second">B</a>
+        """)
+        XCTAssertEqual(try send(AgentRequest(action: .downloads)).downloads, [])
+        XCTAssertTrue(try failure(AgentRequest(action: .downloads, timeoutMs: 100, waits: true)).contains("None is running"))
+
+        for (number, name, content) in [(1, "a", "first"), (2, "b", "second")] {
+            _ = try send(AgentRequest(action: .click, target: "#\(name)"))
+            let download = try XCTUnwrap(try send(AgentRequest(action: .downloads, timeoutMs: 8000, waits: true)).downloads?.first)
+            XCTAssertEqual(download.number, number)
+            XCTAssertEqual(download.state, .finished)
+            XCTAssertEqual(download.path, tempRoot.appendingPathComponent("\(name).txt").path)
+            XCTAssertEqual(try String(contentsOfFile: try XCTUnwrap(download.path), encoding: .utf8), content)
+        }
+        XCTAssertEqual(try send(AgentRequest(action: .downloads)).downloads?.map(\.number), [1, 2])
+        XCTAssertEqual(try send(AgentRequest(action: .downloads, waits: true, download: 1)).downloads?.map(\.number), [1], "by number it can be asked again")
+        XCTAssertTrue(try failure(AgentRequest(action: .downloads, download: 9)).contains("no download 9"))
+
+        let last = try XCTUnwrap(session.downloads.items.first)
+        session.downloads.download(last.download, didFailWithError: URLError(.networkConnectionLost), resumeData: nil)
+        let failed = try AgentIPCClient.send(AgentRequest(action: .downloads, waits: true, download: 2), to: workspace.agentSocketURL(for: profile.id))
+        XCTAssertFalse(failed.ok)
+        XCTAssertEqual(failed.downloads?.first?.state, .failed)
+        XCTAssertTrue(failed.error?.contains("b.txt") == true, failed.error ?? "")
+    }
+
+    // MARK: - Waiting
+
+    func testWaitForGoneEnabledAndAddress() throws {
+        _ = try loadFixture("""
+        <div class="spinner" style="display:none">Old</div><div class="spinner">Loading</div><button id="go" disabled>Go</button><fieldset disabled><input id="never"></fieldset>
+        \(frame("<p id='inside'>Inside</p><script>setTimeout(() => document.querySelector('#inside').remove(), 300)</script>", style: "width:200px;height:60px"))
+        """)
+        _ = try send(AgentRequest(action: .wait, target: ".spinner", timeoutMs: 100))
+        let still = try failure(AgentRequest(action: .wait, target: ".spinner", timeoutMs: 200, condition: "gone"))
+        XCTAssertTrue(still.contains("still there"), still)
+        XCTAssertTrue(still.contains("\"Agent Fixture\" https://agent.safarier.invalid/") && still.contains("text: Loading"), "says what the page looked like: \(still)")
+
+        _ = try evaluate("setTimeout(() => { document.querySelectorAll('.spinner').forEach(e => e.remove()); document.querySelector('#go').disabled = false; location.hash = 'step-2'; }, 200); return {};")
+        _ = try send(AgentRequest(action: .wait, target: ".spinner", timeoutMs: 3000, condition: "gone"))
+        _ = try send(AgentRequest(action: .wait, target: "#go", timeoutMs: 3000, condition: "enabled"))
+        _ = try send(AgentRequest(action: .wait, target: "https://*#step-2", timeoutMs: 3000, condition: "url"))
+        _ = try send(AgentRequest(action: .wait, target: "#inside", timeoutMs: 3000, condition: "gone"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, target: "#never", timeoutMs: 100, condition: "enabled")).contains("it is disabled"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, target: "elsewhere", timeoutMs: 100, condition: "url")).contains("the address is https://agent.safarier.invalid/#step-2"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, condition: "gone")).contains("Missing target"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, target: "x", condition: "moon")).contains("Unknown condition"))
+
+        // A reference to something that went away.
+        _ = try send(AgentRequest(action: .snapshot))
+        _ = try evaluate("document.querySelector('#go').remove(); return {};")
+        _ = try send(AgentRequest(action: .wait, target: "e1", timeoutMs: 1000, condition: "gone"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, target: "e1", timeoutMs: 100)).contains("Stale"))
+    }
+
+    func testAddressPatterns() {
+        XCTAssertTrue(AgentPage.matches("https://a.example/x?y=1", pattern: "example/x?"))
+        XCTAssertTrue(AgentPage.matches("https://a.example/x?y=1", pattern: "https://*.example/*"))
+        XCTAssertFalse(AgentPage.matches("https://a.example/x", pattern: "*/y*"))
+        XCTAssertFalse(AgentPage.matches("https://aXexample/x", pattern: "https://a.example/*"), "a dot is a dot")
+    }
+
+    func testWaitForLoadAndQuietNetworkSeesRequestsOfScripts() throws {
+        // The server answers /slow only when the test says so.
+        let server = try HeldHTTPServer(page: "<title>Net</title><script>onload = () => setTimeout(() => fetch('/slow').then(r => r.text()).then(t => { document.title = t; }), 300);</script>")
+        defer { server.stop() }
+        let deadline = Date().addingTimeInterval(8)
+        while server.port == nil && Date() < deadline { spin(0.02) }
+        _ = try send(AgentRequest(action: .snapshot))
+        _ = try send(AgentRequest(action: .open, url: "http://127.0.0.1:\(try XCTUnwrap(server.port))/"))
+        let loaded = try send(AgentRequest(action: .wait, timeoutMs: 8000, condition: "load"))
+        XCTAssertTrue(loaded.evalResultJSON?.contains("127.0.0.1") == true, loaded.evalResultJSON ?? "")
+        while !server.isHolding && Date() < deadline { spin(0.02) }
+        let busy = try failure(AgentRequest(action: .wait, timeoutMs: 700, condition: "network-idle"))
+        XCTAssertTrue(busy.contains("requests are still running") && busy.contains("/slow"), busy)
+        server.release(body: "Answered")
+        _ = try send(AgentRequest(action: .wait, timeoutMs: 8000, condition: "network-idle"))
+        XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return document.title;")).evalResultJSON, "\"Answered\"")
+    }
+
+}
+
+/// Serves one page, and holds every request for `/slow` until it is released.
+private final class HeldHTTPServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "safarier.test.held-http")
+    private let lock = NSLock()
+    private var held: [NWConnection] = []
+    private var boundPort: UInt16?
+
+    var port: UInt16? { lock.withLock { boundPort } }
+    var isHolding: Bool { lock.withLock { !held.isEmpty } }
+
+    init(page: String) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self, case .ready = state else { return }
+            let port = self.listener.port?.rawValue
+            self.lock.withLock { self.boundPort = port }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return connection.cancel() }
+            connection.start(queue: self.queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, _, _ in
+                let request = String(decoding: data ?? Data(), as: UTF8.self)
+                if request.hasPrefix("GET /slow ") {
+                    self.lock.withLock { self.held.append(connection) }
+                } else {
+                    Self.answer(connection, request.hasPrefix("GET / ") ? page : "")
+                }
+            }
+        }
+        listener.start(queue: queue)
+    }
+
+    func release(body: String) {
+        let connections = lock.withLock { () -> [NWConnection] in
+            defer { held = [] }
+            return held
+        }
+        for connection in connections { Self.answer(connection, body) }
+    }
+
+    func stop() { listener.cancel() }
+
+    private static func answer(_ connection: NWConnection, _ body: String) {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
+    }
 }

@@ -65,6 +65,14 @@ enum ManagerCLI {
            自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
     """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("profile create/update 的 --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。") + "\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE --page-world [--tab N]"
+        + "\n" + L10n.text("agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。")
+        + "\n  safarier agent snapshot PROFILE_ID_OR_NAME [--max-chars 20000] [--tab N]"
+        + "\n  safarier agent status PROFILE_ID_OR_NAME"
+        + "\n  safarier agent upload PROFILE_ID_OR_NAME REF_OR_SELECTOR FILE… [--frame NAME] [--tab N]"
+        + "\n  safarier agent wait PROFILE_ID_OR_NAME [SELECTOR_OR_TEXT [--gone | --enabled] | --load | --url PATTERN | --network-idle] [--timeout-ms 10000] [--frame NAME] [--tab N]"
+        + "\n  safarier agent downloads PROFILE_ID_OR_NAME [NUMBER] [--wait [--timeout-ms 60000]]"
+        + "\n  safarier agent dialog PROFILE_ID_OR_NAME [accept [TEXT] | dismiss] [--tab N]"
+        + "\n" + L10n.text("agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。")
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
@@ -620,7 +628,9 @@ enum ManagerCLI {
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: .snapshot, tab: try parseTabOption(args))
+                request: AgentRequest(action: .snapshot, tab: try parseTabOption(args), limit: try args.value("--max-chars").map { _ in
+                    Int(try numericOption(args, name: "--max-chars", defaultValue: 20000, range: 1000...1_000_000))
+                })
             )
             if let formatted = response.snapshot?.formatted {
                 print(formatted)
@@ -633,7 +643,7 @@ enum ManagerCLI {
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: .click, tab: try parseTabOption(args), target: target)
+                request: AgentRequest(action: .click, tab: try parseTabOption(args), target: target, frame: args.value("--frame"))
             )
             print(response.message ?? "clicked \(target)")
             return 0
@@ -645,12 +655,12 @@ enum ManagerCLI {
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: .fill, tab: try parseTabOption(args), target: target, value: text)
+                request: AgentRequest(action: .fill, tab: try parseTabOption(args), target: target, value: text, frame: args.value("--frame"))
             )
             print(response.message ?? "filled \(target)")
             return 0
         case "type", "wait", "click-xy", "focus":
-            let args = try ParsedArguments(arguments)
+            let args = try ParsedArguments(arguments, flags: subcommand == "wait" ? ["--gone", "--enabled", "--load", "--network-idle"] : [])
             let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
             var request = AgentRequest(action: .focus, tab: try parseTabOption(args))
             switch subcommand {
@@ -661,7 +671,18 @@ enum ManagerCLI {
                 request.delayMs = try numericOption(args, name: "--delay-ms", defaultValue: 30, range: 0...1000)
             case "wait":
                 request.action = .wait
-                request.target = try args.positional(1, name: "SELECTOR_OR_TEXT")
+                var conditions = ["gone", "enabled", "load", "network-idle"].filter { args.flag("--" + $0) }
+                if let pattern = args.value("--url") {
+                    conditions.append("url")
+                    request.target = pattern
+                }
+                guard conditions.count <= 1 else { throw CLIError(L10n.text("wait 一次只能等待一个条件：%@", conditions.joined(separator: ", "))) }
+                request.condition = conditions.first
+                if ["load", "url", "network-idle"].contains(request.condition) {
+                    guard args.positionals.count == 1 else { throw CLIError(L10n.text("等待这个条件时不要再写选择器或文字：%@", args.positionals[1])) }
+                } else {
+                    request.target = try args.positional(1, name: "SELECTOR_OR_TEXT")
+                }
                 request.timeoutMs = try numericOption(args, name: "--timeout-ms", defaultValue: 10000, range: 0...60000)
             case "click-xy":
                 request.action = .clickXY
@@ -674,9 +695,11 @@ enum ManagerCLI {
                 request.delayMs = try numericOption(args, name: "--hold-ms", defaultValue: 0, range: 0...15000)
             default: break
             }
+            if subcommand == "type" || subcommand == "wait" { request.frame = args.value("--frame") }
             var timeout: TimeInterval = 15
             if request.action == .wait {
-                timeout = (request.timeoutMs ?? 10000) / 1000 + 5
+                // The app may spend a few more seconds on a frame that hangs and on describing the page.
+                timeout = (request.timeoutMs ?? 10000) / 1000 + 15
             } else if request.action == .type {
                 let count = Double(request.value?.count ?? 0)
                 timeout += count * (request.delayMs ?? 30) / 1000
@@ -694,7 +717,7 @@ enum ManagerCLI {
             let response = try sendAgentRequest(
                 workspace,
                 profile: profile,
-                request: AgentRequest(action: action, tab: try parseTabOption(args), script: code)
+                request: AgentRequest(action: action, tab: try parseTabOption(args), script: code, frame: args.value("--frame"))
             )
             print(response.evalResultJSON ?? "null")
             return 0
@@ -709,11 +732,44 @@ enum ManagerCLI {
             )
             print(response.screenshotPath ?? outputPath)
             return 0
-        case "tab-list":
+        case "tab-list", "status":
             let args = try ParsedArguments(arguments)
             let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
-            let response = try sendAgentRequest(workspace, profile: profile, request: AgentRequest(action: .tabs))
+            let response = try sendAgentRequest(workspace, profile: profile, request: AgentRequest(action: subcommand == "status" ? .status : .tabs))
             printAgentTabs(response.tabs ?? [])
+            return 0
+        case "upload":
+            let args = try ParsedArguments(arguments)
+            let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+            let target = try args.positional(1, name: "REF_OR_SELECTOR")
+            _ = try args.positional(2, name: "FILE")
+            // The app runs in another folder, so a relative path has to be resolved here.
+            let files = args.positionals.dropFirst(2).map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+            let response = try sendAgentRequest(workspace, profile: profile, request: AgentRequest(
+                action: .upload, tab: try parseTabOption(args), target: target, frame: args.value("--frame"), files: files
+            ))
+            print(response.message ?? "ok")
+            return 0
+        case "downloads":
+            let args = try ParsedArguments(arguments, flags: ["--wait"])
+            let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+            var request = AgentRequest(action: .downloads, waits: args.flag("--wait"))
+            if args.positionals.count > 1 {
+                guard let number = Int(args.positionals[1]) else { throw CLIError(L10n.text("下载编号必须是整数：%@", args.positionals[1])) }
+                request.download = number
+            }
+            request.timeoutMs = try numericOption(args, name: "--timeout-ms", defaultValue: 60000, range: 0...600_000)
+            let timeout = args.flag("--wait") ? (request.timeoutMs ?? 60000) / 1000 + 5 : 15
+            let downloads = try sendAgentRequest(workspace, profile: profile, request: request, timeout: timeout).downloads ?? []
+            print(downloads.isEmpty ? L10n.text("没有下载") : downloads.map(\.summary).joined(separator: "\n"))
+            return 0
+        case "dialog":
+            let args = try ParsedArguments(arguments)
+            let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+            var request = AgentRequest(action: .dialog, tab: try parseTabOption(args))
+            if args.positionals.count > 1 { request.answer = args.positionals[1] }
+            if args.positionals.count > 2 { request.value = args.positionals[2] }
+            print(try sendAgentRequest(workspace, profile: profile, request: request).message ?? "ok")
             return 0
         case "tab-new":
             let args = try ParsedArguments(arguments)
@@ -747,7 +803,7 @@ enum ManagerCLI {
             return 0
         default:
             throw CLIError(L10n.text(
-                "未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、tab-list、tab-new、tab-close）",
+                "未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、upload、downloads、tab-list、tab-new、tab-close）",
                 subcommand ?? L10n.text("(空)")
             ))
         }
@@ -825,6 +881,7 @@ enum ManagerCLI {
 
     private static func sendAgentRequest(_ workspace: SafarierWorkspace, profile: Profile, request: AgentRequest, timeout: TimeInterval = 15) throws -> AgentResponse {
         let socketURL = workspace.agentSocketURL(for: profile.id)
+        try AgentIPCClient.checkSupport(for: request, at: socketURL)
         let response = try AgentIPCClient.send(request, to: socketURL, timeout: timeout)
         guard response.ok else {
             throw CLIError(response.error ?? L10n.text("Agent 请求执行失败"))
@@ -837,6 +894,9 @@ enum ManagerCLI {
             ["\(tab.index)", tab.isActive ? "*" : "", tab.title, tab.url]
         }
         printTable(["TAB", "ACTIVE", "TITLE", "URL"], rows)
+        for tab in tabs {
+            if let dialog = tab.dialog { print("dialog on tab \(tab.index): \(dialog.summary)") }
+        }
     }
 
     /// 探针要等结果，所以直接起子进程并转发它的 stdout/stderr。

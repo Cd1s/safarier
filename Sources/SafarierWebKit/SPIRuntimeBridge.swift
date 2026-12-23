@@ -117,6 +117,13 @@ enum SPIRuntimeBridge {
         return result(SFRCallWithDataCompletion(target, selector, { data, error in completion(data, error) }, &detail), detail) { () }
     }
 
+    static func callWithObjectCompletion(
+        _ selector: String, on target: NSObject, completion: @escaping (Any?) -> Void
+    ) -> Result<Void, SPICallFailure> {
+        var detail: NSString?
+        return result(SFRCallWithObjectCompletion(target, selector, { completion($0) }, &detail), detail) { () }
+    }
+
     static func newInstance(className: String) -> Result<NSObject, SPICallFailure> {
         var instance: AnyObject?
         var detail: NSString?

@@ -16,7 +16,26 @@ Each channel has its own host name. A control run without a proxy must see every
 
 ## Results
 
-@@TABLE@@
+Measured on macOS 26.7.3 (WebKit 21624.5.1.11.3) and macOS 15.8.3 (WebKit 20621.3.11.11.3), over HTTP and HTTPS, with SOCKS5 and HTTP CONNECT proxies. The results are the same for all of them. macOS 14 has not been measured.
+
+| Channel | With the proxy | Proxy down | Name in the test |
+|---|---|---|---|
+| Main document, redirects, frames, downloads | Through the proxy | Fails | `page`, `redirect`, `iframe`, `download` |
+| Images, video posters, CSS, `@import`, CSS backgrounds, fonts | Through the proxy | Fails | `image`, `poster`, `css`, `css-import`, `css-background`, `font` |
+| Scripts, modules, `modulepreload`, `preload` | Through the proxy | Fails | `script`, `module`, `modulepreload`, `preload` |
+| `fetch`, keepalive `fetch`, `XMLHttpRequest`, `EventSource` | Through the proxy | Fails | `fetch`, `fetch-keepalive`, `xhr`, `eventsource` |
+| WebSocket (`ws` and `wss`) | Through the proxy | Fails | `websocket` |
+| `sendBeacon`, `<a ping>`, CSP reports, Reporting API | Through the proxy | Fails | `beacon`, `ping`, `csp-report`, `reporting` |
+| Requests from dedicated, shared and service workers | Through the proxy | Fails | `worker-fetch`, `sharedworker-fetch`, `serviceworker-fetch` |
+| `<video>`, `<audio>`, `<track>` | Through the proxy | Fails | `video`, `audio`, `track` |
+| HLS: playlists, keys and segments | Through the proxy | Fails | `hls`, `hls-variant`, `hls-key`, `hls-segment` |
+| Embedded PDF, web app manifest | Through the proxy | Fails | `pdf`, `manifest` |
+| `preconnect` | Through the proxy | Fails | `preconnect` |
+| Sites that advertise HTTP/3 with `Alt-Svc` | Through the proxy, over TCP; no UDP is sent | Fails | `http3` |
+| WebTransport, `dns-prefetch`, WebRTC | Turned off, see below | Turned off | `webtransport`, `dns-prefetch`, `webrtc-stun`, `webrtc-turn` |
+| Private Click Measurement | Turned off, see below | Turned off | `testClickMeasurementDoesNotContactTheSite` |
+
+Host names are resolved by the proxy in every case. The tests are `testEveryChannelStaysInsideTheProxy` and `testNothingFallsBackToDirectWhenTheProxyIsDown`.
 
 `prefetch`, speculation rules and page icons are not loaded by this WebKit, with or without a proxy.
 
@@ -26,16 +45,16 @@ WebKit opens these outside the proxy, so Safarier turns them off in every enviro
 
 | Feature | What it did with a proxy set | Effect of turning it off |
 |---|---|---|
-| WebTransport | Connected directly over UDP and looked the name up locally, even with the proxy down | `WebTransport` is not available to pages |
-| `<link rel="dns-prefetch">` | Looked the name up on this Mac (macOS 26) | The hint is ignored |
-| Private Click Measurement | Contacted the site directly when a link with measurement attributes was clicked, in persistent environments | No ad measurement; pages cannot tell |
-| WebRTC | Sent STUN and TURN directly | No calls. This one can be turned back on per environment, see [WebRTC and proxies](webrtc.md) |
+| WebTransport | Connected directly over UDP and looked the name up locally, even with the proxy down (macOS 26.4 and later) | `WebTransport` is not available to pages |
+| `<link rel="dns-prefetch">` | Looked the name up on this Mac, even with the proxy down (macOS 26 and later) | The hint is ignored |
+| Private Click Measurement | Contacted the site directly when a link with measurement attributes was clicked, in persistent environments (all versions) | No ad measurement; pages cannot tell |
+| WebRTC | Sent STUN and TURN directly (all versions) | No calls. This one can be turned back on per environment, see [WebRTC and proxies](webrtc.md) |
 
-WebKit fixed DNS prefetch and WebTransport in [69572d36a7](https://github.com/WebKit/WebKit/commit/69572d36a7) and [fed1892a51](https://github.com/WebKit/WebKit/commit/fed1892a51). WebTransport stays off with fixed versions too: SOCKS5 and HTTP CONNECT proxies cannot carry it.
+WebKit fixed DNS prefetch and WebTransport in [69572d36a7](https://github.com/WebKit/WebKit/commit/69572d36a7) and [fed1892a51](https://github.com/WebKit/WebKit/commit/fed1892a51). WebTransport stays off with fixed versions too, because WebKit does not send it through SOCKS5 or HTTP CONNECT proxies.
 
 Two macOS features also load pages by themselves, outside the environment:
 
-- **Share menu.** For a bare link, macOS fetches the page to show a preview. In environments with a proxy, the share button hands over the title with the link, and nothing is fetched. The right-click **Share…** item for links and media is removed, because WebKit always passes the bare link; use **Copy Link**.
+- **Share menu.** For a bare link, macOS looks up and fetches the page to show a preview. In environments with a proxy, the share button hands over the title with the link, and nothing is fetched. The right-click **Share…** item for links and media is removed, because WebKit always passes the bare link; use **Copy Link**.
 - **Link previews** (force click on a link) load the page in a system panel. They are off in environments with a proxy. This follows from the WebKit source; it was not measured, because a test cannot force click.
 
 ## Requests made by Safarier itself

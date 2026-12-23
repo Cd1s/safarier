@@ -12,7 +12,7 @@ If WebRTC should be off and Safarier cannot turn it off on some future version o
 
 `WebRTCRoutingTests` loads a page through a recording proxy and lets it open an `RTCPeerConnection` with a local STUN server (UDP) and a local TURN server (`transport=tcp`). A packet counts as proxied only if it comes from a port the proxy opened. The proxy accepts SOCKS5 `UDP ASSOCIATE`, so UDP could have used it.
 
-macOS 26.7.3, WebKit 21624.5.1.11.3, with SOCKS5 and with HTTP CONNECT:
+With SOCKS5 and with HTTP CONNECT, on macOS 26.7.3 (WebKit 21624.5.1.11.3):
 
 | Engine setting | STUN over UDP | TURN over TCP | `UDP ASSOCIATE` requests |
 |---|---|---|---|
@@ -23,6 +23,10 @@ macOS 26.7.3, WebKit 21624.5.1.11.3, with SOCKS5 and with HTTP CONNECT:
 | Enumerating visible network interfaces, on and off | direct | direct | 0 |
 | Interface monitoring through Network.framework, on and off | direct | direct | 0 |
 | Service class for WebRTC sockets, on and off | direct | direct | 0 |
+| All of them on, all of them off | direct | direct | 0 |
+| The older per-session proxy dictionary, set as well | direct | direct | 0 |
+
+macOS 15.8.3 (WebKit 20621.3.11.11.3) gives the same result for the defaults, all settings on, all off, and the proxy dictionary. It lacks the last two settings.
 
 The STUN and TURN host names were resolved on the Mac as well, not by the proxy. Turning candidate filtering off makes it worse: the page also sees the local network address.
 

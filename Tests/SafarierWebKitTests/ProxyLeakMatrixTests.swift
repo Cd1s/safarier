@@ -62,8 +62,10 @@ final class ProxyLeakMatrixTests: XCTestCase {
         try await withLabs([Variant(scheme: "http"), Variant(scheme: "https")]) { labs in
             for (_, lab) in labs { try await lab.startChannels() }
             for (variant, lab) in labs {
-                // WebTransport and the name lookups of the closed channels must show up here, but nowhere else.
-                let expected = Self.routed(variant.scheme) + ["dns-prefetch", "webrtc-stun"] + (variant.scheme == "https" ? ["webtransport"] : [])
+                // The closed channels must show up here, but nowhere else. macOS 15 has neither of the two newer ones.
+                var expected = Self.routed(variant.scheme) + ["webrtc-stun"]
+                if #available(macOS 26.0, *) { expected.append("dns-prefetch") }
+                if #available(macOS 26.4, *), variant.scheme == "https" { expected.append("webtransport") }
                 await lab.settle(until: expected.filter { $0 != "download" })
                 try await lab.startChannels(["download"])
                 await lab.settle(seconds: 1, until: ["download"])

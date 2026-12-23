@@ -1,0 +1,4 @@
+/* Permission questions that macOS shows. The Chinese texts are in scripts/build-app.sh. */
+"NSCameraUsageDescription" = "Bir web sitesi kamerayı kullanmak istediğinde, örneğin görüntülü görüşme için, Safarier önce size sorar.";
+"NSLocalNetworkUsageDescription" = "Safarier, yönlendirici veya NAS gibi yerel cihazların sayfalarını açmak ya da ağınızdaki bir proxy'yi kullanmak için yerel ağa erişmelidir.";
+"NSMicrophoneUsageDescription" = "Bir web sitesi mikrofonu kullanmak istediğinde, örneğin görüntülü görüşme için, Safarier önce size sorar.";

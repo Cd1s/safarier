@@ -1,0 +1,4 @@
+/* Permission questions that macOS shows. The Chinese texts are in scripts/build-app.sh. */
+"NSCameraUsageDescription" = "Когда сайту нужна камера, например для видеозвонка, Safarier сначала спросит вас.";
+"NSLocalNetworkUsageDescription" = "Доступ к локальной сети нужен Safarier, чтобы открывать страницы локальных устройств, например роутера или NAS, и подключаться к прокси в вашей сети.";
+"NSMicrophoneUsageDescription" = "Когда сайту нужен микрофон, например для видеозвонка, Safarier сначала спросит вас.";

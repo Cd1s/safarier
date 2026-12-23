@@ -75,6 +75,8 @@ $(printf '\t\t<string>%s</string>\n' "${LOCALIZATIONS[@]}")
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>网页请求使用摄像头时（例如视频会议），Safarier 会先询问你。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>打开路由器、NAS 等本地设备的网页，或通过局域网里的代理上网时，Safarier 需要访问本地网络。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>网页请求使用麦克风时（例如视频会议），Safarier 会先询问你。</string>
 	<key>NSHighResolutionCapable</key>

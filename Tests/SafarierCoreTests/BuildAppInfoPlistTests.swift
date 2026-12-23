@@ -56,6 +56,18 @@ final class BuildAppInfoPlistTests: XCTestCase {
         XCTAssertEqual(security.count, 1)
     }
 
+    /// macOS shows these texts when it asks the user for permission.
+    func testPermissionTextsAreTranslated() throws {
+        let keys = Set(try generatedInfoPlist().keys.filter { $0.hasSuffix("UsageDescription") })
+        XCTAssertEqual(keys, ["NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSMicrophoneUsageDescription"])
+        for language in ["en", "ru", "tr"] {
+            let file = Self.repositoryRoot.appendingPathComponent("Resources/\(language).lproj/InfoPlist.strings")
+            let texts = try XCTUnwrap(try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [String: String])
+            XCTAssertEqual(Set(texts.keys), keys, language)
+            XCTAssertFalse(texts.values.contains(""), language)
+        }
+    }
+
     /// 本机装着 Safari 时，它带的每一种语言（Resources 下的 .lproj，Base 除外）都要在声明里。
     func testDeclaredLanguagesCoverInstalledSafari() throws {
         let resources = URL(fileURLWithPath: "/Applications/Safari.app/Contents/Resources")

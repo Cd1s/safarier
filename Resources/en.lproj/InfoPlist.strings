@@ -1,0 +1,4 @@
+/* Permission questions that macOS shows. The Chinese texts are in scripts/build-app.sh. */
+"NSCameraUsageDescription" = "Safarier asks you first when a website wants to use the camera, for example for a video call.";
+"NSLocalNetworkUsageDescription" = "Safarier needs the local network to open pages of local devices such as a router or NAS, or to use a proxy on your network.";
+"NSMicrophoneUsageDescription" = "Safarier asks you first when a website wants to use the microphone, for example for a video call.";

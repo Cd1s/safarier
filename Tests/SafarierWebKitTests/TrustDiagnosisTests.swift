@@ -26,106 +26,92 @@ final class TrustDiagnosisTests: XCTestCase {
         }
     }
 
-    func testPlainEvaluation() async throws {
-        for (fetch, anchored) in [(nil, false), (true, false), (false, false), (nil, true), (false, true)] as [(Bool?, Bool)] {
-            let lab = try await LeakLab(proxy: nil)
-            var leaf: SecCertificate?
-            SecIdentityCopyCertificate(lab.origin.certificate.identity, &leaf)
-            var trust: SecTrust?
-            SecTrustCreateWithCertificates(try XCTUnwrap(leaf), SecPolicyCreateSSL(true, lab.host("page") as CFString), &trust)
-            let value = try XCTUnwrap(trust)
-            var allowed: DarwinBoolean = false
-            SecTrustGetNetworkFetchAllowed(value, &allowed)
-            let result = await Self.evaluate(value, fetch: fetch, anchor: anchored ? lab.origin.certificate.issuer : nil)
-            try await Task.sleep(nanoseconds: 1_500_000_000)
-            print("TRUST| plain | default allowed \(allowed.boolValue) fetch \(fetch.map(String.init) ?? "default") anchored \(anchored) | \(result) | \(seen(lab))")
-            await lab.tearDown()
-        }
-    }
-
-    func testWebKitAnswers() async throws {
-        for (store, features) in [("safari store", SPIFeatures([.disableWebRTC, .safariAPIs])), ("public store", SPIFeatures([.disableWebRTC]))] {
-            for mode in ["trust at once", "default", "reject", "cancel", "offline"] {
-                let lab = try await LeakLab(proxy: .socks5, features: features)
-                var asked: [String] = []
-                let anchor = lab.origin.certificate.issuer
-                lab.browser.answerTrust = { [weak lab] trust, challenge, answer in
-                    guard let lab else { return answer(.cancelAuthenticationChallenge, nil) }
-                    let host = challenge.protectionSpace.host.prefix { $0 != "." }
-                    Task { @MainActor in
-                        // Anything seen before the answer happened without us.
-                        try? await Task.sleep(nanoseconds: 1_200_000_000)
-                        asked.append("\(host): before answer \(self.seen(lab))")
-                        switch mode {
-                        case "trust at once": answer(.useCredential, URLCredential(trust: trust))
-                        case "default": answer(.performDefaultHandling, nil)
-                        case "reject": answer(.rejectProtectionSpace, nil)
-                        case "cancel": answer(.cancelAuthenticationChallenge, nil)
-                        default:
-                            let result = await Self.evaluate(trust, fetch: false, anchor: anchor)
-                            asked.append("offline \(result)")
-                            answer(.useCredential, URLCredential(trust: trust))
-                        }
-                    }
-                }
-                let failure = await lab.browser.load(lab.url("https", "page", "/page.html"))
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-                let error = failure.map { String($0.prefix(110)) } ?? "loaded"
-                print("TRUST| webkit | \(store) | \(mode) | \(error) | \(asked) | after: \(seen(lab))")
-                await lab.tearDown()
-            }
-        }
-    }
-
-    func testChannelsAsk() async throws {
-        // Which channels put the question to the delegate at all, with the network process not evaluating by itself?
-        for features in [SPIFeatures([.disableWebRTC, .safariAPIs]), SPIFeatures([.disableWebRTC])] {
-            let lab = try await LeakLab(proxy: .socks5, features: features)
-            var asked: Set<String> = []
-            let anchor = lab.origin.certificate.issuer
+    /// How can a delegate refuse a certificate without WebKit's network process evaluating it afterwards?
+    func testRefusals() async throws {
+        for mode in ["cancel untouched", "offline then cancel", "hold then stop", "hold then close", "hold 80 s", "trust untouched, chain complete"] {
+            let lab = try await LeakLab(proxy: .socks5, features: [.disableWebRTC])
+            var log: [String] = []
+            var held: [Any] = []
+            let start = Date()
+            func note(_ text: String) { log.append(String(format: "%.1f ", Date().timeIntervalSince(start)) + text + " " + seen(lab)) }
             lab.browser.answerTrust = { trust, challenge, answer in
-                asked.insert(String(challenge.protectionSpace.host.prefix { $0 != "." }))
-                Task { @MainActor in
-                    _ = await Self.evaluate(trust, fetch: false, anchor: anchor)
-                    answer(.useCredential, URLCredential(trust: trust))
+                note("asked \(challenge.protectionSpace.host.prefix { $0 != "." }):\(challenge.protectionSpace.port) failures \(challenge.previousFailureCount)")
+                switch mode {
+                case "cancel untouched": answer(.cancelAuthenticationChallenge, nil)
+                case "offline then cancel":
+                    Task { @MainActor in
+                        note("offline " + (await Self.evaluate(trust, fetch: false)))
+                        answer(.cancelAuthenticationChallenge, nil)
+                    }
+                default: held.append(answer)
                 }
             }
-            try await lab.loadPage("https")
-            print("TRUST| channels | \(features) | page loaded | \(seen(lab))")
-            for group in [["fetch"], ["image", "css", "font", "script"], ["preconnect"], ["websocket"], ["eventsource"], ["beacon"], ["ping"], ["worker-fetch"], ["sharedworker-fetch"], ["serviceworker-fetch"], ["video", "audio"], ["hls"], ["manifest"], ["download"]] {
-                let before = lab.origin.hits.filter { ["aia", "ocsp"].contains($0.tag) }.count, lookups = lab.localLookups.count
-                try await lab.startChannels(group)
-                await lab.settle(seconds: 1.5)
-                let after = lab.origin.hits.filter { ["aia", "ocsp"].contains($0.tag) }.count
-                print("TRUST| channels | \(features) | \(group) | asked \(group.filter(asked.contains)) arrived \(group.filter { lab.arrived($0) }) | new requests \(after - before) new lookups \(lab.localLookups.count - lookups)")
-            }
-            await lab.settle(seconds: 2)
-            print("TRUST| channels | \(features) | all asked \(asked.sorted()) | \(seen(lab))")
+            let wait: TimeInterval = mode == "hold 80 s" ? 80 : 4
+            let failure = await lab.browser.load(lab.url("https", "page", "/page.html"), timeout: wait)
+            note("load: \(failure.map { String($0.prefix(60)) } ?? "loaded") connections \(lab.proxy?.targets.count ?? 0)")
+            if mode == "hold then stop" { lab.browser.webView.stopLoading() }
+            if mode == "hold then close" { lab.browser.close() }
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            note("end")
+            print("TRUST2| \(mode) | " + log.joined(separator: " || "))
+            _ = held.count
             await lab.tearDown()
         }
     }
 
-    func testNativeSession() async throws {
-        final class Delegate: NSObject, URLSessionTaskDelegate, URLSessionDelegate, @unchecked Sendable {
-            let anchor: Data?
-            init(anchor: Data?) { self.anchor = anchor }
+    func testNativeRefusals() async throws {
+        final class Delegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+            let mode: String
+            init(_ mode: String) { self.mode = mode }
             func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
                 guard let trust = challenge.protectionSpace.serverTrust else { return (.performDefaultHandling, nil) }
-                let result = await TrustDiagnosisTests.evaluate(trust, fetch: false, anchor: anchor)
-                return result == "ok" ? (.useCredential, URLCredential(trust: trust)) : (.cancelAuthenticationChallenge, nil)
+                switch mode {
+                case "cancel untouched": return (.cancelAuthenticationChallenge, nil)
+                case "trust untouched": return (.useCredential, URLCredential(trust: trust))
+                case "flag, default handling":
+                    SecTrustSetNetworkFetchAllowed(trust, false)
+                    return (.performDefaultHandling, nil)
+                case "offline, default handling":
+                    _ = await TrustDiagnosisTests.evaluate(trust, fetch: false)
+                    return (.performDefaultHandling, nil)
+                default: return (.rejectProtectionSpace, nil)
+                }
             }
         }
-        for mode in ["no delegate", "offline, refused", "offline, accepted"] {
+        for mode in ["cancel untouched", "trust untouched", "flag, default handling", "offline, default handling", "reject"] {
             let lab = try await LeakLab(proxy: .socks5)
             let configuration = URLSessionConfiguration.ephemeral
             try ProxyConfigurationBuilder.apply(lab.settings, password: nil, to: configuration)
-            let delegate = mode == "no delegate" ? nil : Delegate(anchor: mode.hasSuffix("accepted") ? lab.origin.certificate.issuer : nil)
-            let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+            let session = URLSession(configuration: configuration, delegate: Delegate(mode), delegateQueue: nil)
             var outcome = "loaded"
             do { _ = try await session.data(from: lab.url("https", "native", "/r/native")) } catch { outcome = "failed \((error as NSError).code)" }
             try await Task.sleep(nanoseconds: 2_000_000_000)
-            print("TRUST| native | \(mode) | \(outcome) | \(seen(lab))")
+            print("TRUST2| native | \(mode) | \(outcome) | \(seen(lab))")
             session.invalidateAndCancel()
+            await lab.tearDown()
+        }
+    }
+
+    /// Channels that never ask: a page over HTTP opens one HTTPS channel at a time, each lab with a fresh certificate.
+    func testChannelsThatNeverAsk() async throws {
+        for tag in ["preconnect", "beacon", "ping", "fetch"] {
+            let lab = try await LeakLab(proxy: .socks5, features: [.disableWebRTC])
+            var asked = 0
+            var held: [Any] = []
+            lab.browser.answerTrust = { _, _, answer in asked += 1; held.append(answer) }
+            try await lab.loadPage("http")
+            let target = lab.url("https", tag, "/r/\(tag)").absoluteString
+            let script: String
+            switch tag {
+            case "preconnect": script = "link({ rel: 'preconnect', href: '\(target)' }); 'ok'"
+            case "beacon": script = "navigator.sendBeacon('\(target)', 'x'); 'ok'"
+            case "ping": script = "(() => { const a = add('a', { href: '#x', ping: '\(target)' }); a.click(); return 'ok'; })()"
+            default: script = "fetch('\(target)').catch(() => {}); 'ok'"
+            }
+            try await lab.browser.run(script)
+            try await Task.sleep(nanoseconds: 4_000_000_000)
+            print("TRUST2| never answered | \(tag) | asked \(asked) | \(seen(lab))")
+            _ = held.count
             await lab.tearDown()
         }
     }

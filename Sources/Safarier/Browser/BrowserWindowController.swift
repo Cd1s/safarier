@@ -1442,6 +1442,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             FileHandle.standardError.write(Data(LocalNetworkGuard.blockedWindowLog.utf8))
             return nil
         }
+        guard session.admitsPopup(configuration) else { return nil }
         if forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil {
             let size = NSSize(
                 width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),

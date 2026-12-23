@@ -1161,8 +1161,25 @@ final class BrowserWebView: WKWebView {
     var openNextInBackgroundTab = false
     /// 「用 Google 搜索」：在本环境的新标签页里打开这个网址。由标签控制器设置。
     var onSearchWeb: ((URL) -> Void)?
+    /// A real click or key press in the page. Scripts cannot trigger it.
+    var onUserInteraction: (() -> Void)?
     /// 每次右键「在新窗口 / 后台标签页中打开」加一；两秒后的复位只对同一次生效。
     private var openModeGeneration = 0
+
+    override func mouseDown(with event: NSEvent) {
+        onUserInteraction?()
+        super.mouseDown(with: event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        onUserInteraction?()
+        super.otherMouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        onUserInteraction?()
+        super.keyDown(with: event)
+    }
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)

@@ -35,6 +35,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
     }
     var externalAppConfirmationPresenter: ((URL, String?, ExternalAppTarget?, @escaping (Bool) -> Void) -> Void)?
+    /// A page in a tab that is not in front asked to open an app: the question waits until the user looks at the tab.
+    private var waitingExternalRequest: (url: URL, sourceHost: String?, isSubframe: Bool, fromSubframe: Bool)?
+    private(set) var pagePrompts = PagePrompts()
+    /// The page's `alert`, `confirm`, `prompt`, permission or login question that is on screen.
+    private(set) var pageDialog: NSAlert?
     private var downloadsPopover: NSPopover?
     private var privacyReportPopover: NSPopover?
     /// 后台恢复标签尚未加载时的待载入网址：切换激活或刷新时才真正触发 webView.load。
@@ -159,6 +164,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             guard let self else { return }
             self.session.openTab(in: self, url: url)
         }
+
+        webView.onUserInteraction = { [weak self] in self?.pagePrompts.userInteracted() }
 
         addressBar.onSubmit = { [weak self] text in self?.navigate(to: text) }
         addressBar.onReload = { [weak self] in self?.reloadPage(nil) }
@@ -400,6 +407,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// Every load the browser starts itself goes through here, so that `pendingLoad` never describes an older one.
     private func start(_ request: URLRequest, url: URL, initiator: BrowserSession.NavigationInitiator) {
+        if case .browser = initiator { pagePrompts.userLoadedPage() }
         pendingLoad = PendingLoad(navigation: webView.load(request), url: url, initiator: initiator)
     }
 
@@ -764,6 +772,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             self.failedURL = nil
             start(URLRequest(url: failedURL), url: failedURL, initiator: .browser)
         } else {
+            pagePrompts.userLoadedPage()
             reload(fromOrigin: false, initiator: .browser)
         }
     }
@@ -774,6 +783,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             self.failedURL = nil
             start(URLRequest(url: failedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData), url: failedURL, initiator: .browser)
         } else {
+            pagePrompts.userLoadedPage()
             reload(fromOrigin: true, initiator: .browser)
         }
     }
@@ -805,12 +815,14 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     @objc func goBack(_ sender: Any?) {
         hideHistory()
+        pagePrompts.userLoadedPage()
         failedURL = nil
         // Going elsewhere gives up a load that has not been committed, and its trust with it.
         if webView.goBack() != nil { pendingLoad = nil }
     }
     @objc func goForward(_ sender: Any?) {
         hideHistory()
+        pagePrompts.userLoadedPage()
         failedURL = nil
         if webView.goForward() != nil { pendingLoad = nil }
     }
@@ -1360,6 +1372,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         loadDeferredIfNeeded()
         focusAddressIfWanted()
         session.notifyExtensionTabActivated(self)
+        if let request = waitingExternalRequest {
+            waitingExternalRequest = nil
+            handlePageExternalAppURL(request.url, sourceHost: request.sourceHost, isSubframe: request.isSubframe, fromSubframe: request.fromSubframe)
+        }
     }
 
     /// 只有空白的新标签 / 新窗口才把焦点放进地址栏；网页打开的视图、已经开始载入的标签不抢焦点。
@@ -1413,6 +1429,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         lastPopoverURL = nil
         addStartupTabSheet?.dismiss(result: nil)
         addStartupTabSheet = nil
+        // Closing a window does not end its sheets, and WebKit raises an exception when a question it asked is never answered.
+        for sheet in window.sheets { window.endSheet(sheet, returnCode: .cancel) }
         dismissStartupTabToast()
         session.recordClosingController(self)
         observations.removeAll()
@@ -1460,19 +1478,22 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        guard !pagePrompts.dialogsBlocked else { return completionHandler() }
         let alert = pageAlert(frame, message)
         alert.addButton(withTitle: L10n.text("好"))
-        alert.beginSheetModal(for: window) { _ in completionHandler() }
+        presentScriptDialog(alert) { _ in completionHandler() }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        guard !pagePrompts.dialogsBlocked else { return completionHandler(false) }
         let alert = pageAlert(frame, message)
         alert.addButton(withTitle: L10n.text("好"))
         alert.addButton(withTitle: L10n.text("取消"))
-        alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
+        presentScriptDialog(alert) { completionHandler($0 == .alertFirstButtonReturn) }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        guard !pagePrompts.dialogsBlocked else { return completionHandler(nil) }
         let alert = pageAlert(frame, prompt)
         let input = NSTextField(string: defaultText ?? "")
         input.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
@@ -1480,14 +1501,36 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         alert.addButton(withTitle: L10n.text("好"))
         alert.addButton(withTitle: L10n.text("取消"))
         alert.window.initialFirstResponder = input
-        alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn ? input.stringValue : nil) }
+        presentScriptDialog(alert) { completionHandler($0 == .alertFirstButtonReturn ? input.stringValue : nil) }
     }
 
     private func pageAlert(_ frame: WKFrameInfo, _ message: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = L10n.text("%@ 显示：", frame.securityOrigin.host.isEmpty ? L10n.text("此网页") : frame.securityOrigin.host)
-        alert.informativeText = message
+        let host = frame.securityOrigin.host
+        alert.messageText = L10n.text("%@ 显示：", host.isEmpty ? L10n.text("此网页") : PromptText.host(host))
+        alert.informativeText = PromptText.message(message)
         return alert
+    }
+
+    /// From the second dialog in a row on, the user can stop the page from showing more.
+    private func presentScriptDialog(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+        pagePrompts.dialogShown()
+        if pagePrompts.offersToBlockDialogs {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = L10n.text("不再显示此网页的对话框")
+        }
+        presentPageDialog(alert) { [weak self] response in
+            if alert.suppressionButton?.state == .on { self?.pagePrompts.blockDialogs() }
+            completion(response)
+        }
+    }
+
+    private func presentPageDialog(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+        pageDialog = alert
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if self?.pageDialog === alert { self?.pageDialog = nil }
+            completion(response)
+        }
     }
 
     /// <input type=file>
@@ -1501,6 +1544,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 摄像头 / 麦克风：和 Safari 一样每次询问。
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        guard !pagePrompts.isRefused(.mediaCapture) else { return decisionHandler(.deny) }
         let what: String
         switch type {
         case .camera: what = L10n.text("摄像头")
@@ -1508,11 +1552,33 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         case .cameraAndMicrophone: what = L10n.text("摄像头和麦克风")
         @unknown default: what = L10n.text("媒体设备")
         }
+        // A frame is named itself, together with the page around it: the address bar shows only the page.
+        let frameHost = frame.securityOrigin.host
+        let requester = frameHost.isEmpty ? origin.host : frameHost
+        let pageHost = committedURL?.host ?? ""
+        let alert = Self.makeMediaCaptureAlert(requester: requester, page: frame.isMainFrame ? nil : pageHost, device: what)
+        presentPageDialog(alert) { [weak self] response in
+            let allowed = response == .alertFirstButtonReturn
+            if !allowed { self?.pagePrompts.refuse(.mediaCapture) }
+            decisionHandler(allowed ? .grant : .deny)
+        }
+    }
+
+    static func makeMediaCaptureAlert(requester: String, page: String?, device: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = L10n.text("允许「%@」使用你的%@吗？", origin.host, what)
+        alert.messageText = L10n.text("允许「%@」使用你的%@吗？", requester.isEmpty ? L10n.text("此网页") : PromptText.host(requester), device)
+        if let page, !page.isEmpty, page != requester {
+            alert.informativeText = L10n.text("请求来自嵌在「%@」网页里的内容。", PromptText.host(page))
+        }
         alert.addButton(withTitle: L10n.text("允许"))
         alert.addButton(withTitle: L10n.text("不允许"))
-        alert.beginSheetModal(for: window) { decisionHandler($0 == .alertFirstButtonReturn ? .grant : .deny) }
+        withoutReturnKey(alert)
+        return alert
+    }
+
+    /// The question can appear while the user is typing in the page: Return must not grant it.
+    private static func withoutReturnKey(_ alert: NSAlert) {
+        alert.buttons.first?.keyEquivalent = ""
     }
 
     /// WKWebView 默认不告诉网页窗口有多大，网页读到 outerWidth = outerHeight = 0（真 Safari 不会这样，
@@ -1554,10 +1620,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
         if let url = navigationAction.request.url, Self.isExternalAppURL(url) {
             decisionHandler(.cancel)
-            let sourceHost = Self.externalRequestSourceHost(navigationAction: navigationAction, fallbackURL: displayURL ?? pendingNavigationURL)
+            let sourceHost = Self.externalRequestSourceHost(navigationAction: navigationAction, fallbackURL: committedURL ?? pendingNavigationURL)
             let isSubframe = navigationAction.targetFrame?.isMainFrame == false
+            let source: WKFrameInfo? = navigationAction.sourceFrame
+            let fromSubframe = source?.isMainFrame == false
             Task { @MainActor [weak self] in
-                self?.handleExternalAppURL(url, sourceHost: sourceHost, isSubframe: isSubframe)
+                self?.handlePageExternalAppURL(url, sourceHost: sourceHost, isSubframe: isSubframe, fromSubframe: fromSubframe)
             }
             return
         }
@@ -1644,9 +1712,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
+        guard !pagePrompts.isRefused(.login) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
         let alert = NSAlert()
-        alert.messageText = L10n.text("登录「%@」", challenge.protectionSpace.host)
-        alert.informativeText = challenge.protectionSpace.realm.map { L10n.text("网站要求输入用户名和密码（%@）。", $0) } ?? L10n.text("网站要求输入用户名和密码。")
+        alert.messageText = L10n.text("登录「%@」", PromptText.host(challenge.protectionSpace.host))
+        alert.informativeText = challenge.protectionSpace.realm.map { L10n.text("网站要求输入用户名和密码（%@）。", PromptText.shortened($0, limit: 120)) } ?? L10n.text("网站要求输入用户名和密码。")
         let user = NSTextField(string: challenge.proposedCredential?.user ?? "")
         user.placeholderString = L10n.text("用户名")
         let password = NSSecureTextField(string: "")
@@ -1658,8 +1730,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         alert.addButton(withTitle: L10n.text("登录"))
         alert.addButton(withTitle: L10n.text("取消"))
         alert.window.initialFirstResponder = user
-        alert.beginSheetModal(for: window) { response in
+        presentPageDialog(alert) { [weak self] response in
             guard response == .alertFirstButtonReturn else {
+                self?.pagePrompts.refuse(.login)
                 completionHandler(.cancelAuthenticationChallenge, nil)
                 return
             }
@@ -1684,6 +1757,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if pendingLoad?.navigation === navigation || pendingLoad?.matched == true { pendingLoad = nil }
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
         committedURL = webView.url
+        waitingExternalRequest = nil
+        pagePrompts.pageCommitted()
         committedScriptGeneration = session.userScriptReloadGeneration
         pendingNavigationURL = nil
         isLoadingErrorPage = false
@@ -1947,9 +2022,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 提取触发外部协议跳转的来源域名（优先安全源域名，其次来源帧 URL，最后兜底当前/待加载地址）。
     static func externalRequestSourceHost(navigationAction: WKNavigationAction, fallbackURL: URL?) -> String? {
-        let originHost = navigationAction.sourceFrame.securityOrigin.host
-        if !originHost.isEmpty { return originHost }
-        if let sourceHost = navigationAction.sourceFrame.request.url?.host, !sourceHost.isEmpty { return sourceHost }
+        // Loads started through the API have no source frame, although the header says otherwise.
+        let source: WKFrameInfo? = navigationAction.sourceFrame
+        if let originHost = source?.securityOrigin.host, !originHost.isEmpty { return originHost }
+        if let sourceHost = source?.request.url?.host, !sourceHost.isEmpty { return sourceHost }
         if let fallbackHost = fallbackURL?.host, !fallbackHost.isEmpty { return fallbackHost }
         return nil
     }
@@ -1957,10 +2033,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// 构建外部应用确认 / 缺失提示弹窗（纯展示文案，不回显链接中的敏感查询参数或令牌）。
     static func makeExternalAppAlert(url: URL, sourceHost: String?, target: ExternalAppTarget?) -> NSAlert {
         let alert = NSAlert()
-        let scheme = externalSchemeDisplay(for: url)
+        let scheme = PromptText.shortened(externalSchemeDisplay(for: url), limit: 32)
         if let target {
             if let sourceHost, !sourceHost.isEmpty {
-                alert.messageText = L10n.text("允许「%@」打开「%@」吗？", sourceHost, target.displayName)
+                alert.messageText = L10n.text("允许「%@」打开「%@」吗？", PromptText.host(sourceHost), target.displayName)
             } else {
                 alert.messageText = L10n.text("要在「%@」中打开此链接吗？", target.displayName)
             }
@@ -1968,9 +2044,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
                 "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。",
                 scheme,
                 target.displayName
-            )
+            ) + "\n\n" + L10n.text("链接：%@", PromptText.externalAddress(url))
             alert.addButton(withTitle: L10n.text("允许"))
             alert.addButton(withTitle: L10n.text("取消"))
+            if sourceHost != nil { withoutReturnKey(alert) }
         } else {
             alert.messageText = L10n.text("没有可打开「%@」链接的应用", scheme)
             alert.informativeText = L10n.text("本机未安装可处理此协议的应用程序，原页面已保留。")
@@ -1979,9 +2056,24 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         return alert
     }
 
+    /// An external link that a page followed, as opposed to one typed into the address bar. A page may not ask again after
+    /// a refusal until the user does something in it, a frame may ask only right after such an action, and a tab that is
+    /// not in front waits until the user comes to it.
+    func handlePageExternalAppURL(_ url: URL, sourceHost: String?, isSubframe: Bool, fromSubframe: Bool) {
+        guard !pagePrompts.isRefused(.externalApp), !fromSubframe || pagePrompts.hasRecentInteraction() else { return }
+        guard window.isVisible, (window.tabGroup?.selectedWindow ?? window) === window else {
+            waitingExternalRequest = (url, sourceHost, isSubframe, fromSubframe)
+            return
+        }
+        // An empty name still tells a page's request from one that the user typed.
+        handleExternalAppURL(url, sourceHost: sourceHost ?? "", isSubframe: isSubframe) { [weak self] in
+            self?.pagePrompts.refuse(.externalApp)
+        }
+    }
+
     /// 统一处理网页或地址栏触发的外部应用协议：
     /// 同一窗口已有弹窗时丢弃重复触发防止堆叠；子框架探测未安装协议时静默忽略以免干扰原页面。
-    func handleExternalAppURL(_ url: URL, sourceHost: String?, isSubframe: Bool) {
+    func handleExternalAppURL(_ url: URL, sourceHost: String?, isSubframe: Bool, onRefusal: (() -> Void)? = nil) {
         guard Self.isExternalAppURL(url) else { return }
         guard !isPresentingExternalAppConfirmation, externalAppConfirmation == nil, window.attachedSheet == nil else { return }
         let target = externalAppResolver(url)
@@ -1992,7 +2084,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             presenter(url, sourceHost, target) { [weak self] allowed in
                 guard let self else { return }
                 self.isPresentingExternalAppConfirmation = false
-                guard allowed, let target else { return }
+                guard allowed, let target else { onRefusal?(); return }
                 self.externalAppOpener(url, target.appURL)
             }
             return
@@ -2005,7 +2097,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             guard let self else { return }
             self.isPresentingExternalAppConfirmation = false
             self.externalAppConfirmation = nil
-            guard let target, response == .alertFirstButtonReturn else { return }
+            guard let target, response == .alertFirstButtonReturn else { onRefusal?(); return }
             self.externalAppOpener(url, target.appURL)
         }
     }

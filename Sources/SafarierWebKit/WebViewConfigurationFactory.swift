@@ -157,6 +157,8 @@ public struct WebViewConfigurationFactory {
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.mediaTypesRequiringUserActionForPlayback = .audio
         configuration.upgradeKnownHostsToHTTPS = true
+        // On macOS WebKit lets pages open windows without a click; Safari blocks such pop-ups by default.
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
 
         if profile.languages.isEmpty {
             report.set(.notRequested, for: .languages)

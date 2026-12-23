@@ -1,0 +1,68 @@
+import AppKit
+import WebKit
+
+// WebKit has no public way to build the objects it hands to delegates, so tests that need exact control over them use
+// subclasses. A plain `init()` leaves the C++ object embedded in each of these classes unconstructed, but their
+// `dealloc` destroys it all the same, and WebKit on macOS 26 traps there (signal 5, which ends the whole test process).
+// So a stub is never freed: every initializer below keeps one reference to the stub for the life of the test process.
+// Use these classes instead of subclassing or creating WebKit's own classes in a test.
+
+private func keepForever(_ stub: NSObject) {
+    _ = Unmanaged.passRetained(stub)
+}
+
+/// A main frame showing `url`.
+final class StubFrame: WKFrameInfo {
+    private let url: URL
+    private weak var view: WKWebView?
+
+    init(url: URL, webView: WKWebView) {
+        self.url = url
+        view = webView
+        super.init()
+        keepForever(self)
+    }
+
+    override var isMainFrame: Bool { true }
+    override var request: URLRequest { URLRequest(url: url) }
+    override var webView: WKWebView? { view }
+}
+
+/// A click on a link in `frame`. `opensNewView` is a `target=_blank` link, which has no target frame yet.
+final class StubLinkClick: WKNavigationAction {
+    private let url: URL
+    private let frame: WKFrameInfo
+    private let flags: NSEvent.ModifierFlags
+    private let opensNewView: Bool
+
+    init(url: URL, frame: WKFrameInfo, flags: NSEvent.ModifierFlags = [], opensNewView: Bool = false) {
+        self.url = url
+        self.frame = frame
+        self.flags = flags
+        self.opensNewView = opensNewView
+        super.init()
+        keepForever(self)
+    }
+
+    override var request: URLRequest { URLRequest(url: url) }
+    override var navigationType: WKNavigationType { .linkActivated }
+    override var sourceFrame: WKFrameInfo { frame }
+    override var targetFrame: WKFrameInfo? { opensNewView ? nil : frame }
+    override var modifierFlags: NSEvent.ModifierFlags { flags }
+    override var buttonNumber: Int { 0 }
+    override var shouldPerformDownload: Bool { false }
+}
+
+/// `window.open` features; without a size the new view opens as a tab.
+final class StubWindowFeatures: WKWindowFeatures {
+    private let size: NSSize?
+
+    init(size: NSSize? = nil) {
+        self.size = size
+        super.init()
+        keepForever(self)
+    }
+
+    override var width: NSNumber? { size.map { NSNumber(value: Double($0.width)) } }
+    override var height: NSNumber? { size.map { NSNumber(value: Double($0.height)) } }
+}

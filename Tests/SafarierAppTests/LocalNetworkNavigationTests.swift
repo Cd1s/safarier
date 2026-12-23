@@ -119,7 +119,7 @@ final class LocalNetworkNavigationTests: XCTestCase {
         func newView(from source: String) throws -> WKWebView? {
             let frame = StubFrame(url: try XCTUnwrap(URL(string: source)), webView: tab.webView)
             return tab.webView(tab.webView, createWebViewWith: session.configuration,
-                               for: StubLinkClick(url: local, frame: frame, flags: []), windowFeatures: WKWindowFeatures())
+                               for: StubLinkClick(url: local, frame: frame, opensNewView: true), windowFeatures: StubWindowFeatures())
         }
         XCTAssertNil(try newView(from: "https://public.example.invalid/"))
         XCTAssertEqual(session.openControllers.count, 1)
@@ -333,43 +333,6 @@ final class LocalNetworkNavigationTests: XCTestCase {
         _ = evaluate("location.href = '\(base)/self'; 1", in: tab.webView)
         XCTAssertTrue(spin { self.target.paths.contains("/self") })
     }
-}
-
-/// 网页里的一次链接点按（WebKit 不让直接构造导航动作，测试用子类代替）。
-private final class StubLinkClick: WKNavigationAction {
-    private let url: URL
-    private let frame: WKFrameInfo
-    private let flags: NSEvent.ModifierFlags
-
-    init(url: URL, frame: WKFrameInfo, flags: NSEvent.ModifierFlags) {
-        self.url = url
-        self.frame = frame
-        self.flags = flags
-        super.init()
-    }
-
-    override var request: URLRequest { URLRequest(url: url) }
-    override var navigationType: WKNavigationType { .linkActivated }
-    override var sourceFrame: WKFrameInfo { frame }
-    override var targetFrame: WKFrameInfo? { frame }
-    override var modifierFlags: NSEvent.ModifierFlags { flags }
-    override var buttonNumber: Int { 0 }
-    override var shouldPerformDownload: Bool { false }
-}
-
-private final class StubFrame: WKFrameInfo {
-    private let url: URL
-    private weak var view: WKWebView?
-
-    init(url: URL, webView: WKWebView) {
-        self.url = url
-        view = webView
-        super.init()
-    }
-
-    override var isMainFrame: Bool { true }
-    override var request: URLRequest { URLRequest(url: url) }
-    override var webView: WKWebView? { view }
 }
 
 /// HTTP 服务（只听 127.0.0.1），记下 TCP 接入次数和请求路径。`/redirect` 302 到 `/after`。

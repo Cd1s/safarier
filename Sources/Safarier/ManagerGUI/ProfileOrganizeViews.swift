@@ -475,7 +475,8 @@ struct BulkActionSheet: View {
                         Text(BulkText.title(plan.action, count: plan.affected.count, model: model))
                     } footer: {
                         if !plan.affected.isEmpty, let note = BulkText.note(plan) {
-                            Text(note).font(.caption).foregroundStyle(.secondary)
+                            let bookmarks = plan.action == .delete ? model.bookmarksNote(deleting: plan.affected) : nil
+                            Text([note, bookmarks].compactMap { $0 }.joined(separator: "\n")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     if !plan.skipped.isEmpty {

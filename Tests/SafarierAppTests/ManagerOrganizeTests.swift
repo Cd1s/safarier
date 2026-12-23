@@ -443,6 +443,25 @@ final class ManagerOrganizeTests: XCTestCase {
         XCTAssertEqual(model.collapsedGroups, [], "the copies are visible")
     }
 
+    /// Each persistent environment has bookmarks of its own: copies take them along, and deleting says that they go too.
+    func testBulkActionsTakeBookmarksIntoAccount() async throws {
+        let a = try insert("a", mode: .persistent), b = try insert("b", mode: .persistent), c = try insert("c")
+        let store = workspace.bookmarks
+        let site = BookmarkNode(title: "Site", url: try XCTUnwrap(URL(string: "https://site.example/")))
+        for profile in [a, b] { try store.edit(.profile(profile.id)) { try $0.insert([site.copied()]) } }
+        let model = makeModel()
+        XCTAssertNil(model.bookmarksNote(deleting: [c]))
+        XCTAssertTrue(model.bookmarksNote(deleting: [a])?.contains("这个环境自己的 1 个书签") == true)
+        XCTAssertTrue(model.bookmarksNote(deleting: [a, b, c])?.contains("这些环境自己的 2 个书签") == true)
+
+        model.perform(.duplicate, on: [a.id, b.id])
+        let copy = try XCTUnwrap(model.profiles.first { $0.name == "a 副本" })
+        XCTAssertEqual(try store.tree(.profile(copy.id)).bookmarks.map(\.title), ["Site"])
+        await model.delete([a, b], purgeData: false)?.value
+        for profile in [a, b] { XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL(for: .profile(profile.id)).path), profile.name) }
+        XCTAssertEqual(try store.tree(.profile(copy.id)).bookmarks.count, 1)
+    }
+
     func testBulkDeleteGoesOnAfterAFailure() async throws {
         let a = try insert("a"), b = try insert("b"), c = try insert("c")
         let model = makeModel()

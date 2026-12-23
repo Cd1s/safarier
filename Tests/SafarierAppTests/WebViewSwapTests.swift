@@ -114,6 +114,21 @@ final class WebViewSwapTests: XCTestCase {
         XCTAssertEqual(other.downloads?.count, 0)
     }
 
+    /// A bookmark is opened like a typed address, which chooses the web view that can show it.
+    func testABookmarkOpensFromAnExtensionPage() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        try await makeSession()
+        let site = try await serve("<title>Site</title>")
+        let tab = session.openWindow(url: extensionURL)
+        try await waitForPage("Extension Page", in: tab)
+        let item = NSMenuItem(title: "Site", action: nil, keyEquivalent: "")
+        item.representedObject = site
+        tab.openBookmark(item)
+        XCTAssertFalse(tab.isExtensionPage)
+        try await waitForPage("Site", in: tab)
+        XCTAssertEqual(session.openControllers.count, 1)
+    }
+
     // MARK: - Questions
 
     /// The dialog of a page that left the tab would block the new page, and files meant for the old page must not reach the new one.

@@ -161,6 +161,8 @@ struct ManagerApp: App {
                 .keyboardShortcut("k", modifiers: [.command, .option])
                 Divider()
                 ProfileCommands(model: model)
+                Button("书签…") { ManagerBookmarks.show(workspace: model.workspace, selecting: model.selectedProfile) }
+                    .keyboardShortcut("b", modifiers: [.command, .option])
                 Divider()
                 Button("刷新全部订阅") { model.refreshAllSubscriptions() }
                     .disabled(model.subscriptions.isEmpty)

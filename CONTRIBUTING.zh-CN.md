@@ -57,6 +57,7 @@
 | `profiles.json`、`proxies.json`、`subscriptions.json` | 元数据。独立代理密码在钥匙串里；自定义出站和订阅节点可能包含凭据，其中 `profiles.json` 与 `proxies.json` 使用 `0600` 权限。 |
 | `groups.json`、`organization.json` | 环境的分组（名称和颜色），以及各环境所属组的副本。归属关系本身是 `profiles.json` 里的 `groupID`；不认识该字段的旧版保存过文件后，用副本恢复。 |
 | `subscriptions-inline/<ID>.txt` | 直接粘贴当作订阅的节点链接（权限 `0600`） |
+| `bookmarks/shared.json`、`bookmarks/<PROFILE_ID>.json` | 书签：所有环境共享的和各环境自己的（`0600`） |
 | `logs/<PROFILE_ID>.log` | Runner 日志：`[capability]`、`[spi]`、`[geo]`、`[load-error]` 等行 |
 | `locks/`、`sing-box/` | 每个环境的锁文件，以及运行中 `sing-box` 的配置和 pid |
 

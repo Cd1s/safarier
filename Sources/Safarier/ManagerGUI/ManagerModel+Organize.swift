@@ -221,6 +221,15 @@ extension ManagerModel {
         )
     }
 
+    /// What a question about deleting these environments has to say about their own bookmarks; nil if they have none.
+    func bookmarksNote(deleting profiles: [Profile]) -> String? {
+        let count = profiles.reduce(0) { $0 + ((try? workspace.bookmarks.tree(.profile($1.id)))?.bookmarks.count ?? 0) }
+        guard count > 0 else { return nil }
+        return profiles.count == 1
+            ? L10n.text("这个环境自己的 %lld 个书签也会删除。要保留的话，先在「书签」窗口里把它们移到所有环境共享的书签。", count)
+            : L10n.text("这些环境自己的 %lld 个书签也会删除。要保留的话，先在「书签」窗口里把它们移到所有环境共享的书签。", count)
+    }
+
     func bulkPlan(_ action: BulkAction, for ids: Set<UUID>) -> BulkPlan {
         BulkPlan(action, selection: ids, profiles: sections.flatMap(\.profiles), activity: activity)
     }

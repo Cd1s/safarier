@@ -10,6 +10,11 @@ final class AddressBar: NSView, NSTextFieldDelegate {
     var onStop: (() -> Void)?
     /// 按 Esc 取消编辑之后调用（标签控制器把焦点还给网页）。
     var onCancel: (() -> Void)?
+    /// Bookmarks and history that match the text being typed.
+    var suggestions: ((String) -> [AddressSuggestions.Suggestion])?
+    var onOpenSuggestion: ((URL) -> Void)?
+    /// The star: adds the page to the bookmarks or edits its bookmark.
+    var onBookmark: (() -> Void)?
 
     private enum Icons {
         static let search = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: L10n.text("搜索"))
@@ -17,6 +22,8 @@ final class AddressBar: NSView, NSTextFieldDelegate {
         static let insecure = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: L10n.text("不安全"))
         static let stop = NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.text("停止载入此页面"))
         static let reload = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: L10n.text("重新载入此页面"))
+        static let star = NSImage(systemSymbolName: "star", accessibilityDescription: L10n.text("添加书签"))
+        static let starred = NSImage(systemSymbolName: "star.fill", accessibilityDescription: L10n.text("编辑书签"))
     }
 
     private struct RenderedState: Equatable {
@@ -28,6 +35,19 @@ final class AddressBar: NSView, NSTextFieldDelegate {
     private let field = AddressTextField()
     private let securityIcon = NSImageView()
     private let reloadButton = NSButton()
+    private let starButton = NSButton()
+    /// Most tabs never show suggestions, so they do not get a window for them either.
+    private var loadedSuggestionList: AddressSuggestionList?
+    var suggestionList: AddressSuggestionList {
+        if let loadedSuggestionList { return loadedSuggestionList }
+        let list = AddressSuggestionList(isPrivate: isPrivate)
+        list.onPick = { [weak self] in self?.open($0) }
+        loadedSuggestionList = list
+        return list
+    }
+    private var showsSuggestions: Bool { loadedSuggestionList?.isVisible == true }
+    /// nil while there is nothing that could be saved.
+    private(set) var isBookmarked: Bool?
     private let progress = ProgressLine()
     private let isPrivate: Bool
 
@@ -77,15 +97,18 @@ final class AddressBar: NSView, NSTextFieldDelegate {
             self?.submit(text)
         }
 
-        reloadButton.isBordered = false
-        reloadButton.bezelStyle = .regularSquare
-        reloadButton.imagePosition = .imageOnly
-        reloadButton.symbolConfiguration = .init(pointSize: 12, weight: .medium)
-        reloadButton.contentTintColor = .secondaryLabelColor
-        reloadButton.target = self
-        reloadButton.action = #selector(reloadOrStop)
+        for (button, action) in [(reloadButton, #selector(reloadOrStop)), (starButton, #selector(bookmark))] {
+            button.isBordered = false
+            button.bezelStyle = .regularSquare
+            button.imagePosition = .imageOnly
+            button.symbolConfiguration = .init(pointSize: 12, weight: .medium)
+            button.contentTintColor = .secondaryLabelColor
+            button.target = self
+            button.action = action
+        }
+        starButton.isHidden = true
 
-        for view in [securityIcon, field, reloadButton, progress] as [NSView] {
+        for view in [securityIcon, field, starButton, reloadButton, progress] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -97,7 +120,10 @@ final class AddressBar: NSView, NSTextFieldDelegate {
             securityIcon.centerYAnchor.constraint(equalTo: centerYAnchor),
             securityIcon.widthAnchor.constraint(equalToConstant: 14),
             field.leadingAnchor.constraint(equalTo: securityIcon.trailingAnchor, constant: 4),
-            field.trailingAnchor.constraint(equalTo: reloadButton.leadingAnchor, constant: -4),
+            field.trailingAnchor.constraint(equalTo: starButton.leadingAnchor, constant: -4),
+            starButton.trailingAnchor.constraint(equalTo: reloadButton.leadingAnchor, constant: -4),
+            starButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            starButton.widthAnchor.constraint(equalToConstant: 18),
             field.centerYAnchor.constraint(equalTo: centerYAnchor),
             reloadButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             reloadButton.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -154,6 +180,17 @@ final class AddressBar: NSView, NSTextFieldDelegate {
         progress.value = isLoading ? max(0.1, value) : 0
     }
 
+    func setBookmarked(_ value: Bool?) {
+        guard value != isBookmarked else { return }
+        isBookmarked = value
+        starButton.isHidden = value == nil
+        starButton.image = value == true ? Icons.starred : Icons.star
+        starButton.contentTintColor = value == true ? .systemYellow : .secondaryLabelColor
+        starButton.toolTip = value == true ? L10n.text("编辑书签") : L10n.text("添加书签")
+    }
+
+    @objc private func bookmark() { onBookmark?() }
+
     func focus() {
         window?.makeFirstResponder(field)
     }
@@ -186,6 +223,22 @@ final class AddressBar: NSView, NSTextFieldDelegate {
         onSubmit?(text)
     }
 
+    private func open(_ suggestion: AddressSuggestions.Suggestion) {
+        window?.makeFirstResponder(nil)
+        loadedSuggestionList?.hide()
+        onOpenSuggestion?(suggestion.url)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        // While an input method composes, the text is not what the user means yet, and the arrow keys belong to it.
+        guard field.isEditing, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true,
+              let found = suggestions?(field.stringValue), !found.isEmpty else {
+            loadedSuggestionList?.hide()
+            return
+        }
+        suggestionList.show(found, below: self)
+    }
+
     @objc private func reloadOrStop() {
         isLoading ? onStop?() : onReload?()
     }
@@ -195,7 +248,17 @@ final class AddressBar: NSView, NSTextFieldDelegate {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
-            submit(field.stringValue)
+            // Return opens what was typed unless a suggestion was chosen: none is preselected.
+            if let suggestion = loadedSuggestionList?.selected { open(suggestion) } else { submit(field.stringValue) }
+            return true
+        case #selector(NSResponder.moveDown(_:)) where showsSuggestions:
+            suggestionList.moveSelection(by: 1)
+            return true
+        case #selector(NSResponder.moveUp(_:)) where showsSuggestions:
+            suggestionList.moveSelection(by: -1)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)) where showsSuggestions:
+            suggestionList.hide()
             return true
         case #selector(NSResponder.cancelOperation(_:)):
             window?.makeFirstResponder(nil)
@@ -208,6 +271,7 @@ final class AddressBar: NSView, NSTextFieldDelegate {
 
     func controlTextDidEndEditing(_ notification: Notification) {
         field.isEditing = false
+        loadedSuggestionList?.hide()
         refresh()
     }
 }

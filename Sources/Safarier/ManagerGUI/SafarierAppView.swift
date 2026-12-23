@@ -188,9 +188,10 @@ struct SafarierAppView: View {
     private func confirmationMessage(_ confirmation: ManagerModel.Confirmation) -> some View {
         switch confirmation {
         case .deleteProfile(let profile):
-            return Text(L10n.text(profile.mode == .persistent
+            let text = L10n.text(profile.mode == .persistent
                 ? "环境配置会被删除。网站数据（Cookie、登录状态、缓存）可以一起清除，也可以留在磁盘上。"
-                : "临时环境没有保存在磁盘上的网站数据。"))
+                : "临时环境没有保存在磁盘上的网站数据。")
+            return Text([text, model.bookmarksNote(deleting: [profile])].compactMap { $0 }.joined(separator: "\n"))
         case .purgeProfile:
             return Text("会删除这个环境的 Cookie、登录状态、本地存储和缓存，环境配置保留。此操作不能撤销。")
         case .deleteSubscription:

@@ -78,6 +78,7 @@ The app is ad-hoc signed rather than signed with an Apple Developer ID and notar
 | **Find Any Account Instantly** | Press **`⌘F`** in the manager, or **`⌥⌘K`** from any browser window, and type part of a name, group, note, proxy, node, subscription or URL. Results are ranked, `3` finds *Account 3* before *Account 13*, and Chinese names are found by pinyin or initials (`zfb` finds 支付宝). Press `↩` to open the environment or bring it to the front. |
 | **Groups, Pins & Bulk Actions** | Sort environments into named, colored groups that collapse, pin the important ones to the top, and drag to reorder. Select several to launch, stop, move, pin, duplicate or delete them, or to give them another proxy or node: a preview lists what will change and what is skipped, and many launches are spaced out by free memory and process count. See [Organizing Environments](#organizing-environments). |
 | **Startup Tab Lists** | Configure multiple URLs per environment, reorder them, and pause individual tabs without deleting them. Enabled tabs open in order in one window with the first tab selected as Home. See [Startup Tabs](docs/startup-tabs.md). |
+| **Bookmarks** | Folders of bookmarks for one environment, plus a set shared by all of them. Import from Safari, Chrome or any browser's HTML export and see a summary before anything is saved. The address bar suggests bookmarks and history while you type, also by pinyin. See [Bookmarks](docs/bookmarks.md). |
 | **Per-Environment Extensions** | Install Safari-compatible Web Extensions once and enable them per environment (macOS 15.4+). Each environment gets its own extension storage and identity, and extension background requests use that environment's proxy, cookies and fingerprint settings. See [Web Extensions](docs/web-extensions.md). |
 | **34 Real Mac Models** | Simulate **MacBook Pro 16" & 14"** (Apple Silicon XDR), **MacBook Air 15" & 13"**, **iMac 24" 4.5K**, **Mac Studio (5K Studio Display)**, **Mac mini (4K Retina)**, and **Mac Pro (6K XDR)** — complete with matching Retina ratio, P3 wide color, and HDR display traits. |
 | **Auto Follow-Proxy Region** | Safarier detects the proxy exit region and time zone at launch. Automatic languages follow the effective time zone (for example, en-US for US time zones), including manually configured time zones. Custom languages take priority. |
@@ -163,6 +164,7 @@ Safarier is designed to feel right at home for every Mac and Safari user:
 | **Save Page / Export PDF** | `⌘S` / `⌘P` | **Show Downloads / Open Manager** | `⌥⌘L` / `⌥⌘0` |
 | **Switch Environment** (browser and manager) | `⌥⌘K` | **Find Environment** (manager) | `⌘F`, then `↑` `↓` `↩`, `Esc` clears |
 | **Pin / Move Up / Move Down** (manager) | `⇧⌘P` / `⌥⌘↑` / `⌥⌘↓` | **New Group** (manager) | `⌥⌘G` |
+| **Add or Edit Bookmark** | `⇧⌘D` | **Show All Bookmarks** (browser and manager) | `⌥⌘B` |
 
 ---
 

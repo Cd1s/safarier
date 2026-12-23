@@ -494,6 +494,144 @@ final class ExtensionBridgeTests: XCTestCase {
         _ = try await waitFor { asked.isEmpty || !tab.isExtensionPage ? nil : true }
         XCTAssertEqual(asked.map(\.scheme), ["safarier-test"])
         try await assertKept("refused redirect")
+
+        // A site that cannot be reached shows its error page, and Back returns from there.
+        let closed = try EventRecorder()
+        let closedPort = try await closed.start()
+        closed.stop()
+        tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(closedPort)/down")))
+        try await waitForPage("无法打开页面", in: tab)
+        XCTAssertFalse(tab.isExtensionPage)
+        tab.stopLoading(nil)
+        XCTAssertEqual(tab.webView.title, "无法打开页面", "Stop stays on the error page, the page the user sees")
+        XCTAssertTrue(tab.validateMenuItem(NSMenuItem(title: "", action: #selector(BrowserWindowController.goBack(_:)), keyEquivalent: "")))
+        tab.goBack(nil)
+        try await assertKept("back from the error page")
+        XCTAssertNil(tab.failedURL)
+    }
+
+    /// A website, then an extension page, then another address before the extension page is there: when that address turns out
+    /// to be no page, the tab is on the website, the page the user saw last, and it still runs.
+    func testQuickChangesEndOnThePageTheUserSawLast() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, context, _, _) = try await makeSession(files: Self.extensionPage)
+        let page = try pageURL(context)
+        let tab = session.openWindow(url: URL(string: "http://127.0.0.1:\(port)/first"), background: true)
+        try await waitForPage("Served Page", in: tab)
+        _ = try await tab.webView.evaluateJavaScript("window.kept = 'yes'; 0")
+        var asked = 0
+        tab.externalAppConfirmationPresenter = { _, _, _, answer in asked += 1; answer(false) }
+        func open(_ path: String) throws { tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)"))) }
+        func assertOnFirst(_ event: String, line: UInt = #line) async throws {
+            // WebKit takes back the address of a load that ended once its web process has answered.
+            _ = try await waitFor({ tab.webView.url?.path == "/first" ? true : nil }, timeout: 3)
+            XCTAssertFalse(tab.isExtensionPage, event, line: line)
+            XCTAssertEqual(tab.webView.url?.path, "/first", event, line: line)
+            let kept = try await tab.webView.evaluateJavaScript("window.kept ?? 'no'") as? String
+            XCTAssertEqual(kept, "yes", event, line: line)
+        }
+
+        tab.openURL(page)
+        try open("/hang")
+        _ = try await waitFor { recorder.served.contains("GET /hang") ? true : nil }
+        tab.stopLoading(nil)
+        try await assertOnFirst("stopped")
+
+        tab.openURL(page)
+        try open("/file")
+        let download = try await waitFor { session.downloads.items.first { $0.finished || $0.failure != nil } }
+        let item = try XCTUnwrap(download, "\(recorder.served)")
+        defer { if let file = item.destination { try? FileManager.default.removeItem(at: file) } }
+        XCTAssertTrue(item.finished)
+        try await assertOnFirst("download")
+
+        tab.openURL(page)
+        try open("/app")
+        _ = try await waitFor { asked > 0 ? true : nil }
+        XCTAssertEqual(asked, 1)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await assertOnFirst("sent to another app")
+
+        // Stop also ends a load that was under way before the extension page was asked for.
+        try open("/slow")
+        _ = try await waitFor { recorder.served.contains("GET /slow") ? true : nil }
+        tab.openURL(page)
+        tab.stopLoading(nil)
+        try await Task.sleep(nanoseconds: 1_800_000_000)
+        try await assertOnFirst("stopped twice")
+    }
+
+    /// Every way an extension stops or changes in a running environment reaches its open pages: the switch in the panel, what
+    /// the manager and `safarier ext` do (change the store, then ask the environment to reload its extensions), the manager's
+    /// broadcast, new files, other permissions, and uninstalling.
+    func testEveryWayAnExtensionStopsEndsItsPages() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, _, context, workspace, profile) = try await makeSession(files: Self.extensionPage)
+        // The panel's own broadcast would start another sync in the middle of the next step.
+        session.onProfilesDidChange = { _ in }
+        let agent = try session.startAgentBridge()
+        let tab = session.openWindow(url: try pageURL(context), background: true)
+        try await waitForPage("Extension Page", in: tab)
+        let record = try XCTUnwrap(try workspace.extensionRecords().first)
+
+        func reload() async { let answer = await agent.handle(AgentRequest(action: .reloadExtensions)); XCTAssertTrue(answer.ok, answer.error ?? "-") }
+        func confirm() throws { try workspace.enableExtension(record.id, for: profile.id, consentedTo: try workspace.extensionPermissions(for: record)) }
+        func assertStopped(_ way: String, line: UInt = #line) async throws {
+            XCTAssertFalse(tab.isExtensionPage, way, line: line)
+            try await waitForPage("无法打开页面", in: tab, line: line)
+        }
+        func replaceFiles(title: String, permissions: String) throws {
+            let source = root.appendingPathComponent("source", isDirectory: true)
+            try Data(#"{"manifest_version":3,"name":"Tabs","version":"1","permissions":[\#(permissions)]}"#.utf8).write(to: source.appendingPathComponent("manifest.json"))
+            try Data("<title>\(title)</title>".utf8).write(to: source.appendingPathComponent("page.html"))
+            try workspace.importExtension(from: source, replaceExisting: true)
+        }
+
+        let panel = UserScriptsPopoverController(windowController: tab)
+        let toggle = try XCTUnwrap(Self.switches(in: panel.view).first)
+        toggle.state = .off
+        toggle.sendAction(toggle.action, to: toggle.target)
+        try await assertStopped("panel")
+        try confirm()
+        await reload()
+        try await waitForPage("Extension Page", in: tab)
+
+        try workspace.disableExtension(record.id, for: profile.id)
+        await reload()
+        try await assertStopped("manager and ext disable")
+        try confirm()
+        try await session.syncExtensionsFromDisk()
+        try await waitForPage("Extension Page", in: tab)
+
+        try workspace.disableExtension(record.id, for: profile.id)
+        try await session.syncExtensionsFromDisk()
+        try await assertStopped("broadcast")
+        try confirm()
+        await reload()
+        try await waitForPage("Extension Page", in: tab)
+
+        try replaceFiles(title: "New Copy", permissions: #""tabs""#)
+        await reload()
+        try await waitForPage("New Copy", in: tab)
+        XCTAssertTrue(tab.isExtensionPage)
+
+        try replaceFiles(title: "Asks For More", permissions: #""tabs","storage""#)
+        await reload()
+        try await assertStopped("other permissions")
+        try confirm()
+        await reload()
+        try await waitForPage("Asks For More", in: tab)
+
+        try workspace.removeExtension(id: record.id)
+        await reload()
+        try await assertStopped("uninstalled")
+    }
+
+    private static func switches(in view: NSView) -> [NSSwitch] {
+        view.subviews.flatMap { subview in (subview as? NSSwitch).map { [$0] } ?? switches(in: subview) }
     }
 
     /// Popups a script in an extension page opens: the extension's own page loads in one, and a blank one can go to a website.
@@ -1000,8 +1138,11 @@ private final class EventRecorder: @unchecked Sendable {
             }
             let status = target == "/app" ? "302 Found" : "200 OK"
             if target == "/app" { headers = "Location: safarier-test://open\r\n" }
+            let delay = target == "/slow" ? 1.0 : 0
             let response = "HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nAccess-Control-Allow-Origin: *\r\n\(headers)Connection: close\r\n\r\n\(body)"
-            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            self.queue.asyncAfter(deadline: .now() + delay) {
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
         }
     }
 }

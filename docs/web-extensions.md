@@ -28,7 +28,7 @@ Environments with at least one extension show an **Extensions** toolbar button; 
 
 An extension's own pages, such as its options, a pop-out popup, an unlock prompt or a password manager's passkey prompt, open in ordinary tabs and windows, whether the extension opens them or you do: by typing the address, duplicating the tab, reloading, or reopening a closed tab. Good to know:
 
-- Going from an extension's page to a website, or from a website to an extension's page, keeps the tab but starts a new Back/Forward list. WebKit needs a separate web view for extension pages.
+- Going from an extension's page to a website, or from a website to an extension's page, keeps the tab but starts a new Back/Forward list. WebKit needs a separate web view for extension pages. If the new page cannot be loaded, **Back** on the error page returns to the page before it.
 - A form that an extension's page posts to a website is refused, and `window.open` of a website returns no window object to the page.
 - A website cannot open an extension's page.
 - When you turn an extension off or uninstall it, its open pages stop and show an error. They come back when you turn it on again.

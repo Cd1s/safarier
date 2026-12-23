@@ -26,6 +26,10 @@ LOCALIZATIONS=(
 
 # 界面文案是简体中文，开发区域仍是 zh-Hans；CFBundleAllowMixedLocalizations 让系统框架（WebKit、AppKit）
 # 按进程语言（Runner 的 -AppleLanguages 就是环境语言）本地化，不再跟着主 Bundle 固定成简体中文。
+# macOS refuses plain http in an app without NSAllowsArbitraryLoads. A browser has to open such pages, and users also give
+# it http addresses for userscript requests and subscriptions. The updater insists on https by itself (UpdateChecker).
+# There is no description for speech recognition or location on purpose: WebKit then refuses both to pages, and either
+# would tell a site or Apple more than the environment should.
 write_info_plist() {
   local path="$1"
   mkdir -p "$(dirname "$path")"
@@ -64,6 +68,11 @@ $(printf '\t\t<string>%s</string>\n' "${LOCALIZATIONS[@]}")
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>网页请求使用摄像头时（例如视频会议），Safarier 会先询问你。</string>
 	<key>NSMicrophoneUsageDescription</key>

@@ -43,6 +43,12 @@ enum UserScriptRequestPolicy {
         case refuse(Refusal)
     }
 
+    /// What a decision about `origin` is stored under and what the user is asked about. `resolvesToLocal`: a name that
+    /// leads to a local address.
+    static func decisionKey(_ origin: UserScriptOrigin, resolvesToLocal: Bool) -> String {
+        resolvesToLocal || LocalNetworkGuard.isLocal(host: origin.host) ? origin.text : origin.host
+    }
+
     /// `isLocal` is only true in an environment that blocks the local network.
     static func verdict(
         origin: UserScriptOrigin,
@@ -55,13 +61,14 @@ enum UserScriptRequestPolicy {
         // A page can already reach its own host. On a local address every port is another program (or, behind one name,
         // another device), so there only the page's own origin counts.
         if isLocal ? origin == page : host == page?.host { return .allow }
-        if decisions[host] == .deny { return .refuse(.notConnectable(host)) }
+        let key = decisionKey(origin, resolvesToLocal: isLocal)
+        if decisions[key] == .deny { return .refuse(.notConnectable(key)) }
         if isLocal {
             // Neither `*` nor "allow every host" covers local addresses: the script has to say which one it talks to.
             guard list.names(host) else { return .refuse(.localNetwork(host)) }
-            return decisions[host] == .allow ? .allow : .ask
+            return decisions[key] == .allow ? .allow : .ask
         }
-        if list.names(host) || decisions[host] == .allow { return .allow }
+        if list.names(host) || decisions[key] == .allow { return .allow }
         if list.declaresAll, decisions[UserScriptConnectStore.allHosts] == .allow { return .allow }
         return .ask
     }
@@ -176,10 +183,11 @@ enum UserScriptRequestPolicy {
     }
 }
 
-/// One script's question to the user: may it contact this host?
+/// One script's question to the user: may it contact this host, or this port of a local address?
 public struct UserScriptConnectRequest {
     public let scriptID: UUID
     public let scriptName: String
+    /// A local address with its scheme and port (`http://127.0.0.1:6800`), otherwise only the host.
     public let host: String
     /// The page the script runs in.
     public let pageHost: String?

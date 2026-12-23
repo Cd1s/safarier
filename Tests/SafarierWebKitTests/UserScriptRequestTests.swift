@@ -93,16 +93,58 @@ final class UserScriptRequestTests: UserScriptBridgeTestCase {
         var events: [String] = []
         for _ in 0..<4 { events.append(try await page.request(address)["event"] as? String ?? "") }
         XCTAssertEqual(events, ["error", "load", "error", "error"])
-        XCTAssertEqual(questions.map(\.host), Array(repeating: "127.0.0.1", count: 3), "a denial is remembered")
+        XCTAssertEqual(questions.map(\.host), Array(repeating: "http://127.0.0.1:\(port)", count: 3), "a denial is remembered")
         XCTAssertTrue(questions.allSatisfy { $0.isLocal && !$0.offersAllHosts })
 
-        try page.runtime.connectStore.set(nil, host: "127.0.0.1", profileID: page.runtime.profileID, scriptID: page.scriptID)
+        try page.runtime.connectStore.set(nil, host: "http://127.0.0.1:\(port)", profileID: page.runtime.profileID, scriptID: page.scriptID)
         answers = [.allowAlways]
         for _ in 0..<2 {
             let answer = try await page.request(address)
             XCTAssertEqual(answer["event"] as? String, "load", "\(answer)")
         }
         XCTAssertEqual(questions.count, 4, "after revoking it asks once more")
+    }
+
+    /// Allowing a download tool on one port must not open the other programs on this Mac.
+    func testLocalApprovalCoversOnePort() async throws {
+        let other = try RecordingServer()
+        let otherPort = try await other.start()
+        defer { other.stop() }
+        let tool = "http://127.0.0.1:\(port)/jsonrpc", neighbor = "http://127.0.0.1:\(otherPort)/x"
+        for approval in [UserScriptConnectAnswer.allowAlways, .allowOnce] {
+            let page = try await openPage(header: ["@connect 127.0.0.1"])
+            let store = page.runtime.connectStore
+            // What a development build stored: an approval without a port.
+            try store.set(.allow, host: "127.0.0.1", profileID: page.runtime.profileID, scriptID: page.scriptID)
+            var asked: [String] = []
+            var held: [@MainActor (UserScriptConnectAnswer) -> Void] = []
+            page.runtime.onConnectRequest = { request, answer in asked.append(request.host); held.append(answer) }
+            _ = try await page.call("""
+            window.__results = {};
+            for (const url of [tool, neighbor]) {
+              const done = result => () => { window.__results[url] = result; };
+              GM_xmlhttpRequest({ url, onload: done('load'), onerror: done('error') });
+            }
+            return 1;
+            """, ["tool": tool, "neighbor": neighbor])
+            try await wait("each port has its own question") { held.count == 2 }
+            XCTAssertEqual(asked, ["http://127.0.0.1:\(port)", "http://127.0.0.1:\(otherPort)"], "\(approval)")
+            held[0](approval)
+            held[1](.dismissed)
+            try await wait("both ended") { page.runtime.activeRequestCount == 0 }
+            let results = try await page.call("return [window.__results[tool], window.__results[neighbor]];", ["tool": tool, "neighbor": neighbor]) as? [String]
+            XCTAssertEqual(results, ["load", "error"], "\(approval)")
+
+            page.runtime.onConnectRequest = { request, answer in asked.append(request.host); answer(.dismissed) }
+            let again = try await page.request(neighbor)
+            XCTAssertEqual(again["event"] as? String, "error", "\(again)")
+            let secure = try await page.request("https://127.0.0.1:\(port)/jsonrpc")
+            XCTAssertEqual(secure["event"] as? String, "error", "\(secure)")
+            XCTAssertEqual(asked.suffix(2), ["http://127.0.0.1:\(otherPort)", "https://127.0.0.1:\(port)"], "another port and another scheme are asked about")
+            let repeated = try await page.request(tool)
+            XCTAssertEqual(repeated["event"] as? String, approval == .allowAlways ? "load" : "error", "\(approval)")
+        }
+        XCTAssertEqual(other.requests.count, 0)
     }
 
     func testEnvironmentThatAllowsLocalAccessNeedsNoApproval() async throws {

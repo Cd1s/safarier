@@ -47,7 +47,7 @@ Two things stay on purpose: files you downloaded, and the cached `@require` and 
 - The host of the page the script runs in is always allowed. On a local address this means the same scheme and port too.
 - `@connect example.com` allows that domain and its subdomains. An IP address, `localhost` and `self` (the page's own host) are accepted too. A top-level domain such as `com` allows nothing else.
 - For any other host Safarier asks once: **Allow Once**, **Always Allow** or **Deny**. With `@connect *` it also offers **Always Allow All Websites**.
-- Decisions belong to one script in one environment. The network button next to the script in the **Userscripts & Extensions** panel lists them; choose one to forget it.
+- Decisions belong to one script in one environment. For a local address they cover only one scheme and port. The network button next to the script in the **Userscripts & Extensions** panel lists them; choose one to forget it.
 - The first address and every redirect are checked.
 - Scripts installed with an earlier version use the `@connect` lines of their stored source, so only hosts they never declared are asked about.
 

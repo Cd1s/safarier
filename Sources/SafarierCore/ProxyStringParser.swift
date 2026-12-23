@@ -228,11 +228,9 @@ public enum ProxyStringParser {
             }
         }
         if reading.form == .fourPart {
-            // `scheme://host:port:user:pass` has no path, so `/` and `?` belong to the password. One closing slash is a habit.
+            // `scheme://host:port:user:pass` has no path, so `/` and `?` belong to the password, also at its end.
             let credentialsEnd = text.firstIndex(of: "#") ?? text.endIndex
-            var whole = String(text[..<credentialsEnd])
-            if whole.hasSuffix("/") { whole.removeLast() }
-            guard case .success(let full) = authority(whole, percentDecode: isURL) else { return .failure(.ambiguousHost) }
+            guard case .success(let full) = authority(String(text[..<credentialsEnd]), percentDecode: isURL) else { return .failure(.ambiguousHost) }
             reading = full
             return finish(reading, remarkIn: text[credentialsEnd...])
         }

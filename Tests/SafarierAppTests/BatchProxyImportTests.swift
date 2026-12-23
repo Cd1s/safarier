@@ -93,6 +93,10 @@ final class BatchProxyImportTests: XCTestCase {
         let result = model.importProxiesBatch([item("192.0.2.1", "a", "hunter2"), item("192.0.2.2", "b", "hunter3")])
         XCTAssertEqual(result.transactionError?.contains("app.safarier.proxy"), true)
         XCTAssertEqual(result.transactionError?.contains("hunter"), false)
+        XCTAssertEqual(credentials.stored.count, 1)
+        for key in credentials.stored.keys {
+            XCTAssertEqual(result.transactionError?.contains(key), true, "the message names what is left")
+        }
     }
 
     func testProxySavedByAnotherProcessMeanwhileIsKeptAndRespected() throws {
@@ -107,6 +111,38 @@ final class BatchProxyImportTests: XCTestCase {
         XCTAssertEqual(try workspace.proxies.all().map(\.name), ["new", "New (2)"])
         XCTAssertEqual(result.importedIndices, [0])
         XCTAssertEqual(result.skipped.map(\.index), [1], "the other process has already saved this one")
+    }
+
+    func testLoginSavedByAnotherProcessMeanwhileIsNotDoubled() throws {
+        for failsRemoving in [false, true] {
+            try workspace.proxies.mutateAll { $0.removeAll() }
+            credentials = ScriptedCredentials()
+            let store = credentials!
+            model = ManagerModel(workspace: workspace, credentials: store)
+            let other = SafarierWorkspace(root: root)
+            let saved = ProxySettings(name: "Other", kind: .socks5, host: "192.0.2.1", port: 1080, username: "a")
+            store.onWrite = {
+                store.onWrite = nil
+                try store.setPassword("hunter2", forKey: saved.credentialKey)
+                try other.insertProxy(saved)
+                store.failsRemoving = failsRemoving
+            }
+            let result = model.importProxiesBatch([item("192.0.2.1", "a", "hunter2"), item("192.0.2.1", "a", "different")])
+            XCTAssertNil(result.transactionError)
+            XCTAssertEqual(result.skipped.map(\.index), [0])
+            XCTAssertEqual(result.importedIndices, [1])
+            XCTAssertEqual(try workspace.proxies.all().map(\.name), ["Other", "New"])
+
+            let used = Set(try workspace.proxies.all().map(\.credentialKey))
+            let unused = store.stored.keys.filter { !used.contains($0) }
+            XCTAssertEqual(unused.count, failsRemoving ? 1 : 0)
+            XCTAssertEqual(store.stored[saved.credentialKey], "hunter2")
+            if let key = unused.first {
+                XCTAssertEqual(result.cleanupError?.contains(key), true)
+            } else {
+                XCTAssertNil(result.cleanupError)
+            }
+        }
     }
 
     // MARK: - Names and duplicates
@@ -147,6 +183,37 @@ final class BatchProxyImportTests: XCTestCase {
     }
 
     // MARK: - Files
+
+    func testStoppingALoadStopsTheRead() async {
+        final class Flag: @unchecked Sendable { var isStopped = false }
+        let flag = Flag()
+        let session = BatchProxyImportSession { _ in
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline {
+                if Task.isCancelled { flag.isStopped = true; throw CancellationError() }
+                usleep(1000)
+            }
+            return ""
+        }
+        session.load(root)
+        let load = session.loadTask
+        session.cancelLoading()
+        await load?.value
+        XCTAssertTrue(flag.isStopped)
+        XCTAssertNil(session.report, "stopping is no error")
+    }
+
+    func testCancelledReadThrows() async throws {
+        let file = root.appendingPathComponent("list.txt")
+        try "192.0.2.1:1080".write(to: file, atomically: true, encoding: .utf8)
+        let read = Task.detached { () throws -> String in
+            while !Task.isCancelled { usleep(1000) }
+            return try ManagerModel.readImportText(at: file)
+        }
+        read.cancel()
+        let result = await read.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+    }
 
     func testFileDecodingAndSpecialFiles() throws {
         let file = root.appendingPathComponent("list.txt")

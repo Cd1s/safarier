@@ -806,12 +806,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     @objc func goBack(_ sender: Any?) {
         hideHistory()
         failedURL = nil
-        webView.goBack()
+        // Going elsewhere gives up a load that has not been committed, and its trust with it.
+        if webView.goBack() != nil { pendingLoad = nil }
     }
     @objc func goForward(_ sender: Any?) {
         hideHistory()
         failedURL = nil
-        webView.goForward()
+        if webView.goForward() != nil { pendingLoad = nil }
     }
     /// ⌘D：弹出原生 Safari 风格下拉表单，把当前网页（或手动编辑的网址）加入本环境的启动页签。
     @objc func addStartupTab(_ sender: Any?) {

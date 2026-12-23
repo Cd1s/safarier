@@ -30,6 +30,8 @@ extension ManagerModel {
         let importedIndices: [Int]
         let skipped: [Skipped]
         let transactionError: String?
+        /// Set when the import succeeded but new keychain items of skipped proxies could not be removed.
+        var cleanupError: String?
 
         struct Skipped: Equatable {
             let index: Int
@@ -70,8 +72,15 @@ extension ManagerModel {
     /// Reads a list of proxies. Blocks, so call it off the main thread.
     nonisolated static func readImportText(at url: URL) throws -> String {
         // The size is checked again while reading, because the file can grow after `fstat`.
-        let data = try openImportFile(at: url).read(upToCount: maxImportFileBytes + 1) ?? Data()
-        guard data.count <= maxImportFileBytes else { throw fileTooLarge }
+        // In pieces, so that a cancelled task stops.
+        let handle = try openImportFile(at: url)
+        var data = Data()
+        while true {
+            try Task.checkCancellation()
+            guard let piece = try handle.read(upToCount: 64 * 1024), !piece.isEmpty else { break }
+            data.append(piece)
+            guard data.count <= maxImportFileBytes else { throw fileTooLarge }
+        }
         // Almost any bytes decode as UTF-16, for example a GBK file, so it needs its byte order mark.
         let encoding: String.Encoding = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) ? .utf16 : .utf8
         guard let text = String(data: data, encoding: encoding) else { throw ImportFileSizeError.undecodable }
@@ -204,7 +213,8 @@ extension ManagerModel {
             skipped.append(.init(index: candidate.index, name: candidate.displayName, reason: L10n.text("已保存为「%@」。", saved.name)))
         }
 
-        let validated = try skippingSavedLogins(prepared, onSkip: skipSaved)
+        var knownPasswords: [UUID: String] = [:]
+        let validated = try skippingSavedLogins(prepared, in: workspace.proxies.all(), knownPasswords: &knownPasswords, onSkip: skipSaved)
         guard !validated.isEmpty else {
             return BatchProxyImportResult(imported: [], importedIndices: [], skipped: skipped, transactionError: nil)
         }
@@ -220,10 +230,16 @@ extension ManagerModel {
             }
 
             var importedIndices: [Int] = []
+            var unusedKeys: [String] = []
             let inserted: [ProxySettings] = try workspace.proxies.mutateAll { records in
-                // Another process may have saved the same proxy since the list was read. No password has to be compared here.
+                // Another process may have saved the same proxy since the list was read. `knownPasswords` limits keychain reads,
+                // which can wait for the user, to logins that appeared in between.
+                let unsaved = skippingSavedLogins(validated, in: records, knownPasswords: &knownPasswords) { candidate, saved in
+                    unusedKeys.append(candidate.proxy.credentialKey)
+                    skipSaved(candidate, as: saved)
+                }
                 var fresh: [PreparedBatchProxy] = []
-                for candidate in validated {
+                for candidate in unsaved {
                     if candidate.proxy.username == nil,
                        let saved = records.first(where: { ProxyIdentity($0) == ProxyIdentity(candidate.proxy) }) {
                         skipSaved(candidate, as: saved)
@@ -249,22 +265,28 @@ extension ManagerModel {
                 return ready
             }
 
+            let remaining = keysLeft(afterRemoving: unusedKeys)
             if !inserted.isEmpty {
                 reload()
                 if selectFirstImported, let first = inserted.first {
                     selection = .proxy(first.id)
                 }
             }
-            return BatchProxyImportResult(imported: inserted, importedIndices: importedIndices, skipped: skipped, transactionError: nil)
+            return BatchProxyImportResult(imported: inserted, importedIndices: importedIndices, skipped: skipped, transactionError: nil,
+                                          cleanupError: remaining.isEmpty ? nil : ProxyManagementError.remainingCredentials(remaining))
         } catch {
             // 事务失败回滚：仅删除本次新分配 UUID 写入的密钥，绝不触碰任何存量代理密钥。
-            let leftOver = writtenCredentialKeys.filter { key in
-                do { try credentials.removePassword(forKey: key); return false } catch { return true }
-            }
-            if !leftOver.isEmpty {
-                throw ProxyManagementError.credentialCleanupFailed(count: leftOver.count, reason: DisplayText.describe(error))
+            let remaining = keysLeft(afterRemoving: writtenCredentialKeys)
+            if !remaining.isEmpty {
+                throw ProxyManagementError.credentialCleanupFailed(keys: remaining, reason: DisplayText.describe(error))
             }
             throw error
+        }
+    }
+
+    private func keysLeft(afterRemoving keys: [String]) -> [String] {
+        keys.filter { key in
+            do { try credentials.removePassword(forKey: key); return false } catch { return true }
         }
     }
 
@@ -272,11 +294,12 @@ extension ManagerModel {
     /// because each read can bring up a Keychain prompt. If it cannot be read, the proxy is imported.
     private func skippingSavedLogins(
         _ prepared: [PreparedBatchProxy],
+        in records: [ProxySettings],
+        knownPasswords passwords: inout [UUID: String],
         onSkip: (PreparedBatchProxy, ProxySettings) -> Void
-    ) throws -> [PreparedBatchProxy] {
+    ) -> [PreparedBatchProxy] {
         guard prepared.contains(where: { $0.password != nil }) else { return prepared }
-        let saved = Dictionary(grouping: try workspace.proxies.all().filter { $0.username != nil }, by: ProxyIdentity.init)
-        var passwords: [UUID: String] = [:]
+        let saved = Dictionary(grouping: records.filter { $0.username != nil }, by: ProxyIdentity.init)
         return prepared.filter { candidate in
             guard let password = candidate.password else { return true }
             for record in saved[ProxyIdentity(candidate.proxy)] ?? [] {

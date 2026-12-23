@@ -35,6 +35,7 @@ final class BatchProxyImportSession: ObservableObject {
     private var loadGeneration = 0
     private var parseGeneration = 0
     private(set) var loadTask: Task<Void, Never>?
+    private var readTask: Task<String, Error>?
     private(set) var parseTask: Task<Void, Never>?
 
     init(readFile: @escaping @Sendable (URL) throws -> String = { try ManagerModel.readImportText(at: $0) }) {
@@ -69,13 +70,15 @@ final class BatchProxyImportSession: ObservableObject {
     }
 
     func load(_ url: URL) {
+        cancelLoading()
         report = nil
         isLoadingFile = true
-        loadGeneration += 1
         let expected = loadGeneration
         let read = readFile
+        let reading = Task.detached(priority: .userInitiated) { try read(url) }
+        readTask = reading
         loadTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { Result { try read(url) } }.value
+            let result = await reading.result
             guard let self, self.loadGeneration == expected else { return }
             self.isLoadingFile = false
             switch result {
@@ -85,8 +88,10 @@ final class BatchProxyImportSession: ObservableObject {
         }
     }
 
-    /// Ignores the result of a running load. The text that was there before stays.
+    /// Stops a running load. The text that was there before stays.
     func cancelLoading() {
+        readTask?.cancel()
+        readTask = nil
         loadGeneration += 1
         isLoadingFile = false
     }
@@ -151,7 +156,7 @@ final class BatchProxyImportSession: ObservableObject {
             report = L10n.text("导入失败，没有保存任何代理：%@", error)
             return false
         }
-        guard !rejectedLines.isEmpty || !result.skipped.isEmpty else { return true }
+        guard !rejectedLines.isEmpty || !result.skipped.isEmpty || result.cleanupError != nil else { return true }
 
         // Skipped lines are finished too: the proxy is already there. Only lines to correct stay.
         let done = Set(lines.map(\.lineNumber)).subtracting(rejectedLines)
@@ -162,6 +167,7 @@ final class BatchProxyImportSession: ObservableObject {
             parts.append(L10n.text("跳过 %lld 条（%@）", result.skipped.count, details))
         }
         if !rejectedLines.isEmpty { parts.append(L10n.text("剩下 %lld 行需要修改。", rejectedLines.count)) }
+        if let error = result.cleanupError { parts.append(error) }
         report = parts.joined(separator: " ")
         return false
     }

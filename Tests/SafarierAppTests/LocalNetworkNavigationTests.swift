@@ -322,6 +322,8 @@ final class LocalNetworkNavigationTests: XCTestCase {
     /// The user's load is over without a new page, and the public page is still in the tab: it must not be able to use the
     /// trust of that load for the same address.
     private func assertPageGetsNoTrust(_ tab: BrowserWindowController, on server: LocalServer, after event: String, file: StaticString = #filePath, line: UInt = #line) {
+        // WebKit opens a connection for an address the user opens before it asks for a decision: let that one arrive first.
+        spin(0.5) { false }
         let before = server.accepted
         _ = evaluate("location.href = 'http://127.0.0.1:\(server.port)/steal'; 1", in: tab.webView)
         spin(1.5) { false }
@@ -345,29 +347,28 @@ final class LocalNetworkNavigationTests: XCTestCase {
     }
 
     func testPageGetsNoTrustFromAStoppedLoad() throws {
-        let slow = try LocalServer(delay: 5)
-        defer { slow.stop() }
         let tab = publicPage(in: try makeSession())
-        let typed = try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed"))
-        // Stopped before WebKit has asked for a decision or opened a connection: it sends no callback for such a load.
-        tab.openURL(typed)
-        tab.stopLoading(nil)
-        assertPageGetsNoTrust(tab, on: slow, after: "stopping at once")
-        tab.openURL(typed)
-        try XCTUnwrap(tab.addressBar.onStop)()
-        assertPageGetsNoTrust(tab, on: slow, after: "the stop button in the address bar")
-        // Stopped while the server is thinking.
-        let before = slow.accepted
-        tab.openURL(typed)
-        XCTAssertTrue(spin { slow.accepted > before })
-        tab.stopLoading(nil)
-        assertPageGetsNoTrust(tab, on: slow, after: "stopping a slow load")
+        let button = try XCTUnwrap(tab.addressBar.onStop)
+        for (name, stop) in [("the menu command", { tab.stopLoading(nil) }), ("the address bar button", button)] {
+            let slow = try LocalServer(delay: 8)
+            defer { slow.stop() }
+            let typed = try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed"))
+            // Stopped before WebKit has asked for a decision: it sends no callback for such a load.
+            tab.openURL(typed)
+            stop()
+            assertPageGetsNoTrust(tab, on: slow, after: "\(name), at once")
+            // Stopped while the server is thinking.
+            tab.openURL(typed)
+            XCTAssertTrue(spin { slow.paths.contains("/typed") }, name)
+            stop()
+            assertPageGetsNoTrust(tab, on: slow, after: "\(name), during a slow load")
+        }
     }
 
     func testPageGetsNoTrustFromALoadLeftWithBackOrForward() throws {
         let proxy = try LocalServer()
         defer { proxy.stop() }
-        let slow = try LocalServer(delay: 5)
+        let slow = try LocalServer(delay: 8)
         defer { slow.stop() }
         let typed = try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed"))
         let tab = try makeSession(proxy: proxy).openWindow(url: URL(string: "http://public.example.invalid/one"))
@@ -376,15 +377,17 @@ final class LocalNetworkNavigationTests: XCTestCase {
         XCTAssertTrue(spin { tab.webView.url?.path == "/two" && !tab.webView.isLoading }, "\(proxy.paths)")
 
         tab.openURL(typed)
-        XCTAssertTrue(spin { slow.accepted > 0 })
+        XCTAssertTrue(spin { slow.paths.contains("/typed") })
         tab.goBack(nil)
         XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(String(describing: tab.webView.url))")
         assertPageGetsNoTrust(tab, on: slow, after: "going back during a slow load")
 
-        // Left before WebKit has asked for a decision or opened a connection.
+        // Left before WebKit has asked for a decision. Which of the two navigations wins is up to WebKit; the page that is
+        // in the tab afterwards must be a public one either way.
         tab.openURL(typed)
         tab.goForward(nil)
-        XCTAssertTrue(spin { tab.webView.url?.path == "/two" && !tab.webView.isLoading }, "\(String(describing: tab.webView.url))")
+        spin(1) { false }
+        XCTAssertTrue(spin { !tab.webView.isLoading })
         assertPageGetsNoTrust(tab, on: slow, after: "going forward at once")
     }
 

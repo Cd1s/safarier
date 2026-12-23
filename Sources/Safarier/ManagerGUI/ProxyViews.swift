@@ -9,11 +9,13 @@ enum ProxyManagementError: Error, LocalizedError {
     case emptyHost
     case emptyUsername
     case missingPassword
+    case passwordForChangedLogin
     case invalidPort
     case inUse([String])
     case usedAsUpstream([String])
     case credentialRollbackFailed
-    case credentialCleanupFailed(count: Int, reason: String)
+    /// `keys` are the account names of the items that are still in the keychain.
+    case credentialCleanupFailed(keys: [String], reason: String)
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +23,7 @@ enum ProxyManagementError: Error, LocalizedError {
         case .emptyHost: return L10n.text("请填写服务器主机名或 IP 地址。")
         case .emptyUsername: return L10n.text("开启认证后请填写用户名。")
         case .missingPassword: return L10n.text("请填写认证密码。编辑已有代理时留空可保留原密码。")
+        case .passwordForChangedLogin: return L10n.text("服务器或用户名已更换，请重新填写密码。")
         case .invalidPort: return L10n.text("端口必须是 1–65535 之间的整数。")
         case .inUse(let names):
             return L10n.text("这些环境仍在使用此代理：%@。请先在环境中更换出站。",
@@ -29,9 +32,72 @@ enum ProxyManagementError: Error, LocalizedError {
             return L10n.text("这些代理仍将它用作前置：%@。请先更换前置连接。",
                              names.joined(separator: L10n.text("、")))
         case .credentialRollbackFailed: return L10n.text("配置保存失败，且原密码未能恢复。请重新设置该代理的认证密码。")
-        case .credentialCleanupFailed(let count, let reason):
-            return L10n.text("%@ 另外，刚写入钥匙串的 %lld 条密码未能删除，请在“钥匙串访问”中搜索 app.safarier.proxy 手动清理。", reason, count)
+        case .credentialCleanupFailed(let keys, let reason):
+            return reason + " " + Self.remainingCredentials(keys)
         }
+    }
+}
+
+extension ProxyManagementError {
+    /// Tells the user which keychain items an import could not remove again.
+    static func remainingCredentials(_ keys: [String]) -> String {
+        let accounts = keys.prefix(5).joined(separator: L10n.text("、")) + (keys.count > 5 ? "…" : "")
+        return L10n.text("刚写入钥匙串的 %lld 条密码未能删除。请在“钥匙串访问”中搜索 app.safarier.proxy，删除这些账户：%@", keys.count, accounts)
+    }
+}
+
+/// The login fields of the proxy form. A login belongs to the server it was entered for.
+struct ProxyFormLogin: Equatable {
+    var isOn: Bool
+    var username: String
+    var password = ""
+    /// The saved password belongs to another server or user, so an empty field may no longer stand for it.
+    private(set) var needsNewPassword = false
+    /// What the last filled-in line removed, for the note in the form.
+    private(set) var cleared: Cleared?
+
+    private let hasSavedPassword: Bool
+
+    enum Cleared { case login, password }
+
+    init(username: String?) {
+        hasSavedPassword = username != nil
+        isOn = username != nil
+        self.username = username ?? ""
+    }
+
+    /// Takes over a complete proxy line. `previousHost` is the server the fields belong to, nil when there is none yet.
+    mutating func fill(from parsed: ParsedProxyString, previousHost: String?) {
+        cleared = nil
+        let hadLogin = isOn && !username.isEmpty
+        let isOtherHost = previousHost.map { Self.normalize($0) != Self.normalize(parsed.host) } ?? false
+        guard let newUsername = parsed.username else {
+            guard isOtherHost else { return }
+            if hadLogin || !password.isEmpty { cleared = .login }
+            (isOn, username, password, needsNewPassword) = (false, "", "", true)
+            return
+        }
+        let isOtherUser = username != newUsername
+        isOn = true
+        username = newUsername
+        if isOtherHost || isOtherUser { needsNewPassword = true }
+        if let newPassword = parsed.password, !newPassword.isEmpty {
+            password = newPassword
+        } else if isOtherHost || isOtherUser {
+            if hadLogin || !password.isEmpty { cleared = .password }
+            password = ""
+        }
+    }
+
+    /// nil keeps the saved password.
+    func passwordToSave() throws -> String? {
+        guard isOn, password.isEmpty else { return isOn ? password : nil }
+        if hasSavedPassword, needsNewPassword { throw ProxyManagementError.passwordForChangedLogin }
+        return nil
+    }
+
+    private static func normalize(_ host: String) -> String {
+        host.trimmingCharacters(in: .whitespacesAndNewlines).withoutIPv6Brackets.lowercased()
     }
 }
 
@@ -72,9 +138,7 @@ struct ProxyEditorView: View {
     @State private var kind: ProxyKind
     @State private var host: String
     @State private var port: String
-    @State private var authenticated: Bool
-    @State private var username: String
-    @State private var password = ""
+    @State private var login: ProxyFormLogin
     @State private var errorText: String?
     @State private var upstreamEnabled: Bool
     @State private var upstreamKind: UpstreamKind
@@ -97,8 +161,7 @@ struct ProxyEditorView: View {
         _kind = State(initialValue: original?.kind ?? .socks5)
         _host = State(initialValue: original?.host ?? "127.0.0.1")
         _port = State(initialValue: original.map { String($0.port) } ?? "1080")
-        _authenticated = State(initialValue: original?.username != nil)
-        _username = State(initialValue: original?.username ?? "")
+        _login = State(initialValue: ProxyFormLogin(username: original?.username))
         _upstreamEnabled = State(initialValue: original?.upstream != nil)
         var kind: UpstreamKind = .proxy
         var proxyID: UUID?
@@ -169,7 +232,7 @@ struct ProxyEditorView: View {
             filePickerLifecycle.generation &+= 1
             batch.cancelLoading()
         }
-        .onChange(of: [name, host, port, username, password]) { errorText = nil }
+        .onChange(of: [name, host, port, login.username, login.password]) { errorText = nil }
         .onChange(of: subscriptionID) { nodeName = nil; errorText = nil }
         .onChange(of: upstreamEnabled) { errorText = nil }
         .onChange(of: upstreamKind) { errorText = nil }
@@ -201,12 +264,19 @@ struct ProxyEditorView: View {
                         .autocorrectionDisabled()
                 }
                 Section {
-                    Toggle("用户名和密码认证", isOn: $authenticated)
-                    if authenticated {
-                        TextField("用户名", text: $username)
+                    Toggle("用户名和密码认证", isOn: $login.isOn)
+                    if let cleared = login.cleared, login.password.isEmpty {
+                        Text(cleared == .login
+                             ? L10n.text("服务器已更换，原来的用户名和密码已清除。")
+                             : L10n.text("服务器或用户名已更换，请重新填写密码。"))
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if login.isOn {
+                        TextField("用户名", text: $login.username)
                             .autocorrectionDisabled()
-                        SecureField("密码", text: $password, prompt: Text(
-                            original?.username == nil ? L10n.text("请输入密码") : L10n.text("留空保留原密码")
+                        SecureField("密码", text: $login.password, prompt: Text(
+                            original?.username == nil || login.needsNewPassword ? L10n.text("请输入密码") : L10n.text("留空保留原密码")
                         ))
                     }
                 } footer: {
@@ -522,10 +592,12 @@ struct ProxyEditorView: View {
 
     private func applyParsedProxyIfNeeded(oldValue: String, newValue: String) {
         guard let parsed = ProxyStringParser.parseForAutoFill(oldValue: oldValue, newValue: newValue) else { return }
-        fill(from: parsed)
+        // An emptied field does not make the login belong to nobody.
+        let previousHost = oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? original?.host : oldValue
+        fill(from: parsed, previousHost: previousHost)
     }
 
-    private func fill(from parsed: ParsedProxyString) {
+    private func fill(from parsed: ParsedProxyString, previousHost: String?) {
         if host != parsed.host {
             host = parsed.host
         }
@@ -537,17 +609,16 @@ struct ProxyEditorView: View {
         if trimmedName.isEmpty {
             name = parsed.defaultDisplayName(fallbackKind: effectiveKind)
         }
-        if let parsedUser = parsed.username {
-            authenticated = true
-            // The password typed for another user must not go to this server.
-            if parsed.password != nil || username != parsedUser { password = parsed.password ?? "" }
-            username = parsedUser
-        }
+        login.fill(from: parsed, previousHost: previousHost)
     }
 
     private func save() {
         // Typing never fills in the other fields, so a complete proxy may still be in the host field.
-        if let parsed = ProxyStringParser.parse(host) { fill(from: parsed) }
+        if let parsed = ProxyStringParser.parse(host) {
+            fill(from: parsed, previousHost: original?.host)
+            // Show what was removed before anything is saved.
+            if login.cleared != nil { return }
+        }
         do {
             guard let port = Int(port), (1...65535).contains(port) else { throw ProxyManagementError.invalidPort }
             var proxy = original ?? ProxySettings(name: name, kind: kind, host: host, port: port)
@@ -555,7 +626,7 @@ struct ProxyEditorView: View {
             proxy.kind = kind
             proxy.host = host
             proxy.port = port
-            proxy.username = authenticated ? username : nil
+            proxy.username = login.isOn ? login.username : nil
             if !upstreamEnabled {
                 proxy.upstream = nil
             } else {
@@ -571,7 +642,7 @@ struct ProxyEditorView: View {
                 }
             }
             let draft = proxy
-            let password = password.isEmpty ? nil : password
+            let password = try login.passwordToSave()
             isSaving = true
             Task { @MainActor in
                 defer { isSaving = false }

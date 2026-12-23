@@ -114,6 +114,19 @@ final class ManagerFixesTests: XCTestCase {
         XCTAssertEqual(model.subscriptions.first?.nodes.map(\.name), ["node-a"])
     }
 
+    func testRefreshNamesIgnoredSettingsAndTheirNodes() throws {
+        XCTAssertEqual(ManagerCLI.run(["sub", "add", "--name", "s", "--url", link]), 0)
+        let subscription = try XCTUnwrap(workspace.subscriptions.all().first)
+        let nodes = ["A", "B"].map { "{name: \($0), type: trojan, server: 192.0.2.1, port: 443, password: secret, fingerprint: 'aa:bb'}" }
+        let chained = "{name: C, type: socks5, server: 192.0.2.1, port: 1080, dialer-proxy: A}"
+        try Data("proxies: [\((nodes + [chained]).joined(separator: ", "))]".utf8).write(to: subscription.url)
+        let model = ManagerModel(workspace: workspace)
+        model.refresh(subscription)
+        spin(until: { model.message != nil })
+        XCTAssertEqual(model.message?.detail, "导入 3 个节点。\n3 个已导入的节点带有 sing-box 不支持的设置，这些设置已被忽略：\ndialer-proxy：C\nfingerprint：A、B")
+        XCTAssertEqual(model.subscriptions.first?.nodes.map(\.name), ["A", "B", "C"])
+    }
+
     func testCredentialsInNewLinkSchemesAreRedacted() {
         for link in ["hysteria://proxy.example.com:443?auth=top-secret&obfsParam=top-secret", "ssh://root:top-secret@proxy.example.com:22",
                      "tuic://00000000-0000-0000-0000-000000000001:top-secret@proxy.example.com:443"] {

@@ -20,15 +20,15 @@ enum ClashSubscriptionParser {
         return text.range(of: pattern, options: .regularExpression) != nil || text.hasPrefix("{")
     }
 
-    static func parseIfPresent(_ text: String) throws -> SubscriptionParseResult? {
+    static func parseIfPresent(_ text: String) throws -> SubscriptionCollector? {
         guard looksLikeClash(text) else { return nil }
         do {
             let document = try YAMLDecoder().decode(Document.self, from: text)
             var collector = SubscriptionCollector()
             for entry in document.proxies {
-                collector.add(name: entry.name, type: entry.type) { try entry.node.get() }
+                collector.add(name: entry.name, type: entry.type, ignored: entry.ignored) { try entry.node.get() }
             }
-            return try collector.finish()
+            return collector
         } catch let error as SubscriptionParseError {
             throw error
         } catch {
@@ -47,12 +47,16 @@ enum ClashSubscriptionParser {
         let type: String
         let name: String?
         let node: Result<SubscriptionNode, Error>
+        let ignored: [String]
         enum CodingKeys: String, CodingKey { case type, name }
         init(from decoder: Decoder) throws {
             let values = try? decoder.container(keyedBy: CodingKeys.self)
             let type = (try? values?.decode(String.self, forKey: .type))?.lowercased()
             self.type = type ?? "?"
             name = try? values?.decode(String.self, forKey: .name)
+            // The newer protocols refuse these settings instead.
+            let isTunnel = type.flatMap(ClashSubscriptionParser.nodeType).map { [.tuic, .hysteria, .ssh].contains($0) } ?? true
+            ignored = isTunnel ? [] : IgnoredSettings.names(from: decoder)
             node = Result {
                 guard let type else { throw SubscriptionParseError.invalidClash }
                 guard let nodeType = ClashSubscriptionParser.nodeType(type) else { throw SubscriptionParseError.unsupportedScheme(type) }
@@ -65,6 +69,34 @@ enum ClashSubscriptionParser {
                     throw SubscriptionParseError.invalidClash
                 }
             }
+        }
+    }
+
+    /// Settings that sing-box cannot express, although they decide who is trusted or which way the traffic takes. Nodes with
+    /// them were always imported, and refusing them now would take away nodes in use. So the import result names them.
+    private enum IgnoredSettings {
+        private struct ECH: Decodable { let enable: Bool? }
+        private struct Plugin: Decodable { let fingerprint: String? }
+        private enum Key: String, CodingKey {
+            case fingerprint, certificate, plugin
+            case nameCertVerify = "name-cert-verify"
+            case dialerProxy = "dialer-proxy"
+            case ech = "ech-opts"
+            case pluginOptions = "plugin-opts"
+        }
+
+        static func names(from decoder: Decoder) -> [String] {
+            guard let values = try? decoder.container(keyedBy: Key.self) else { return [] }
+            var names = [Key.fingerprint, .nameCertVerify, .certificate, .dialerProxy].filter { key in
+                // Any value counts, also one of an unexpected shape. Generators write an empty text for "not set".
+                guard values.contains(key), (try? values.decodeNil(forKey: key)) != true else { return false }
+                return (try? values.decode(String.self, forKey: key)).map { !$0.isEmpty } ?? true
+            }.map(\.rawValue)
+            if (try? values.decode(ECH.self, forKey: .ech))?.enable == true { names.append(Key.ech.rawValue) }
+            if (try? values.decode(Plugin.self, forKey: .pluginOptions))?.fingerprint?.isEmpty == false {
+                names.append("plugin-opts.fingerprint")
+            }
+            return names
         }
     }
 
@@ -151,12 +183,8 @@ enum ClashSubscriptionParser {
             guard let firstPort else { throw SubscriptionParseError.invalidClash }
             if let skipCertVerify { parameters["insecure"] = skipCertVerify ? "1" : "0" }
             if let alpn { parameters["alpn"] = alpn.joined(separator: ",") }
-            if nodeType == .hysteria2, let obfs {
-                guard obfs == "salamander", let obfsPassword, !obfsPassword.isEmpty else {
-                    throw SubscriptionParseError.invalidClash
-                }
-                parameters["obfs"] = obfs
-                parameters["obfs-password"] = obfsPassword
+            if nodeType == .hysteria2 {
+                try SubscriptionParser.setHysteria2Obfuscation(obfs, password: obfsPassword, in: &parameters)
             }
             if let ipVersion {
                 guard ClashSubscriptionParser.ipVersions.contains(ipVersion) else {

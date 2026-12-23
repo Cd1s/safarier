@@ -201,11 +201,24 @@ enum DisplayText {
 
     /// 「导入 12 个节点；跳过 3 个暂不支持的节点（hysteria2 ×2、tuic ×1）。」
     /// Rejected nodes follow with their reasons, because the user can often have them fixed by the provider.
-    static func importSummary(_ result: SubscriptionParseResult) -> String {
-        guard !result.rejected.isEmpty else { return supportedSummary(result) }
-        let shown = result.rejected.prefix(5).map(rejectedNode).joined(separator: "\n")
-        let rest = result.rejected.count > 5 ? "\n…" : ""
-        return supportedSummary(result) + "\n" + L10n.text("另有 %lld 个节点不能使用：", result.rejected.count) + "\n" + shown + rest
+    /// Nodes with ignored settings come last. An alert shows the first names; the command line sets no limit.
+    static func importSummary(_ result: SubscriptionParseResult, limit: Int = 20) -> String {
+        var lines = [supportedSummary(result)]
+        if !result.rejected.isEmpty {
+            lines.append(L10n.text("另有 %lld 个节点不能使用：", result.rejected.count))
+            lines += result.rejected.prefix(limit).map(rejectedNode)
+            if result.rejected.count > limit { lines.append("…") }
+        }
+        if !result.ignored.isEmpty {
+            lines.append(L10n.text("%lld 个已导入的节点带有 sing-box 不支持的设置，这些设置已被忽略：", result.ignored.count))
+            // Providers usually set the same option on many nodes, so the names are grouped by setting.
+            for setting in Set(result.ignored.flatMap(\.settings)).sorted() {
+                let names = result.ignored.filter { $0.settings.contains(setting) }.map(\.name)
+                let rest = names.count > limit ? "… (+\(names.count - limit))" : ""
+                lines.append(L10n.text("%@：%@", setting, names.prefix(limit).joined(separator: L10n.text("、")) + rest))
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// `Tokyo 1（tuic）：不支持 TUIC v4`. A node without a readable name is shown by its position.

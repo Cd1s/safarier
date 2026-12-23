@@ -86,11 +86,11 @@ Cask 会自动选择 Apple Silicon 或 Intel 版本，后续用 `brew upgrade --
 | **断连阻断，零真实 IP 泄漏** | 每个环境的网页请求与 DNS 解析强制走该环境的独立代理通道；如果节点断开，页面立即停止加载，绝不静默退回本机网络。 |
 | **直连绕过系统代理与指定物理网卡** | 在出站选择「直连」时可开启「**强制使用本机网络**」，支持自动跟随主物理网卡或锁定指定副网卡（如 Wi-Fi 手机热点），启动前自动完成候选 DNS 探活并放行本机 `localhost`，按需展示各网卡真实公网出口 IP，并在检测到 Clash TUN 时提示一键关闭 WebRTC；完全跳过系统代理与虚拟隧道且零影响宿主机其他软件，目标网卡断开时严格 Fail-Closed 阻断不回退。CLI 支持 `--bypass-system-proxy`、`--no-bypass-system-proxy` 与 `--local-interface`。 |
 
-支持 [Clash YAML 订阅及本地文件](docs/clash-upstream-proxies.md)中的 **HTTP / HTTPS、SOCKS5、Shadowsocks / SS2022 / ShadowTLS、VMess、Trojan、AnyTLS、VLESS / Reality、Mieru、Hysteria、Hysteria2、TUIC v5 和 SSH**（含端口跳跃），也支持 **sing-box JSON**、**SIP008** 文件，以及 `tuic://`、`hysteria://`、`ssh://` 链接。不能使用的节点会列出原因，不影响其它节点。这些节点均可直接绑定环境或用作前置；只导入节点，不应用 Clash 的 DNS、路由规则和监听配置。
+支持 [Clash YAML 订阅及本地文件](docs/clash-upstream-proxies.md)中的 **HTTP / HTTPS、SOCKS5、Shadowsocks / SS2022 / ShadowTLS、VMess、Trojan、AnyTLS、VLESS / Reality、Mieru、Hysteria、Hysteria2、TUIC v5 和 SSH**（含端口跳跃），也支持 **sing-box JSON**、**SIP008** 文件，以及 `tuic://`、`hysteria://`、`hysteria2://`、`ssh://` 链接。不能使用的节点会列出原因，不影响其它节点。这些节点均可直接绑定环境或用作前置；只导入节点，不应用 Clash 的 DNS、路由规则和监听配置。
 
 添加和刷新订阅默认跟随系统网络设置；遇到 HTTP 403 时会自动直连重试一次。自动重试仅用于下载订阅。
 
-远程订阅中的 Hysteria2 链接无法直接导入时，Safarier 会自动向同一地址请求 Clash 格式；在补齐节点并保留已有可用节点及名称后，采用更完整的结果。
+远程订阅中的 Hysteria2 链接无法直接使用时（例如固定了证书），Safarier 会自动向同一地址请求 Clash 格式；在补齐节点并保留已有可用节点及名称后，采用更完整的结果。
 
 订阅列表和节点选择器提供单个及批量 **HTTPS 延迟**测试，整批并发请求、逐个显示结果，单节点超时 8 秒，可随时取消。订阅页和节点选择器默认按延迟升序排列，点击「HTTPS 延迟」标题切换升序 / 降序；失败节点始终排在底部，未完成测速的节点排在成功节点之后。选择器的「测试当前列表」测试搜索匹配的全部节点；搜索为空时测试整个订阅。普通节点共用一个临时代理核心，Mieru 使用独立桥接。前置编辑页显示前置自身的延迟；保存后的代理详情「测试连接」显示完整链路的耗时和最终出口 IP。
 

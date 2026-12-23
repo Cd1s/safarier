@@ -14,12 +14,16 @@ Only the `proxies` list is read. Global DNS, routing, groups, listeners, and con
 | AnyTLS | Password, SNI, certificate verification, ALPN | sing-box |
 | VLESS | UUID, TLS, SNI, flow, client fingerprint, Reality public key / short ID, TCP / WebSocket / gRPC | sing-box with uTLS |
 | Mieru | Username, password, TCP / UDP transport, multiplexing level | Official Mieru helper |
-| Hysteria2 | Password, SNI, certificate verification, ALPN, port hopping, Salamander | sing-box with QUIC |
+| Hysteria2 | Password, SNI, certificate verification, ALPN, port hopping, Salamander or Gecko | sing-box with QUIC |
 | TUIC v5 | UUID, password, SNI, certificate verification, ALPN (`h3` by default), congestion control, UDP relay mode, heartbeat, 0-RTT | sing-box with QUIC |
 | Hysteria v1 | Password, `up` / `down` with units (Mbps by default), obfuscation, SNI, certificate verification, ALPN, port hopping | sing-box with QUIC |
 | SSH | Username, password or inline private key, host keys and their algorithms | sing-box |
 
-These options are refused, because sing-box cannot express them or because ignoring them would weaken the node: TUIC v4 tokens, Hysteria `faketcp` and `wechat-video`, Reality over QUIC, pinned certificates, client certificates, ECH, `dialer-proxy` on the new protocols, and paths to private key files. Options that only tune performance, such as receive windows and `fast-open`, are ignored. An SSH node without `host-key` accepts any server key, as in mihomo and sing-box.
+These options are refused, because sing-box cannot express them or because ignoring them would weaken the node: TUIC v4 tokens, Hysteria `faketcp` and `wechat-video`, Reality over QUIC, pinned certificates, client certificates, ECH, `dialer-proxy` on the new protocols, and paths to private key files. Options that only tune performance, such as receive windows and `fast-open`, are ignored. 
+
+On the other Clash protocols, `fingerprint` (a pinned certificate), `name-cert-verify`, `certificate`, `ech-opts`, `plugin-opts.fingerprint`, and `dialer-proxy` cannot be applied either. These nodes are imported, and the import result lists each ignored setting with the names of its nodes. Without the pin, only the normal certificate check protects the connection, or none at all with `skip-cert-verify`. Without `dialer-proxy`, this Mac connects to the node directly.
+
+An SSH node without `host-key` accepts any server key, as in mihomo and sing-box.
 
 ## Other formats
 
@@ -27,7 +31,7 @@ The format is recognized by the content of the subscription, not by its file nam
 
 - **sing-box JSON**: only the `outbounds` list is read. Groups, `direct`, routes, DNS, and inbounds are left out. A Shadowsocks outbound whose `detour` is a `shadowtls` outbound becomes one node; any other `detour` is refused. An option that a node cannot express rejects that node and is named in the reason.
 - **SIP008**: every entry of `servers` becomes a Shadowsocks node.
-- **Links**: `tuic://uuid:password@host:port`, `hysteria://host:port?auth=…&upmbps=…&downmbps=…`, `ssh://user:password@host:port`, and `ss://` with `plugin=shadow-tls;…` or Shadowrocket's `shadow-tls=` parameter.
+- **Links**: `tuic://uuid:password@host:port`, `hysteria://host:port?auth=…&upmbps=…&downmbps=…`, `hysteria2://` and `hy2://` in the [official format](https://v2.hysteria.network/docs/developers/URI-Scheme/) (`pinSHA256` and `ech` are refused), `ssh://user:password@host:port`, and `ss://` with `plugin=shadow-tls;…` or Shadowrocket's `shadow-tls=` parameter.
 
 Before a latency test starts, `sing-box check` finds the outbounds it does not accept. Those nodes show the reason, and the others are tested.
 

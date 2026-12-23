@@ -159,6 +159,46 @@ final class NodeProtocolTests: XCTestCase {
         XCTAssertEqual(reason("hysteria://hy.example.com:3000-2000?upmbps=10&downmbps=50"), .invalidField("ports"))
     }
 
+    /// The same node as a link and as a Clash entry must run with the same outbound.
+    func testHysteria2LinksMatchTheirClashEntries() throws {
+        let pairs = [
+            ("hysteria2://letmein@example.com#n", "port: 443, password: letmein"),
+            // The example of https://v2.hysteria.network/docs/developers/URI-Scheme/ without its certificate pin.
+            ("hysteria2://letmein@example.com:123,5000-6000/?insecure=1&obfs=salamander&obfs-password=gawrgura&sni=real.example.com#n",
+             "ports: '123,5000-6000', password: letmein, skip-cert-verify: true, obfs: salamander, obfs-password: gawrgura, sni: real.example.com"),
+            ("hy2://user:p%40ss%3A%25@example.com:8443/?insecure=0&alpn=h3#n", "port: 8443, password: 'user:p@ss:%', skip-cert-verify: false, alpn: [h3]"),
+            ("HY2://user%3Apass@example.com:443?obfs=gecko&obfs-password=a%26b#n", "port: 443, password: 'user:pass', obfs: gecko, obfs-password: 'a&b'"),
+            ("hysteria2://a/b+c==@example.com:443?mport=2000-3000#n", "ports: 2000-3000, password: a/b+c=="),
+        ]
+        for (link, fields) in pairs {
+            let fromLink = try SubscriptionParser.parseLine(link)
+            let fromClash = try XCTUnwrap(SubscriptionParser.parse("proxies: [{name: n, type: hysteria2, server: example.com, \(fields)}]").first)
+            assertOutbound(try outbound(fromLink), try outbound(fromClash))
+            XCTAssertEqual(fromLink.name, "n")
+            XCTAssertEqual(fromLink.serverPort, fromClash.serverPort, link)
+            XCTAssertEqual(fromLink.password, fromClash.password, link)
+        }
+        assertOutbound(try outbound(try SubscriptionParser.parseLine(pairs[1].0)), [
+            "type": .string("hysteria2"), "tag": .string("proxy"), "server": .string("example.com"), "password": .string("letmein"),
+            "server_ports": .array([.string("123:123"), .string("5000:6000")]),
+            "obfs": .object(["type": .string("salamander"), "password": .string("gawrgura")]),
+            "tls": .object(["enabled": .bool(true), "insecure": .bool(true), "server_name": .string("real.example.com")]),
+        ])
+        XCTAssertEqual(try SubscriptionParser.parseLine("hy2://p@[2001:db8::1]").server, "2001:db8::1")
+    }
+
+    func testHysteria2LinksThatCannotRun() {
+        XCTAssertEqual(reason("hysteria2://p@example.com:443?pinSHA256=deadbeef"), .unsupportedOption("certificate pinning"))
+        XCTAssertEqual(reason("hysteria2://p@example.com:443?ech=AAAA"), .unsupportedOption("ech"))
+        XCTAssertEqual(reason("hysteria2://p@example.com:443?obfs=other&obfs-password=x"), .unsupportedOption("obfs: other"))
+        XCTAssertEqual(reason("hysteria2://p@example.com:443?obfs=salamander"), .missingField("obfs-password"))
+        XCTAssertEqual(reason("hysteria2://p@example.com:443,70000"), .invalidField("ports"))
+        XCTAssertEqual(reason("hysteria2://example.com:443"), .missingCredential)
+        XCTAssertThrowsError(try SubscriptionParser.parse("hysteria2+realm://token@example.com/name")) {
+            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("hysteria2+realm"))
+        }
+    }
+
     func testSSHLink() throws {
         let node = try SubscriptionParser.parseLine("ssh://admin:p%40ss@ssh.example.com#SSH")
         assertOutbound(try outbound(node), [
@@ -250,6 +290,31 @@ final class NodeProtocolTests: XCTestCase {
         XCTAssertEqual(result.rejected.map(\.position), Array(1...cases.count))
         XCTAssertEqual(result.rejected.first?.name, "bad 0")
         XCTAssertFalse("\(result.rejected)".contains("secret"))
+    }
+
+    /// These nodes worked before without the settings, so they stay, but the user has to know.
+    func testIgnoredClashSettingsAreNamed() throws {
+        let base = "server: 192.0.2.1, port: 443, password: secret"
+        let result = try SubscriptionParser.parseResult("""
+        proxies:
+          - {name: pin, type: trojan, \(base), skip-cert-verify: true, fingerprint: 'aa:bb:cc'}
+          - {name: chained, type: ss, cipher: aes-128-gcm, \(base), dialer-proxy: other, fingerprint: 'dd:ee'}
+          - {name: unset, type: trojan, \(base), fingerprint: '', dialer-proxy: ~, client-fingerprint: chrome, ech-opts: {enable: false}}
+          - {name: more, type: anytls, \(base), name-cert-verify: tls.example.com, ech-opts: {enable: true}}
+          - {name: plugin, type: ss, cipher: aes-128-gcm, \(base), plugin: v2ray-plugin, plugin-opts: {mode: websocket, tls: true, fingerprint: 'ff:00'}}
+          - {name: broken, type: trojan, server: 192.0.2.1, port: 443, fingerprint: 'aa:bb'}
+          - {name: refused, type: tuic, uuid: \(Self.uuid), \(base), fingerprint: 'aa:bb'}
+        """)
+        XCTAssertEqual(result.nodes.map(\.name), ["pin", "chained", "unset", "more", "plugin"])
+        XCTAssertEqual(result.rejected.map(\.name), ["broken", "refused"])
+        XCTAssertEqual(result.ignored, [
+            NodeWithIgnoredSettings(position: 1, name: "pin", type: "trojan", settings: ["fingerprint"]),
+            NodeWithIgnoredSettings(position: 2, name: "chained", type: "ss", settings: ["fingerprint", "dialer-proxy"]),
+            NodeWithIgnoredSettings(position: 4, name: "more", type: "anytls", settings: ["name-cert-verify", "ech-opts"]),
+            NodeWithIgnoredSettings(position: 5, name: "plugin", type: "ss", settings: ["plugin-opts.fingerprint"]),
+        ])
+        XCTAssertTrue(result.isIncomplete)
+        XCTAssertTrue(try SubscriptionParser.parseResult(Self.clash).ignored.isEmpty)
     }
 
     // MARK: - sing-box JSON
@@ -367,6 +432,8 @@ final class NodeProtocolTests: XCTestCase {
             try SubscriptionParser.parse(Self.clash) + SubscriptionParser.parse(Self.singbox) + [
                 SubscriptionParser.parseLine(Self.shadowTLSLink),
                 SubscriptionParser.parseLine("hysteria://hy.example.com:443,2000-3000?upmbps=10&downmbps=50&auth=a"),
+                SubscriptionParser.parseLine("hy2://user:pass@192.0.2.1:443,5000-6000?obfs=salamander&obfs-password=x&sni=tls.example.com"),
+                SubscriptionParser.parseLine("hy2://p@192.0.2.1?obfs=gecko&obfs-password=x"),
                 SubscriptionParser.parseLine("tuic://\(Self.uuid):p@192.0.2.1:443"),
             ]
         }

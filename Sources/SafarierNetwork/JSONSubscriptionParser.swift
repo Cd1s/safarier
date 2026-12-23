@@ -10,7 +10,7 @@ enum JSONSubscriptionParser {
     }
 
     /// `nil` when the text is neither, so that the other parsers can try.
-    static func parseIfPresent(_ text: String) throws -> SubscriptionParseResult? {
+    static func parseIfPresent(_ text: String) throws -> SubscriptionCollector? {
         guard looksLikeJSON(text) else { return nil }
         let decoder = JSONDecoder()
         decoder.allowsJSON5 = true
@@ -23,7 +23,7 @@ enum JSONSubscriptionParser {
     // MARK: - SIP008
 
     /// https://shadowsocks.org/doc/sip008.html
-    private static func parseSIP008(_ servers: [SingboxJSONValue]) throws -> SubscriptionParseResult {
+    private static func parseSIP008(_ servers: [SingboxJSONValue]) throws -> SubscriptionCollector {
         var collector = SubscriptionCollector()
         for server in servers {
             guard case .object(let values) = server else {
@@ -44,7 +44,7 @@ enum JSONSubscriptionParser {
                     method: method, parameters: parameters)
             }
         }
-        return try collector.finish()
+        return collector
     }
 
     /// The bundled sing-box has these two plugins built in and cannot start others. ShadowTLS becomes an outbound of its own.
@@ -69,7 +69,7 @@ enum JSONSubscriptionParser {
     ]
 
     /// https://sing-box.sagernet.org/configuration/outbound/
-    private static func parseSingbox(_ outbounds: [SingboxJSONValue]) throws -> SubscriptionParseResult {
+    private static func parseSingbox(_ outbounds: [SingboxJSONValue]) throws -> SubscriptionCollector {
         let objects = outbounds.map { value -> [String: SingboxJSONValue]? in
             if case .object(let object) = value { return object }
             return nil
@@ -101,7 +101,7 @@ enum JSONSubscriptionParser {
                 return try node(type: nodeType, object, carriers: carriers)
             }
         }
-        return try collector.finish()
+        return collector
     }
 
     private static func node(
@@ -200,10 +200,7 @@ enum JSONSubscriptionParser {
             parameters["up_mbps"] = try fields.integer("up_mbps").map(String.init)
             parameters["down_mbps"] = try fields.integer("down_mbps").map(String.init)
             if var obfs = try fields.object("obfs"), let kind = try obfs.string("type") {
-                guard kind == "salamander" else { throw SubscriptionNodeValidationError.unsupported("obfs", kind) }
-                guard let password = try obfs.string("password") else { throw SubscriptionNodeValidationError.missingField("obfs password") }
-                parameters["obfs"] = kind
-                parameters["obfs-password"] = password
+                try SubscriptionParser.setHysteria2Obfuscation(kind, password: try obfs.string("password"), in: &parameters)
                 try obfs.finish()
             }
         case .tuic:

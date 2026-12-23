@@ -63,7 +63,7 @@ final class SubscriptionFetcherTests: XCTestCase {
 
         XCTAssertEqual(result.nodes.map(\.name), ["Example", "Hysteria"])
         XCTAssertEqual(result.nodes.map(\.type.rawValue), ["socks", "hysteria2"])
-        XCTAssertTrue(result.skippedSchemes.isEmpty)
+        XCTAssertFalse(result.isIncomplete)
         let hysteria = try XCTUnwrap(result.nodes.last)
         XCTAssertEqual(hysteria.parameters["server_ports"], "20000:30000")
         XCTAssertEqual(hysteria.parameters["obfs-password"], "sample-obfs")
@@ -77,7 +77,7 @@ final class SubscriptionFetcherTests: XCTestCase {
         let result = try await fetcher.fetchResult(from: url)
 
         XCTAssertEqual(result.nodes.count, 2)
-        XCTAssertTrue(result.skippedSchemes.isEmpty)
+        XCTAssertFalse(result.isIncomplete)
         let attempts = requests(for: url)
         XCTAssertEqual(attempts.map(\.route), ["system", "direct", "direct"])
         XCTAssertEqual(attempts.map { $0.request.value(forHTTPHeaderField: "User-Agent") }, ["Shadowrocket", "Shadowrocket", "ClashMeta"])
@@ -92,7 +92,28 @@ final class SubscriptionFetcherTests: XCTestCase {
         let result = try await fetcher.fetchResult(from: url)
 
         XCTAssertEqual(result.nodes.map(\.type.rawValue), ["hysteria2"])
-        XCTAssertTrue(result.skippedSchemes.isEmpty)
+        XCTAssertFalse(result.isIncomplete)
+        XCTAssertEqual(requests(for: url).count, 2)
+    }
+
+    func testUsableHysteriaLinksNeedNoSecondRequest() async throws {
+        let (fetcher, url) = makeFetcher(format: "usable-hysteria")
+        let result = try await fetcher.fetchResult(from: url)
+
+        XCTAssertEqual(result.nodes.map(\.type.rawValue), ["socks", "hysteria2"])
+        XCTAssertFalse(result.isIncomplete)
+        XCTAssertEqual(requests(for: url).count, 1)
+    }
+
+    func testRefusedHysteriaLinksKeepTheirReasonWhenThereIsNoClashFormat() async {
+        let (fetcher, url) = makeFetcher(format: "all-hysteria", clash: "500")
+        do {
+            _ = try await fetcher.fetchResult(from: url)
+            XCTFail("There is no usable node")
+        } catch {
+            guard case .rejectedNode(let node) = error as? SubscriptionParseError else { return XCTFail("\(error)") }
+            XCTAssertEqual(node.reason, .unsupportedOption("certificate pinning"))
+        }
         XCTAssertEqual(requests(for: url).count, 2)
     }
 
@@ -110,7 +131,7 @@ final class SubscriptionFetcherTests: XCTestCase {
             let result = try await fetcher.fetchResult(from: url)
 
             XCTAssertEqual(result.nodes.map(\.name), ["Example"], alternative)
-            XCTAssertEqual(result.skippedSchemes, ["hysteria2": 1], alternative)
+            XCTAssertEqual(result.rejected.map(\.reason), [.unsupportedOption("certificate pinning")], alternative)
             XCTAssertEqual(requests(for: url).count, 2, "格式协商只请求一次")
         }
     }
@@ -121,7 +142,7 @@ final class SubscriptionFetcherTests: XCTestCase {
             let result = try await fetcher.fetchResult(from: url)
 
             XCTAssertEqual(result.nodes.map(\.name), ["Example"])
-            XCTAssertEqual(result.skippedSchemes, ["hysteria2": 1])
+            XCTAssertEqual(result.rejected.map(\.type), ["hysteria2"])
             XCTAssertEqual(requests(for: url).count, 2)
         }
     }
@@ -264,8 +285,10 @@ private class SubscriptionResponseProtocol: URLProtocol {
         }
         let status = Int(outcome) ?? 200
         let recognized = agent == "Shadowrocket"
-        let hysteria = "hysteria2://pw@h.example:443#Hysteria"
         var links = "socks://proxy.example:1080#Example"
+        // The link asks for a pinned certificate, so it is refused and only the Clash format has a usable node.
+        let hysteria = "hysteria2://pw@h.example:443?pinSHA256=ab#Hysteria"
+        if request.url?.path == "/usable-hysteria" { links += "\nhysteria2://pw@h.example:443#Hysteria" }
         if request.url?.path == "/all-hysteria" { links = hysteria }
         if request.url?.path == "/hysteria-and-rejected" { links = "tuic://old-token@t.example:443#v4\n" + hysteria }
         if request.url?.path == "/mixed-hysteria" { links += "\n" + hysteria }

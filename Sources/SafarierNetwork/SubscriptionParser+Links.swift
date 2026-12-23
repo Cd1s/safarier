@@ -1,13 +1,15 @@
 import Foundation
 import SafarierCore
 
-/// Share links of TUIC, Hysteria v1 and SSH, and the two ways a Shadowsocks link asks for ShadowTLS.
+/// Share links of TUIC, Hysteria v1 and v2, and SSH, and the two ways a Shadowsocks link asks for ShadowTLS.
 extension SubscriptionParser {
     typealias LinkParser = @Sendable (_ body: String, _ name: String?) throws -> SubscriptionNode
 
     static let linkParsers: [String: LinkParser] = [
         "tuic://": { try parseTUIC($0, name: $1) },
         "hysteria://": { try parseHysteria($0, name: $1) },
+        "hysteria2://": { try parseHysteria2($0, name: $1) },
+        "hy2://": { try parseHysteria2($0, name: $1) },
         "ssh://": { try parseSSH($0, name: $1) },
     ]
 
@@ -51,6 +53,29 @@ extension SubscriptionParser {
         }
         return SubscriptionNode(name: name ?? link.host, type: .hysteria, server: link.host, serverPort: port,
                                 password: link.value("auth"), tls: true, serverName: link.value("peer", "sni"), parameters: parameters)
+    }
+
+    /// `hysteria2://auth@host:123,5000-6000/?insecure=1&obfs=salamander&obfs-password=…&sni=…&pinSHA256=…#name`.
+    /// https://v2.hysteria.network/docs/developers/URI-Scheme/ . The port defaults to 443, and `user:password` is one credential.
+    private static func parseHysteria2(_ body: String, name: String?) throws -> SubscriptionNode {
+        let link = try Link(body, defaultPort: 443)
+        var parameters = try link.tlsParameters()
+        try setHysteria2Obfuscation(link.value("obfs"), password: link.value("obfs_password"), in: &parameters)
+        var port = link.port
+        if let ranges = try link.value("mport").map(portRanges) ?? link.portRanges {
+            parameters["server_ports"] = ranges.joined(separator: ",")
+            port = firstPort(of: ranges)
+        }
+        return SubscriptionNode(name: name ?? link.host, type: .hysteria2, server: link.host, serverPort: port,
+                                password: link.credentials, tls: true, serverName: link.value("sni", "peer"), parameters: parameters)
+    }
+
+    static func setHysteria2Obfuscation(_ kind: String?, password: String?, in parameters: inout [String: String]) throws {
+        guard let kind = nonEmpty(kind), kind != "none" else { return }
+        guard ["salamander", "gecko"].contains(kind) else { throw SubscriptionNodeValidationError.unsupported("obfs", kind) }
+        guard let password = nonEmpty(password) else { throw SubscriptionNodeValidationError.missingField("obfs-password") }
+        parameters["obfs"] = kind
+        parameters["obfs-password"] = password
     }
 
     /// Hysteria v1 could disguise its packets as WeChat calls or TCP. sing-box speaks plain UDP only.
@@ -148,6 +173,8 @@ extension SubscriptionParser {
     private struct Link {
         let user: String?
         let password: String?
+        /// Everything in front of the `@`, for protocols that do not split it.
+        let credentials: String?
         let host: String
         let port: Int
         let portRanges: [String]?
@@ -173,6 +200,7 @@ extension SubscriptionParser {
             if let at = authority.lastIndex(of: "@") {
                 endpoint = String(authority[authority.index(after: at)...])
                 var userInfo = String(authority[..<at])
+                credentials = userInfo.removingPercentEncoding ?? userInfo
                 // Some generators also escape the colon between the two.
                 if !userInfo.contains(":"), let decoded = userInfo.removingPercentEncoding, decoded.contains(":") {
                     userInfo = decoded.replacingOccurrences(of: "%", with: "%25")
@@ -184,6 +212,7 @@ extension SubscriptionParser {
             } else {
                 user = nil
                 password = nil
+                credentials = nil
             }
 
             var ranges: [String]?
@@ -215,6 +244,7 @@ extension SubscriptionParser {
             guard value("pinsha256", "pcs", "fingerprint") == nil else {
                 throw SubscriptionNodeValidationError.unsupportedOption("certificate pinning")
             }
+            guard value("ech") == nil else { throw SubscriptionNodeValidationError.unsupportedOption("ech") }
             var parameters: [String: String] = [:]
             parameters["alpn"] = value("alpn")
             parameters["security"] = value("security")?.lowercased() == "reality" ? "reality" : nil

@@ -20,13 +20,13 @@ final class InlineSubscriptionAddTests: XCTestCase {
 
     func testManagerModelAddsPastedLinksAndDeleteRemovesFile() async throws {
         let model = ManagerModel(workspace: SafarierWorkspace(root: root))
-        try await model.addSubscription(name: "粘贴的节点", input: link + "\nhysteria2://pw@h.example:443#hy2\n")
+        try await model.addSubscription(name: "粘贴的节点", input: link + "\nsnell://pw@h.example:443#hy2\n")
         let subscription = try XCTUnwrap(model.subscriptions.first)
         XCTAssertEqual(subscription.nodes.map(\.name), ["🇸🇬 SS2022"])
         XCTAssertTrue(model.isInline(subscription))
         XCTAssertTrue(FileManager.default.fileExists(atPath: subscription.url.path))
         XCTAssertEqual(model.selection, .subscription(subscription.id))
-        XCTAssertEqual(model.message?.detail, "导入 1 个节点；跳过 1 个暂不支持的节点（hysteria2 ×1）。")
+        XCTAssertEqual(model.message?.detail, "导入 1 个节点；跳过 1 个暂不支持的节点（snell ×1）。")
 
         model.delete(subscription)
         XCTAssertTrue(model.subscriptions.isEmpty)

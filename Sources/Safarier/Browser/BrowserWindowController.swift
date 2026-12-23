@@ -64,11 +64,16 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let url: URL
         let initiator: BrowserSession.NavigationInitiator
         var matched = false
+        var started = false
+        /// WebKit asks once about a load before it starts. When it asks again, the page has navigated, and WebKit has given
+        /// up the load without telling anyone, unless that load moves to another process: then it counts again once it starts.
+        var mayBeReplaced: Bool { matched && !started }
     }
     private var pendingLoad: PendingLoad?
-    /// A load that the user stopped. Stopped before the new page has started, WebKit never takes the load back: `webView.url`
-    /// keeps the address that was not reached and `isLoading` stays true. `url` is what WebKit reported at the stop; as
-    /// long as it still does, the tab shows `pageURL`, the address of the page that is really there.
+    /// A load that the user stopped or the page replaced. If that happens before the new page has started, WebKit may never
+    /// take the load back: `webView.url` keeps the address that was not reached and `isLoading` stays true. `url` is what
+    /// WebKit reported at that moment; as long as it still does, the tab shows `pageURL`, the address of the page that is
+    /// really there.
     private var stoppedLoad: (url: URL?, pageURL: URL?)?
     /// 正在载入我们自己的出错页：这次载入再失败就不再生成出错页，避免来回循环。
     private(set) var isLoadingErrorPage = false
@@ -431,14 +436,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 主框架导航去本地地址时按发起方判断（见 `LocalNetworkGuard.allowsTopLevelNavigation`）。环境没装拦截规则时不拦。
     private func allowsTopLevelNavigation(_ navigationAction: WKNavigationAction, to url: URL) -> Bool {
-        // 网页在这段时间抢着导航到同一地址（含 http→https 升级后的 443）也会算作这次载入：它只能连到用户正在打开的地址，
+        // 载入开始后，网页抢着导航到同一地址（含 http→https 升级后的 443）也会算作这次载入：它只能连到用户正在打开的地址，
         // 选不了别的端口，构不成扫描，接受这个窗口。
-        let sameEndpoint = pendingLoad.map { LocalNetworkGuard.continues(loading: $0.url, at: url) } ?? false
+        let pending = pendingLoad.flatMap { $0.mayBeReplaced ? nil : $0 }
+        let sameEndpoint = pending.map { LocalNetworkGuard.continues(loading: $0.url, at: url) } ?? false
         if sameEndpoint { pendingLoad?.matched = true }
         guard session.blocksLocalNetwork else { return true }
         let source: URL?
         var browserInitiated = false
-        switch pendingLoad?.initiator {
+        switch pending?.initiator {
         case .browser?:
             browserInitiated = sameEndpoint
             source = nil
@@ -763,11 +769,20 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         // that stays in the tab could use it to reach the same local address.
         pendingLoad = nil
         pendingNavigationURL = nil
+        showPageInsteadOfLoad()
+    }
+
+    /// See `stoppedLoad`.
+    private func showPageInsteadOfLoad() {
         guard webView.isLoading else { return }
         // The page may have changed its own address since it was committed, which only the history entry tells.
         let entry = webView.backForwardList.currentItem?.url
         let isSamePage = entry.flatMap { entry in committedURL.map { LocalNetworkGuard.continues(loading: $0, at: entry) } } ?? false
         stoppedLoad = (webView.url, isSamePage ? entry : committedURL)
+        loadStateChanged()
+    }
+
+    private func loadStateChanged() {
         updateState()
         session.notifyExtensionTabChanged(url: true, for: self)
         session.notifyExtensionTabChanged(loading: true, for: self)
@@ -1563,9 +1578,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private func decideNavigation(_ navigationAction: WKNavigationAction, in webView: WKWebView, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let decisionHandler: (WKNavigationActionPolicy) -> Void = { [weak self] policy in
             // 我们发起的载入被取消或转成下载后不会再提交，不能让它的放行留给之后的导航；拒绝的是别的导航时保留它。
-            if policy != .allow, navigationAction.targetFrame?.isMainFrame == true, let self, let pending = self.pendingLoad,
-               let url = navigationAction.request.url, LocalNetworkGuard.continues(loading: pending.url, at: url) {
-                self.pendingLoad = nil
+            if policy != .allow, navigationAction.targetFrame?.isMainFrame == true, let self, let pending = self.pendingLoad {
+                if let url = navigationAction.request.url, LocalNetworkGuard.continues(loading: pending.url, at: url) { self.pendingLoad = nil }
+                if pending.mayBeReplaced { self.showPageInsteadOfLoad() }
             }
             decisionHandler(policy)
         }
@@ -1691,7 +1706,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        stoppedLoad = nil
+        if pendingLoad?.navigation === navigation { pendingLoad?.started = true }
+        if stoppedLoad != nil {
+            stoppedLoad = nil
+            loadStateChanged()
+        }
         navigationDiagnostics.lastMainFrameStatusCode = nil
         navigationDiagnostics.redirectCount = 0
     }

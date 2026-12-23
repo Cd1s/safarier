@@ -1,5 +1,6 @@
 import XCTest
-import SafarierNetwork
+import SafarierCore
+@testable import SafarierNetwork
 @testable import Safarier
 
 final class DiagnosticRedactionTests: XCTestCase {
@@ -40,6 +41,9 @@ final class DiagnosticRedactionTests: XCTestCase {
             ("Proxy-Authorization: Basic YWxpY2U6aHVudGVyMg==", "Proxy-Authorization: Basic ***"),
             ("authorization=Bearer abc.DEF-123", "authorization=Bearer ***"),
             ("Authorization: Digest username=\"a\", response=\"0f1e\"\nnext", "Authorization: Digest ***\nnext"),
+            ("Authorization: abc123def", "Authorization: ***"),
+            ("Authorization: OAuth hunter2 x", "Authorization: OAuth *** x"),
+            ("{\"Authorization\": \"hunter\"}", "{\"Authorization\": \"***\"}"),
             ("sent bearer eyJhbGciOi.J9 to host", "sent bearer *** to host"),
             ("https://h.example/s?PASSWORD=hunter2&a=1", "https://h.example/s?PASSWORD=***&a=1"),
             ("https://h.example/s?p%61ss%77ord=hunter2&a=1", "https://h.example/s?p%61ss%77ord=***&a=1"),
@@ -48,6 +52,30 @@ final class DiagnosticRedactionTests: XCTestCase {
             ("https://h.example/s?token=hun(ter2", "https://h.example/s?token=***"),
             ("{\"password\": \"hunter2\", \"port\": 80}", "{\"password\": \"***\", \"port\": 80}"),
             ("password=hunter2 port=80", "password=*** port=80"),
+        ])
+    }
+
+    func testCurlCredentialsAreHidden() {
+        for password in ["hunter2", "hun ter2", "hun\"ter2 x", "hunter2\\", "a:hunter2", "p@hunter2.example", "x://hunter2"] {
+            let proxy = ProxySettings(name: "P", kind: .socks5, host: "192.0.2.1", port: 1080, username: "alice")
+            let text = DisplayText.sanitizeDiagnosticText(ProxyGeoResolver.curlConfig(url: "https://ip.example/", proxy: proxy, password: password))
+            XCTAssertFalse(text.contains("ter2"), text)
+            XCTAssertTrue(text.contains("proxy = \"socks5h://192.0.2.1:1080\""), text)
+            XCTAssertTrue(text.contains("url = \"https://ip.example/\""), text)
+        }
+        check([
+            ("curl --proxy-user alice:hunter2 -x h", "curl --proxy-user *** -x h"),
+            ("curl -U 'alice:hun ter2' -u bob:hunter3 x", "curl -U *** -u *** x"),
+            ("u = \"alice:hunter2\"", "u = ***"),
+            ("cert = \"/a.pem:hunter2\"", "cert = ***"),
+            ("oauth2-bearer = \"hunter\"", "oauth2-bearer = ***"),
+            ("proxy-pass = \"hun ter2\"", "proxy-pass = ***"),
+            ("proxy-tlspassword = hunter2", "proxy-tlspassword = ***"),
+            ("cookie = \"sid=hunter2; a=b\"", "cookie = ***"),
+            ("header = \"X-Api-Key: hunter2\"", "header = \"X-Api-Key: ***\""),
+            ("header = \"Cookie: sid=hunter2; a=b\"", "header = \"Cookie: ***\""),
+            ("password = \"hun ter2\"", "password = ***"),
+            ("user:hunter2@192.0.2.1:1080", "***@192.0.2.1:1080"),
         ])
     }
 
@@ -64,6 +92,8 @@ final class DiagnosticRedactionTests: XCTestCase {
     func testOrdinaryTextIsKept() {
         for text in [
             "Contact: ops@example.com or call 12:30", "mailto:ops@example.com", "email:ops@example.com",
+            "Authorization: Basic authentication failed", "Proxy-Authorization: Digest authentication failed", "Authorization: required",
+            "user: alice", "user = \"alice\"", "Invalid cookie: missing name",
             "HTTP 407: Proxy Authentication Required", "Basic authentication failed", "The bearer token expired",
             "dial tcp 192.0.2.1:1080: connect: connection refused", "[2001:db8::1]:1080 is down",
             "socks5://192.0.2.1:1080: timeout", "https://example.com/@user/repo", "http://example.com:99999",

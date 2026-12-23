@@ -237,9 +237,14 @@ enum DisplayText {
     /// Every quantifier over arbitrary text has an upper bound, so a hostile line costs linear time.
     static func sanitizeDiagnosticText(_ raw: String) -> String {
         guard !raw.isEmpty else { return raw }
-        var text = redactURLCredentials(in: raw)
+        // First, because a password may look like the start of a URL or like `user:pass@host`.
+        var text = replaceMatches(of: curlLoginRegex, in: raw, withTemplate: "$1***")
+        text = replaceMatches(of: curlSecretRegex, in: text, withTemplate: "$1***")
+        text = replaceMatches(of: secretHeaderRegex, in: text, withTemplate: "$1***")
+        text = redactURLCredentials(in: text)
         text = replaceMatches(of: encodedURLCredentialRegex, in: text, withTemplate: "$1***%40")
         text = replaceMatches(of: digestHeaderRegex, in: text, withTemplate: "$1***")
+        text = replaceMatches(of: authorizationValueRegex, in: text, withTemplate: "$1***")
         text = replaceMatches(of: authorizationHeaderRegex, in: text, withTemplate: "$1***")
         text = replaceMatches(of: bearerTokenRegex, in: text, withTemplate: "$1***")
         text = replaceMatches(of: bareUserInfoRegex, in: text, withTemplate: "***@")
@@ -257,13 +262,45 @@ enum DisplayText {
         pattern: #"(%3A%2F%2F)[^\s&"'#]{0,512}%40"#, options: [.caseInsensitive]
     )
 
-    private static let digestHeaderRegex = try! NSRegularExpression(
-        pattern: #"(authorization["']?\s{0,4}[=:]\s{0,4}["']?digest\s{1,4})[^\r\n]+"#, options: [.caseInsensitive]
+    /// `user:password` options of curl, as in the configuration `ProxyGeoResolver` writes or on a command line.
+    /// A user name alone is no secret, so the value needs a colon. `user:` needs a space, or it is the name in `user:pass@host`.
+    private static let curlLoginRegex = try! NSRegularExpression(
+        pattern: #"((?<![A-Za-z0-9_-])(?:(?:--)?(?:proxy-)?user(?:\s{0,4}=\s{0,4}|\s{0,4}:\s{1,4})|(?:--)?(?:proxy-)?cert\s{0,4}=\s{0,4}"#
+            + #"|(?:--(?:proxy-)?(?:user|cert)|proxy-user|-(?-i:[uUE]))\s{1,4}|(?m:^)[ \t]{0,8}(?:user[ \t]{1,4}|(?-i:[uUE])[ \t]{0,4}=[ \t]{0,4})))"#
+            + #"(?:"(?:\\.|[^"\\:\r\n]){0,256}:(?:\\.|[^"\\\r\n]){1,1024}"?|'[^':\r\n]{0,256}:[^'\r\n]{1,1024}'?|[^\s"':&]{1,256}:[^\s"'&]+)"#,
+        options: [.caseInsensitive]
     )
 
-    private static let authorizationHeaderRegex = try! NSRegularExpression(
-        pattern: #"(authorization["']?\s{0,4}[=:]\s{0,4}["']?(?:(?:basic|bearer|negotiate|ntlm|token)\s{1,4})?)(?!digest\s)[^\s"',;]+"#,
+    /// curl options whose whole value is secret.
+    private static let curlSecretRegex = try! NSRegularExpression(
+        pattern: #"((?<![A-Za-z0-9_-])(?:(?:--)?(?:(?:proxy-)?(?:pass|tlspassword)|oauth2-bearer|cookie)\s{0,4}=\s{0,4}|--(?:(?:proxy-)?(?:pass|tlspassword)|oauth2-bearer|cookie)\s{1,4}))"#
+            + #"(?:"(?:\\.|[^"\\\r\n]){1,1024}"?|'[^'\r\n]{1,1024}'?|[^\s"'&]+)"#,
         options: [.caseInsensitive]
+    )
+
+    /// `X-Api-Key: …` and `Cookie: name=value`.
+    private static let secretHeaderRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_-])(x-[a-z0-9-]{0,40}(?:key|token|auth|secret)\s{0,2}:\s{0,4}|(?:set-)?cookie\s{0,2}:\s{0,4}(?=[^\s"'=;]{1,128}=))[^"'\r\n]+"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Schemes with several parameters, some of them behind commas and quotes.
+    private static let digestHeaderRegex = try! NSRegularExpression(
+        pattern: #"(authorization["']?\s{0,4}[=:]\s{0,4}["']?(?:digest|aws4-hmac-sha256)\s{1,4})(?=[a-z]{1,20}=)[^\r\n]+"#,
+        options: [.caseInsensitive]
+    )
+
+    /// `authorization=…` and `"Authorization": "…"` are assignments, so whatever follows is the value.
+    private static let authorizationValueRegex = try! NSRegularExpression(
+        pattern: #"(authorization(?:["']?\s{0,4}=\s{0,4}["']?|["']\s{0,4}:\s{0,4}["'])(?:(?:basic|bearer|negotiate|ntlm|token|oauth|digest|aws4-hmac-sha256)\s{1,4})?)[^\s"',;]+"#,
+        options: [.caseInsensitive]
+    )
+
+    /// `Authorization: Basic YWxp…`, but not `Authorization: Basic authentication failed`: behind a colon a sentence is possible,
+    /// so the value has to look like a token. It is long, or has a digit, padding or a capital inside.
+    private static let authorizationHeaderRegex = try! NSRegularExpression(
+        pattern: #"((?i:authorization)\s{0,4}:\s{0,4}(?:[A-Za-z][A-Za-z0-9-]{1,20}\s{1,4})?)"#
+            + #"(?=[^\s"',;]{20}|(?=[^\s"',;]{4})[^\s"',;]{0,256}(?:[0-9=+_]|[a-z][A-Z]))[^\s"',;]+"#
     )
 
     /// The lookahead asks for a digit, padding or inner capital, so that "Basic authentication" stays a sentence.
@@ -287,7 +324,7 @@ enum DisplayText {
     )
 
     private static let assignedSecretRegex = try! NSRegularExpression(
-        pattern: #"(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,24}[_-]){0,3}(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key)\s{0,2}=\s{0,2}["']?)[^\s"'&#,;}]+"#,
+        pattern: #"(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,24}[_-]){0,3}(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key)\s{0,2}=\s{0,2})(?:"(?:\\.|[^"\\\r\n]){1,1024}"?|'[^'\r\n]{1,1024}'?|[^\s"'&#,;}]+)"#,
         options: [.caseInsensitive]
     )
 

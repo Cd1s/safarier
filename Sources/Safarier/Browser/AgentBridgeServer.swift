@@ -219,7 +219,7 @@ final class AgentBridgeServer {
         var response = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         clock.cancel()
         if await clock.value, !response.ok, let limit = request.timeLimit {
-            response.error = "The command did not end within \(limit.formatted()) seconds and was given up. "
+            response.error = "The command did not end within \(String(format: "%g", limit)) seconds and was given up. "
                 + "A script it started may still run in the page; look at the page before you go on"
         }
         if response.dialog == nil, let controller = try? existingController(tab: request.tab) {

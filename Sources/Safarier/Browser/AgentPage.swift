@@ -310,6 +310,13 @@ struct AgentPage {
         var view: FrameView?
     }
 
+    /// `child` is an index in the frame list. `mayBeHidden`: there are fewer visible places than frames of this size.
+    private struct ShownFrame {
+        var child: Int
+        var placement: FramePlacement?
+        var mayBeHidden: Bool
+    }
+
     private struct FrameSnapshot: Decodable {
         var title: String
         var url: String
@@ -361,7 +368,8 @@ struct AgentPage {
             let parent = done[next]
             next += 1
             let children = frames.indices.filter { frames[$0].parent == parent.index }
-            for (child, placement, _) in Self.match(children, identities, parent.snapshot.frames) {
+            for shown in Self.match(children, identities, parent.snapshot.frames) {
+                let child = shown.child, placement = shown.placement
                 guard let name = names.name(of: frames[child]) else { continue }
                 guard infos.count < Self.maximumFrames else {
                     sections.append("More frames are not listed; name one with --frame.")
@@ -414,15 +422,15 @@ struct AgentPage {
     /// Frames that cannot be seen are left out.
     private static func match(
         _ children: [Int], _ identities: [Int: FrameIdentity], _ placements: [FramePlacement]
-    ) -> [(child: Int, placement: FramePlacement?, mayBeHidden: Bool)] {
-        children.compactMap { child in
+    ) -> [ShownFrame] {
+        children.compactMap { child -> ShownFrame? in
             guard let identity = identities[child] else {
                 // It did not answer: list it, so that the agent knows something is there.
-                return placements.count == children.count ? (child, nil, true) : nil
+                return placements.count == children.count ? ShownFrame(child: child, placement: nil, mayBeHidden: true) : nil
             }
             guard identity.width > 1, identity.height > 1 else { return nil }
             if identity.index >= 0 {
-                return placements.first { $0.index == identity.index }.map { (child, $0, false) }
+                return placements.first { $0.index == identity.index }.map { ShownFrame(child: child, placement: $0, mayBeHidden: false) }
             }
             func fits(_ placement: FramePlacement) -> Bool {
                 placement.index < 0 && abs(placement.width - identity.width) <= 1 && abs(placement.height - identity.height) <= 1
@@ -432,7 +440,8 @@ struct AgentPage {
             }
             let candidates = placements.filter(fits)
             guard !candidates.isEmpty else { return nil }
-            return (child, twins.count == 1 && candidates.count == 1 ? candidates[0] : nil, candidates.count < twins.count)
+            let only = twins.count == 1 && candidates.count == 1 ? candidates[0] : nil
+            return ShownFrame(child: child, placement: only, mayBeHidden: candidates.count < twins.count)
         }
     }
 

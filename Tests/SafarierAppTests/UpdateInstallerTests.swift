@@ -64,9 +64,9 @@ final class UpdateInstallerTests: XCTestCase {
     }
 
     func testRefusesContentNextToTheApp() async throws {
-        let package = try makeZip(version: "2.0.0") { folder in
+        let package = try makeZip(version: "2.0.0", extra: { folder in
             try self.makeApp(at: folder.appendingPathComponent("Helper.app", isDirectory: true), version: "2.0.0")
-        }
+        })
         await assertRefused(package, .unexpectedContent("Helper.app"))
     }
 
@@ -79,9 +79,9 @@ final class UpdateInstallerTests: XCTestCase {
 
     func testRefusesLinksThatLeaveTheApp() async throws {
         func package(linkTo destination: String) throws -> Data {
-            try makeZip(version: "2.0.0") { folder in
+            try makeZip(version: "2.0.0", extra: { folder in
                 try FileManager.default.createSymbolicLink(atPath: folder.path + "/Safarier.app/Contents/link", withDestinationPath: destination)
-            }
+            })
         }
         for destination in ["/etc/hosts", "../..", "missing"] {
             await assertRefused(try package(linkTo: destination), .unexpectedContent("Contents/link"))

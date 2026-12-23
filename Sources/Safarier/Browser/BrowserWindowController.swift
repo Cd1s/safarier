@@ -162,7 +162,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
         addressBar.onSubmit = { [weak self] text in self?.navigate(to: text) }
         addressBar.onReload = { [weak self] in self?.reloadPage(nil) }
-        addressBar.onStop = { [weak self] in self?.webView.stopLoading() }
+        addressBar.onStop = { [weak self] in self?.stopLoading(nil) }
         // Esc 取消编辑：在打开的网页上时把焦点还给网页。
         addressBar.onCancel = { [weak self] in
             guard let self, self.displayURL != nil else { return }
@@ -751,7 +751,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             self.find(text, backwards: false)
         }
     }
-    @objc func stopLoading(_ sender: Any?) { webView.stopLoading() }
+    @objc func stopLoading(_ sender: Any?) {
+        webView.stopLoading()
+        // Stopped before WebKit asked for a decision, a load ends without any callback. Its trust must end here, or the page
+        // that stays in the tab could use it to reach the same local address.
+        pendingLoad = nil
+    }
     @objc func reloadPage(_ sender: Any?) {
         hideHistory()
         if loadDeferredIfNeeded() { return }

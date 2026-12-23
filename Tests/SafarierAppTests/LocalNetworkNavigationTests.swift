@@ -349,10 +349,13 @@ final class LocalNetworkNavigationTests: XCTestCase {
         defer { slow.stop() }
         let tab = publicPage(in: try makeSession())
         let typed = try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed"))
-        // Stopped before WebKit has asked for a decision or opened a connection.
+        // Stopped before WebKit has asked for a decision or opened a connection: it sends no callback for such a load.
         tab.openURL(typed)
         tab.stopLoading(nil)
         assertPageGetsNoTrust(tab, on: slow, after: "stopping at once")
+        tab.openURL(typed)
+        try XCTUnwrap(tab.addressBar.onStop)()
+        assertPageGetsNoTrust(tab, on: slow, after: "the stop button in the address bar")
         // Stopped while the server is thinking.
         let before = slow.accepted
         tab.openURL(typed)

@@ -1146,7 +1146,6 @@
 
 "扩展「%@」请求额外权限" = "Extension “%@” Requests Additional Permissions";
 "拒绝" = "Deny";
-"扩展" = "Extension";
 "请求 API 权限：%@" = "Requested API permissions: %@";
 "请求访问网站：%@" = "Requested website access: %@";
 "指定网址" = "Specified URLs";

@@ -6,7 +6,7 @@ final class LocalizationCoverageTests: XCTestCase {
     private static let repositoryRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     private static let englishTableURL = repositoryRoot.appendingPathComponent("Resources/en.lproj/Localizable.strings")
-    private static let russianTableURL = repositoryRoot.appendingPathComponent("Resources/ru.lproj/Localizable.strings")
+    private static let resourcesURL = repositoryRoot.appendingPathComponent("Resources")
     private static let sourcesURL = repositoryRoot.appendingPathComponent("Sources")
 
     // MARK: - 英文表
@@ -46,30 +46,55 @@ final class LocalizationCoverageTests: XCTestCase {
         XCTAssertEqual(table["启动浏览器"], "Launch Browser", "英文表不能只剩空壳")
     }
 
-    // MARK: - 俄文表
+    // MARK: - Every shipped table
 
-    /// 俄文表不能漏键、留空值、多出过期键，占位符要和英文表同类型同顺序。
-    func testRussianTableCoversEnglishKeysAndKeepsPlaceholders() throws {
+    /// A key missing from one table shows up in Chinese in the middle of that language's interface, a stale key hides
+    /// that its replacement was never translated, and a wrong placeholder breaks the text at run time.
+    /// The tables are found on disk, so a new language is checked without touching this test.
+    func testEveryShippedTableMatchesEnglishKeysAndPlaceholders() throws {
         let english = try englishTable()
-        let russian = try russianTable()
-        XCTAssertEqual(Set(russian.keys), Set(english.keys), "俄文表的键集和英文表不一致")
+        let languages = try shippedLanguages()
+        XCTAssertTrue(Set(["en", "ru", "tr"]).isSubset(of: languages), "found only \(languages)")
 
         var failures: [String] = []
-        for key in english.keys.sorted() {
-            guard let value = russian[key] else { continue }
-            if value.isEmpty {
-                failures.append("译文为空：\(quoted(key))")
+        for language in languages {
+            let table = try self.table(for: language)
+            for key in Set(english.keys).subtracting(table.keys).sorted() {
+                failures.append("\(language): missing \(quoted(key))")
             }
-            let englishFormat = scanFormatSpecifiers(try XCTUnwrap(english[key]))
-            let valueFormat = scanFormatSpecifiers(value)
-            if !valueFormat.invalid.isEmpty {
-                failures.append("译文里有不认识的占位符 \(valueFormat.invalid)：\(quoted(key)) → \(quoted(value))")
+            for key in Set(table.keys).subtracting(english.keys).sorted() {
+                failures.append("\(language): not in the English table: \(quoted(key))")
             }
-            if englishFormat.specifiers != valueFormat.specifiers {
-                failures.append("占位符不一致：\(quoted(key)) → \(quoted(value))（\(englishFormat.specifiers) · \(valueFormat.specifiers)）")
+            for (key, value) in table.sorted(by: { $0.key < $1.key }) {
+                if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    failures.append("\(language): empty value for \(quoted(key))")
+                }
+                let format = scanFormatSpecifiers(value)
+                if !format.invalid.isEmpty {
+                    failures.append("\(language): unknown placeholder \(format.invalid): \(quoted(key)) → \(quoted(value))")
+                }
+                // The key is what the call site was written against, for every language alike.
+                let expected = scanFormatSpecifiers(key).specifiers
+                if format.specifiers != expected {
+                    failures.append("\(language): \(expected) became \(format.specifiers): \(quoted(key)) → \(quoted(value))")
+                }
             }
         }
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
+    }
+
+    /// The parser keeps one of two equal keys without a word, so the other translation is dead text.
+    func testNoShippedTableDefinesAKeyTwice() throws {
+        let entry = try NSRegularExpression(pattern: #"^"((?:[^"\\]++|\\.)*+)"\s*="#, options: .anchorsMatchLines)
+        for language in try shippedLanguages() {
+            let text = try String(contentsOf: tableURL(for: language), encoding: .utf8)
+            let keys = entry.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+                Range($0.range(at: 1), in: text).map { String(text[$0]) }
+            }
+            XCTAssertEqual(Set(keys).count, try table(for: language).count, "\(language): the scan missed entries")
+            let repeated = Dictionary(grouping: keys, by: { $0 }).filter { $0.value.count > 1 }.keys.sorted()
+            XCTAssertEqual(repeated, [], "\(language): defined more than once")
+        }
     }
 
     // MARK: - 源码调用点
@@ -136,10 +161,23 @@ final class LocalizationCoverageTests: XCTestCase {
         return try XCTUnwrap(plist as? [String: String], "\(Self.englishTableURL.path) 不是字符串表")
     }
 
-    private func russianTable() throws -> [String: String] {
-        let data = try Data(contentsOf: Self.russianTableURL)
-        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
-        return try XCTUnwrap(plist as? [String: String], "\(Self.russianTableURL.path) 不是字符串表")
+    private func shippedLanguages() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(at: Self.resourcesURL, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "lproj" }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            // Generated by a local app build and checked in its own test.
+            .filter { $0 != "zh-Hans" }
+            .sorted()
+    }
+
+    private func tableURL(for language: String) -> URL {
+        Self.resourcesURL.appendingPathComponent("\(language).lproj/Localizable.strings")
+    }
+
+    private func table(for language: String) throws -> [String: String] {
+        let url = tableURL(for: language)
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        return try XCTUnwrap(plist as? [String: String], "\(url.path) is not a string table")
     }
 
     private func generatedChineseTable() throws -> [String: String] {

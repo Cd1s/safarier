@@ -76,6 +76,7 @@ The app is ad-hoc signed rather than signed with an Apple Developer ID and notar
 |---|---|
 | **Independent Account Spaces** | Create unlimited **Persistent** spaces (stay logged in forever) or **Temporary Private** spaces (auto-wiped when closed). Press **`⌘D`** to clone any environment in one click. |
 | **Find Any Account Instantly** | Press **`⌘F`** in the manager, or **`⌥⌘K`** from any browser window, and type part of a name, note, proxy, node, subscription or URL. Results are ranked, `3` finds *Account 3* before *Account 13*, and Chinese names are found by pinyin or initials (`zfb` finds 支付宝). Press `↩` to open the environment or bring it to the front. |
+| **Groups, Pins & Bulk Actions** | Sort environments into named, colored groups that collapse, pin the important ones to the top, and drag to reorder. Select several to launch, stop, move, pin, duplicate or delete them, or to give them another proxy or node: a preview lists what will change and what is skipped, and many launches are spaced out by free memory and process count. See [Organizing Environments](#organizing-environments). |
 | **Startup Tab Lists** | Configure multiple URLs per environment, reorder them, and pause individual tabs without deleting them. Enabled tabs open in order in one window with the first tab selected as Home. See [Startup Tabs](docs/startup-tabs.md). |
 | **Per-Environment Extensions** | Install Safari-compatible Web Extensions once and enable them per environment (macOS 15.4+). Each environment gets its own extension storage and identity, and extension background requests use that environment's proxy, cookies and fingerprint settings. See [Web Extensions](docs/web-extensions.md). |
 | **34 Real Mac Models** | Simulate **MacBook Pro 16" & 14"** (Apple Silicon XDR), **MacBook Air 15" & 13"**, **iMac 24" 4.5K**, **Mac Studio (5K Studio Display)**, **Mac mini (4K Retina)**, and **Mac Pro (6K XDR)** — complete with matching Retina ratio, P3 wide color, and HDR display traits. |
@@ -94,6 +95,25 @@ Adding or refreshing a subscription uses the system network settings and automat
 If a remote subscription contains Hysteria2 links that would be skipped, Safarier automatically requests Clash format from the same URL. It uses the more complete response when it also preserves the existing usable nodes and their names.
 
 Subscription tables and node pickers offer individual and batch **HTTPS latency** tests, with concurrent requests, an eight-second per-node deadline, and cancellation support. Both default to ascending latency; click the **HTTPS Latency** heading to reverse the order. Failed nodes always stay at the bottom, and unfinished tests follow successful nodes. In a picker, **Test Listed Nodes** tests every search match, or the entire subscription when the search is empty. The upstream editor measures the selected upstream; **Test Connection** on the saved exit measures the complete chain and reports the final exit IP.
+
+---
+
+## Organizing Environments
+
+An environment can be in one group and can be pinned. The manager lists pinned environments first, then each group, then the rest; collapsed groups stay collapsed. Search ignores the grouping and shows the group next to each result. Renaming, recoloring, merging or deleting a group never touches the data of its environments.
+
+- **Mouse**: drag environments within a section or onto another one. Dragging one of several selected environments moves all of them. Group commands are in the context menu of the group's header.
+- **Keyboard and VoiceOver**: select with `↑` `↓`, `⇧` and `⌘A`. The **Profiles** menu has every command: `⇧⌘P` pins, `⌥⌘↑` / `⌥⌘↓` move, `⌥⌘G` creates a group from the selection.
+- **Several at once**: every action first lists what it will change and what it skips, for example running environments or ones with unsaved changes. Launches wait until enough memory and processes are free; the rest can be cancelled at any time. `⌘Z` undoes changes to groups, pins, order, proxies and nodes, but not the deletion of environments.
+
+```sh
+safarier group create --name "Shops" --color green
+safarier profile update PROFILE_ID --group "Shops" --pin
+safarier profile list --group "Shops" --json
+safarier group delete "Shops" --merge-into "Archive"
+```
+
+Groups are stored in `groups.json`. Version 1.7.0 and earlier open the same environments without groups. If such a version saves the environments, their group and pin assignments are lost; everything else, including the groups themselves, is kept.
 
 ---
 
@@ -142,6 +162,7 @@ Safarier is designed to feel right at home for every Mac and Safari user:
 | **Find on Page / Use Selection** | `⌘F` / `⌘E` | **Web Inspector / Page Source** | `⌥⌘I` / `⌥⌘U` |
 | **Save Page / Export PDF** | `⌘S` / `⌘P` | **Show Downloads / Open Manager** | `⌥⌘L` / `⌥⌘0` |
 | **Switch Environment** (browser and manager) | `⌥⌘K` | **Find Environment** (manager) | `⌘F`, then `↑` `↓` `↩`, `Esc` clears |
+| **Pin / Move Up / Move Down** (manager) | `⇧⌘P` / `⌥⌘↑` / `⌥⌘↓` | **New Group** (manager) | `⌥⌘G` |
 
 ---
 

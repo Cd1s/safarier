@@ -146,14 +146,21 @@ extension ManagerCLI {
 }
 
 /// What a backup contains and what an import would do, for the command line and the manager.
+///
+/// Names come from the file. Without their control characters they cannot add lines that look like ours, reverse the text
+/// or send commands to the terminal.
 enum BackupText {
+    private static func plain(_ line: String) -> String {
+        String(String.UnicodeScalarView(line.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0) }))
+    }
+
     static func summary(of archive: BackupArchive) -> [String] {
         let manifest = archive.manifest
         var lines = [L10n.text("创建于 %@，macOS %@", manifest.createdAt.formatted(date: .abbreviated, time: .shortened), manifest.systemVersion)]
         lines.append(archive.isEncrypted ? L10n.text("已加密") : L10n.text("未加密，不包含登录信息"))
         if manifest.containsPasswords { lines.append(L10n.text("包含代理密码")) }
         if manifest.containsWebsiteData { lines.append(L10n.text("包含网站数据：导入后的环境会保持原来的登录状态")) }
-        return lines
+        return lines.map(plain)
     }
 
     static func lines(_ plan: BackupImportPlan) -> [String] {
@@ -167,7 +174,7 @@ enum BackupText {
                 : L10n.text("新建环境「%@」：已有名为「%@」的环境，不会改动它", environment.newName, environment.name)]
             if !environment.scripts.isEmpty { lines.append("  " + L10n.text("会运行的油猴脚本：%@", list(environment.scripts))) }
             if !environment.extensionsToConfirm.isEmpty { lines.append("  " + L10n.text("需要重新确认权限才会启用的扩展：%@", list(environment.extensionsToConfirm))) }
-            return lines
+            return lines.map(plain)
         }
     }
 
@@ -176,16 +183,16 @@ enum BackupText {
             item.isReused ? L10n.text("%@「%@」：使用已有的", title(item.kind), item.name) : L10n.text("%@「%@」：新建", title(item.kind), item.name)
         }
         if plan.replacesStartPage { lines.append(L10n.text("起始页设置：使用备份里的")) }
-        return lines
+        return lines.map(plain)
     }
 
-    static func noteLines(_ plan: BackupImportPlan) -> [String] { plan.notes.compactMap(\.message) }
+    static func noteLines(_ plan: BackupImportPlan) -> [String] { plan.notes.compactMap(\.message).map(plain) }
 
     /// After an import: what the user still has to do.
     static func result(_ plan: BackupImportPlan) -> String {
         var lines = [L10n.text("已导入 %lld 个环境。", plan.environments.count)]
         let extensions = Set(plan.environments.flatMap(\.extensionsToConfirm)).sorted()
-        if !extensions.isEmpty { lines.append(L10n.text("这些扩展还没有启用，请在各环境的详情页确认权限：%@", list(extensions))) }
+        if !extensions.isEmpty { lines.append(L10n.text("这些扩展还没有启用，请在各环境的详情页确认权限：%@", plain(list(extensions)))) }
         return (lines + noteLines(plan)).joined(separator: "\n\n")
     }
 

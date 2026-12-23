@@ -61,6 +61,18 @@ final class BackupCLITests: XCTestCase {
         XCTAssertEqual(try workspace("b").profiles.all().map(\.name), ["Travel"])
     }
 
+    /// A name from a file must not look like a line of ours or move the cursor of the terminal.
+    func testNamesCannotForgeTheSummary() async throws {
+        let workspace = workspace("a")
+        try workspace.profiles.insert(Profile(name: "Shop\u{1B}[2K\nEncrypted\u{202E}", mode: .persistent))
+        let url = URL(fileURLWithPath: file)
+        try await BackupExporter(workspace: workspace, credentials: InMemoryCredentialStore()).export(to: url, options: BackupOptions(passphrase: nil))
+        let plan = try await BackupImporter(workspace: self.workspace("b"), credentials: InMemoryCredentialStore()).plan(for: BackupArchive(url: url, passphrase: nil))
+        let lines = BackupText.lines(plan)
+        XCTAssertTrue(lines[0].contains("Shop[2KEncrypted"), lines[0])
+        XCTAssertFalse(lines.contains { $0.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x202E } })
+    }
+
     /// The command line of a process is visible to every other one, so there is no option that takes the passphrase.
     func testAPassphraseIsNotAcceptedAsAnArgument() throws {
         try workspace("a").profiles.insert(Profile(name: "Travel", mode: .persistent))

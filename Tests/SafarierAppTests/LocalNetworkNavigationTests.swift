@@ -111,8 +111,9 @@ final class LocalNetworkNavigationTests: XCTestCase {
         assertNoConnection("extension load reached a local address")
     }
 
-    /// WebKit asks for a new view (`target=_blank`, `window.open`): the page that asks decides, whichever way WebKit got here.
-    func testNewViewForLocalAddressFollowsSourcePage() throws {
+    /// The check in `createWebViewWith` by itself: whether it hands WebKit a view depends on the page that asks. For
+    /// `window.open` from a public page WebKit's own rules answer first (`testPagePopupsCannotOpenLocalAddresses`).
+    func testCreateWebViewAnswersBySourcePage() throws {
         let session = try makeSession()
         let tab = publicPage(in: session)
         let local = try XCTUnwrap(URL(string: "\(base)/blank-target"))
@@ -124,6 +125,16 @@ final class LocalNetworkNavigationTests: XCTestCase {
         XCTAssertNil(try newView(from: "https://public.example.invalid/"))
         XCTAssertEqual(session.openControllers.count, 1)
         XCTAssertNotNil(try newView(from: "\(base)/router"), "a local page may open another local page")
+        XCTAssertEqual(session.openControllers.count, 2)
+    }
+
+    /// The other half with real pages: a local page opens another local page with `window.open`, and it loads.
+    func testLocalPageOpensLocalPopup() throws {
+        let session = try makeSession()
+        let tab = session.openWindow(url: URL(string: "\(base)/router"))
+        XCTAssertTrue(spin { tab.webView.url?.path == "/router" && !tab.webView.isLoading })
+        XCTAssertEqual(evaluate("window.open('\(base)/local-popup') !== null", in: tab.webView) as? Bool, true)
+        XCTAssertTrue(spin { self.target.paths.contains("/local-popup") }, "\(target.paths)")
         XCTAssertEqual(session.openControllers.count, 2)
     }
 
@@ -308,6 +319,72 @@ final class LocalNetworkNavigationTests: XCTestCase {
         XCTAssertEqual(target.accepted, 0, "a page navigation inherited the browser's trust: \(target.paths)")
     }
 
+    /// The user's load is over without a new page, and the public page is still in the tab: it must not be able to use the
+    /// trust of that load for the same address.
+    private func assertPageGetsNoTrust(_ tab: BrowserWindowController, on server: LocalServer, after event: String, file: StaticString = #filePath, line: UInt = #line) {
+        let before = server.accepted
+        _ = evaluate("location.href = 'http://127.0.0.1:\(server.port)/steal'; 1", in: tab.webView)
+        spin(1.5) { false }
+        XCTAssertEqual(server.accepted, before, "after \(event) the page reached the address: \(server.paths)", file: file, line: line)
+        XCTAssertFalse(server.paths.contains("/steal"), "after \(event)", file: file, line: line)
+        XCTAssertEqual(tab.webView.url?.host, "public.example.invalid", "after \(event)", file: file, line: line)
+    }
+
+    func testPageGetsNoTrustFromADownload() throws {
+        let session = try makeSession()
+        let tab = publicPage(in: session)
+        tab.openURL(try XCTUnwrap(URL(string: "\(base)/attachment")))
+        XCTAssertTrue(spin { !session.downloads.items.isEmpty }, "the response becomes a download: \(target.paths)")
+        defer {
+            for item in session.downloads.items {
+                item.download.cancel { _ in }
+                if let file = item.destination { try? FileManager.default.removeItem(at: file) }
+            }
+        }
+        assertPageGetsNoTrust(tab, on: target, after: "a download")
+    }
+
+    func testPageGetsNoTrustFromAStoppedLoad() throws {
+        let slow = try LocalServer(delay: 5)
+        defer { slow.stop() }
+        let tab = publicPage(in: try makeSession())
+        let typed = try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed"))
+        // Stopped before WebKit has asked for a decision or opened a connection.
+        tab.openURL(typed)
+        tab.stopLoading(nil)
+        assertPageGetsNoTrust(tab, on: slow, after: "stopping at once")
+        // Stopped while the server is thinking.
+        let before = slow.accepted
+        tab.openURL(typed)
+        XCTAssertTrue(spin { slow.accepted > before })
+        tab.stopLoading(nil)
+        assertPageGetsNoTrust(tab, on: slow, after: "stopping a slow load")
+    }
+
+    func testPageGetsNoTrustFromALoadLeftWithBackOrForward() throws {
+        let proxy = try LocalServer()
+        defer { proxy.stop() }
+        let slow = try LocalServer(delay: 5)
+        defer { slow.stop() }
+        let typed = try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed"))
+        let tab = try makeSession(proxy: proxy).openWindow(url: URL(string: "http://public.example.invalid/one"))
+        XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(proxy.paths)")
+        tab.openURL(try XCTUnwrap(URL(string: "http://public.example.invalid/two")))
+        XCTAssertTrue(spin { tab.webView.url?.path == "/two" && !tab.webView.isLoading }, "\(proxy.paths)")
+
+        tab.openURL(typed)
+        XCTAssertTrue(spin { slow.accepted > 0 })
+        tab.goBack(nil)
+        XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(String(describing: tab.webView.url))")
+        assertPageGetsNoTrust(tab, on: slow, after: "going back during a slow load")
+
+        // Left before WebKit has asked for a decision or opened a connection.
+        tab.openURL(typed)
+        tab.goForward(nil)
+        XCTAssertTrue(spin { tab.webView.url?.path == "/two" && !tab.webView.isLoading }, "\(String(describing: tab.webView.url))")
+        assertPageGetsNoTrust(tab, on: slow, after: "going forward at once")
+    }
+
     /// 拦截日志写进环境日志文件：不能带网址（本机应用的授权回调里有授权码）。
     func testBlockedNavigationLogOmitsURL() throws {
         let tab = publicPage(in: try makeSession())
@@ -396,6 +473,8 @@ private final class LocalServer: @unchecked Sendable {
                 response = "HTTP/1.1 302 Found\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             } else if let redirectTarget = self.redirectTarget, path == "/to-local" || (path == "/flip" && self.flipped) {
                 response = "HTTP/1.1 302 Found\r\nLocation: \(redirectTarget)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else if path == "/attachment" {
+                response = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"safarier-guard-test.bin\"\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata"
             } else {
                 // `/flip` 第一次回网页，之后（刷新）重定向到 `redirectTarget`。
                 if path == "/flip" { self.flipped = true }

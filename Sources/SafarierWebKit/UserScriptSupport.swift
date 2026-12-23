@@ -343,8 +343,14 @@ public final class UserScriptRuntime: NSObject {
                 replyHandler(nil, "Invalid URL")
                 return
             }
+            // A file opened in a tab is a page the script may also match, and could read from there.
+            guard UserScriptRequestPolicy.isWebAddress(url) else {
+                log("denied openInTab [\(scriptName)]: not a web address")
+                replyHandler(nil, UserScriptRequestPolicy.Refusal.unsupportedScheme.localizedDescription)
+                return
+            }
             let active = payload["active"] as? Bool ?? true
-            log("openInTab [\(scriptName)]: \(rawURL) (active=\(active))")
+            log("openInTab [\(scriptName)]: \(Self.sanitizedURLForLog(url)) (active=\(active))")
             onOpenTab?(url, active, frameURL)
             replyHandler(["ok": true], nil)
 
@@ -371,6 +377,11 @@ public final class UserScriptRuntime: NSObject {
             replyHandler(nil, "Invalid URL for GM_xmlhttpRequest")
             return
         }
+        guard UserScriptRequestPolicy.isWebAddress(url) else {
+            log("denied xhr [\(scriptName)]: not a web address")
+            replyHandler(nil, UserScriptRequestPolicy.Refusal.unsupportedScheme.localizedDescription)
+            return
+        }
         let method = (payload["method"] as? String ?? "GET").uppercased()
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -395,9 +406,11 @@ public final class UserScriptRuntime: NSObject {
         let startedAt = Date()
 
         let session = self.urlSession
+        let delegate = UserScriptRequestDelegate()
         Task {
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await session.data(for: request, delegate: delegate)
+                if let refusal = delegate.refusal { throw refusal }
                 let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                 let http = response as? HTTPURLResponse
                 let status = http?.statusCode ?? 0
@@ -426,7 +439,8 @@ public final class UserScriptRuntime: NSObject {
                     self.log("xhr [\(scriptName)] \(method) \(safeURL) -> HTTP \(status) (\(elapsedMs)ms)")
                     replyHandler(result, nil)
                 }
-            } catch {
+            } catch let failure {
+                let error: any Error = delegate.refusal ?? failure
                 let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                 let isTimeout = (error as NSError).code == NSURLErrorTimedOut
                 let safeURL = Self.sanitizedURLForLog(url)

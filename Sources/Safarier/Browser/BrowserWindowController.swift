@@ -26,6 +26,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// webView 的父视图；停靠的网页检查器也放在这里。
     let pageArea = NSView()
     private var observations: [NSKeyValueObservation] = []
+    /// 扩展按钮：弹出面板和扩展菜单的锚点。
     private(set) weak var extensionsButton: NSButton?
     private(set) var externalAppConfirmation: NSAlert?
     private(set) var isPresentingExternalAppConfirmation = false
@@ -53,6 +54,18 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var pendingNavigationURL: URL?
     /// 最近一次提交的网址：用来分辨重定向后 webView.url 是新地址还是旧页面。
     private var committedURL: URL?
+    /// 我们发起（`load`、浏览器的重新载入）、还没提交的载入。公开 API 分不清它的重定向和网页同时发起的导航，所以：
+    /// 去往同一地址（协议、主机、端口）的主框架决策按它的发起方判断，包括同一地址内的重定向（路由器 /redirect → /login）；
+    /// 去往别的地址的一律当作不可信，既不看当前页面，也不沿用发起方给的来源：网页借这段时间连不到别的端口，
+    /// 扩展、本地网页里 ⌘点按的公网链接也不能借公网重定向跳到本地地址。代价是这段时间里本地网页自己的跳转可能被多拦一次。
+    /// 提交、失败或被取消后清空。
+    private struct PendingLoad {
+        let navigation: WKNavigation?
+        let url: URL
+        let initiator: BrowserSession.NavigationInitiator
+        var matched = false
+    }
+    private var pendingLoad: PendingLoad?
     /// 正在载入我们自己的出错页：这次载入再失败就不再生成出错页，避免来回循环。
     private(set) var isLoadingErrorPage = false
     /// 新标签 / 新窗口要在成为 key window 之后再把焦点放进地址栏，早了会被系统重置。
@@ -90,6 +103,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         static let forward = NSToolbarItem.Identifier("forward")
         static let privacyReport = NSToolbarItem.Identifier("privacyReport")
         static let address = NSToolbarItem.Identifier("address")
+        static let extensions = NSToolbarItem.Identifier("extensions")
         static let userScripts = NSToolbarItem.Identifier("userScripts")
         static let share = NSToolbarItem.Identifier("share")
         static let downloads = NSToolbarItem.Identifier("downloads")
@@ -148,7 +162,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
         addressBar.onSubmit = { [weak self] text in self?.navigate(to: text) }
         addressBar.onReload = { [weak self] in self?.reloadPage(nil) }
-        addressBar.onStop = { [weak self] in self?.webView.stopLoading() }
+        addressBar.onStop = { [weak self] in self?.stopLoading(nil) }
         // Esc 取消编辑：在打开的网页上时把焦点还给网页。
         addressBar.onCancel = { [weak self] in
             guard let self, self.displayURL != nil else { return }
@@ -313,8 +327,14 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     // MARK: - 打开网页
 
+    /// 返回 false 表示本地网络拦截没让打开（网页、扩展要去本地地址）：不调 `webView.load`，连接不会发起。
     @discardableResult
     func load(_ url: URL?, initiator: BrowserSession.NavigationInitiator = .browser) -> Bool {
+        // A refused load changes nothing in this tab: a restored tab keeps the address it still has to load.
+        if let url, !allowsLoad(url, initiator: initiator) {
+            updateState()
+            return false
+        }
         clearPendingPageState()
         requestedURL = url
         guard let url else {
@@ -323,12 +343,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             if window.isKeyWindow { focusAddressIfWanted() }
             return true
         }
-        if case .content(let source) = initiator, session.blocksLocalNetwork,
-           !LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source, browserInitiated: false, revisitsHistory: false) {
-            FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8))
-            return false
-        }
-        webView.load(URLRequest(url: url))
+        start(URLRequest(url: url), url: url, initiator: initiator)
         return true
     }
 
@@ -346,7 +361,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func loadDeferredIfNeeded() -> Bool {
         guard let url = deferredURL else { return false }
         deferredURL = nil
-        webView.load(URLRequest(url: url))
+        start(URLRequest(url: url), url: url, initiator: .browser)
         return true
     }
 
@@ -373,8 +388,59 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         hideHistory()
         clearPendingPageState()
         showingHome = false
-        webView.load(URLRequest(url: url))
+        start(URLRequest(url: url), url: url, initiator: .browser)
         window.makeFirstResponder(webView)
+    }
+
+    /// 重新载入当前页，记下发起方：浏览器的按钮和菜单，或扩展（按当前页的地址判断）。
+    func reload(fromOrigin: Bool, initiator: BrowserSession.NavigationInitiator) {
+        let navigation = fromOrigin ? webView.reloadFromOrigin() : webView.reload()
+        if let url = webView.url { pendingLoad = PendingLoad(navigation: navigation, url: url, initiator: initiator) }
+    }
+
+    /// Every load the browser starts itself goes through here, so that `pendingLoad` never describes an older one.
+    private func start(_ request: URLRequest, url: URL, initiator: BrowserSession.NavigationInitiator) {
+        pendingLoad = PendingLoad(navigation: webView.load(request), url: url, initiator: initiator)
+    }
+
+    private func loadBlankPage() {
+        let blank = URL(string: "about:blank")!
+        start(URLRequest(url: blank), url: blank, initiator: .browser)
+    }
+
+    private func allowsLoad(_ url: URL, initiator: BrowserSession.NavigationInitiator) -> Bool {
+        guard case .content(let source) = initiator, session.blocksLocalNetwork,
+              !LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source, browserInitiated: false, revisitsHistory: false) else { return true }
+        FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8))
+        return false
+    }
+
+    /// 主框架导航去本地地址时按发起方判断（见 `LocalNetworkGuard.allowsTopLevelNavigation`）。环境没装拦截规则时不拦。
+    private func allowsTopLevelNavigation(_ navigationAction: WKNavigationAction, to url: URL) -> Bool {
+        // 网页在这段时间抢着导航到同一地址（含 http→https 升级后的 443）也会算作这次载入：它只能连到用户正在打开的地址，
+        // 选不了别的端口，构不成扫描，接受这个窗口。
+        let sameEndpoint = pendingLoad.map { LocalNetworkGuard.continues(loading: $0.url, at: url) } ?? false
+        if sameEndpoint { pendingLoad?.matched = true }
+        guard session.blocksLocalNetwork else { return true }
+        let source: URL?
+        var browserInitiated = false
+        switch pendingLoad?.initiator {
+        case .browser?:
+            browserInitiated = sameEndpoint
+            source = nil
+        case .content(let origin)?:
+            source = sameEndpoint ? origin : nil
+        case nil:
+            // API 发起的载入 sourceFrame 可能是 nil（头文件标的非空不可靠）。
+            let frame: WKFrameInfo? = navigationAction.sourceFrame
+            source = frame?.request.url
+        }
+        let list = webView.backForwardList
+        let revisits = navigationAction.navigationType == .backForward
+            && ([list.currentItem].compactMap { $0 } + list.backList + list.forwardList).contains { $0.url == url }
+        let allowed = LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source, browserInitiated: browserInitiated, revisitsHistory: revisits)
+        if !allowed { FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8)) }
+        return allowed
     }
 
     private func find(_ text: String, backwards: Bool) {
@@ -537,31 +603,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         panel.allowsMultipleSelection = false
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            do {
-                let record = try self.session.workspace.importExtension(from: url)
-                try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
-                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let runtime = self.session.extensionRuntime {
-                        let state = await runtime.load(record)
-                        self.userScriptsPopoverController?.rebuildContent()
-                        switch state {
-                        case .loaded:
-                            self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
-                        case .failed(let reason):
-                            self.presentExtensionMessage(L10n.text("扩展加载失败：%@（%@）", record.name, reason))
-                        case .pending:
-                            self.presentExtensionMessage(L10n.text("扩展正在加载：%@", record.name))
-                        }
-                    } else {
-                        self.userScriptsPopoverController?.rebuildContent()
-                        self.presentExtensionMessage(L10n.text("已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。", record.name))
-                    }
-                }
-            } catch {
-                self.presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
-            }
+            self.installExtension(from: url)
         }
     }
 
@@ -571,29 +613,72 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     @objc func installSafariExtension(_ sender: Any?) {
         guard let url = (sender as? NSMenuItem)?.representedObject as? URL else { return }
+        installExtension(from: url)
+    }
+
+    private func installExtension(from url: URL) {
         do {
             let record = try session.workspace.importExtension(from: url)
-            let alert = NSAlert()
-            alert.messageText = L10n.text("在当前环境启用「%@」？", record.name)
-            alert.informativeText = L10n.text("扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。")
-            alert.addButton(withTitle: L10n.text("启用"))
-            alert.addButton(withTitle: L10n.text("取消"))
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self, response == .alertFirstButtonReturn else { return }
-                do {
-                    try self.session.workspace.enableExtension(record.id, for: self.session.profile.id)
-                    self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        if let runtime = self.session.extensionRuntime { _ = await runtime.load(record) }
-                        self.presentExtensionMessage(L10n.text("已安装并启用扩展：%@", record.name))
-                    }
-                } catch {
-                    self.presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
-                }
-            }
+            // 等打开面板的表单或菜单完全收起再弹确认框。
+            DispatchQueue.main.async { [weak self] in self?.confirmEnablingExtension(record) }
         } catch {
-            presentExtensionMessage(L10n.text("扩展加载失败：%@", error.localizedDescription))
+            presentExtensionMessage(L10n.text("扩展加载失败：%@", DisplayText.describe(error)))
+        }
+    }
+
+    /// Lists what the extension's manifest requests and enables it in this environment only after the user agrees.
+    /// Every way to turn on an extension from a browser window goes through here.
+    func confirmEnablingExtension(_ record: SafarierExtensionRecord) {
+        let summary: ExtensionPermissionSummary
+        do {
+            summary = try session.workspace.extensionPermissions(for: record)
+        } catch {
+            session.refreshOpenUserScriptsPopovers()
+            presentExtensionMessage(L10n.text("启用「%@」失败：%@", record.name, DisplayText.describe(error)))
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = L10n.text("在「%@」启用「%@」？", session.profile.name, record.name)
+        alert.informativeText = (ExtensionConsentText.lines(summary, ephemeral: session.isPrivate) + [L10n.text("扩展数据只保存在这个环境里。")]).joined(separator: "\n")
+        alert.addButton(withTitle: L10n.text("启用"))
+        alert.addButton(withTitle: L10n.text("取消"))
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            guard response == .alertFirstButtonReturn else {
+                // The switch in the popover was already flipped: show the real state again.
+                self.session.refreshOpenUserScriptsPopovers()
+                return
+            }
+            self.enableExtension(record, consentedTo: summary)
+        }
+    }
+
+    private func enableExtension(_ record: SafarierExtensionRecord, consentedTo summary: ExtensionPermissionSummary) {
+        do {
+            try session.workspace.enableExtension(record.id, for: session.profile.id, consentedTo: summary)
+        } catch {
+            session.refreshOpenUserScriptsPopovers()
+            presentExtensionMessage(L10n.text("启用「%@」失败：%@", record.name, DisplayText.describe(error)))
+            return
+        }
+        session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: session.workspace.root))
+        guard let runtime = session.extensionRuntime else {
+            session.refreshOpenUserScriptsPopovers()
+            presentExtensionMessage(L10n.text("已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。", record.name))
+            return
+        }
+        Task { @MainActor [weak self] in
+            let state = await runtime.load(record)
+            guard let self else { return }
+            self.session.refreshOpenUserScriptsPopovers()
+            switch state {
+            case .loaded:
+                self.presentExtensionMessage(L10n.text("已加载扩展：%@", record.name))
+            case .failed(let reason):
+                self.presentExtensionMessage(L10n.text("扩展加载失败：%@（%@）", record.name, reason))
+            case .pending:
+                self.presentExtensionMessage(L10n.text("扩展正在加载：%@", record.name))
+            }
         }
     }
 
@@ -666,23 +751,20 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             self.find(text, backwards: false)
         }
     }
-    @objc func stopLoading(_ sender: Any?) { webView.stopLoading() }
-    func reload(fromOrigin: Bool, initiator: BrowserSession.NavigationInitiator = .browser) {
-        if fromOrigin {
-            webView.reloadFromOrigin()
-        } else {
-            webView.reload()
-        }
+    @objc func stopLoading(_ sender: Any?) {
+        webView.stopLoading()
+        // Stopped before WebKit asked for a decision, a load ends without any callback. Its trust must end here, or the page
+        // that stays in the tab could use it to reach the same local address.
+        pendingLoad = nil
     }
-
     @objc func reloadPage(_ sender: Any?) {
         hideHistory()
         if loadDeferredIfNeeded() { return }
         if let failedURL {
             self.failedURL = nil
-            webView.load(URLRequest(url: failedURL))
+            start(URLRequest(url: failedURL), url: failedURL, initiator: .browser)
         } else {
-            webView.reload()
+            reload(fromOrigin: false, initiator: .browser)
         }
     }
     /// ⌥⌘R：不用缓存，从服务器重新载入。
@@ -690,9 +772,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if loadDeferredIfNeeded() { return }
         if let failedURL {
             self.failedURL = nil
-            webView.load(URLRequest(url: failedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
+            start(URLRequest(url: failedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData), url: failedURL, initiator: .browser)
         } else {
-            webView.reloadFromOrigin()
+            reload(fromOrigin: true, initiator: .browser)
         }
     }
     /// ⌘0：页面缩放和文本缩放都回到 100%。
@@ -840,7 +922,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         } else {
             inspectorDismissedStartPage = false
             showingHome = true
-            webView.load(URLRequest(url: URL(string: "about:blank")!))
+            loadBlankPage()
             updateState()
         }
     }
@@ -967,7 +1049,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             showingHome = false
             startPage?.isHidden = true
             if webView.url == nil {
-                webView.load(URLRequest(url: URL(string: "about:blank")!))
+                loadBlankPage()
             }
         }
         if case .failure(let failure) = WebViewSPI.inspector(action, on: webView) {
@@ -1036,6 +1118,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     @objc private func showTabOverview(_ sender: Any?) { window.toggleTabOverview(sender) }
+
+    @objc private func showExtensions(_ sender: Any?) { session.extensionHooks?.showExtensions(for: self) }
 
     /// ⌥⌘L：显示 / 收起下载列表。
     @objc func toggleDownloads(_ sender: Any?) {
@@ -1175,11 +1259,27 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace, Item.userScripts, Item.share, Item.newTab, Item.tabOverview]
+        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.privacyReport, Item.address, .flexibleSpace]
+            + (hasExtensions ? [Item.extensions] : []) + [Item.userScripts, Item.share, Item.newTab, Item.tabOverview]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [Item.downloads]
+        toolbarDefaultItemIdentifiers(toolbar) + [Item.downloads] + (hasExtensions ? [] : [Item.extensions])
+    }
+
+    /// The runtime exists in every environment; it only knows extensions that are enabled in this one.
+    private var hasExtensions: Bool { !(session.extensionRuntime?.states.isEmpty ?? true) }
+
+    /// Extensions can be turned on and off while the window is open: show the button only while there are any.
+    func updateExtensionsButton() {
+        guard let toolbar = window.toolbar else { return }
+        let shown = toolbar.items.firstIndex { $0.itemIdentifier == Item.extensions }
+        if hasExtensions {
+            guard shown == nil, let next = toolbar.items.firstIndex(where: { $0.itemIdentifier == Item.userScripts }) else { return }
+            toolbar.insertItem(withItemIdentifier: Item.extensions, at: next)
+        } else if let shown {
+            toolbar.removeItem(at: shown)
+        }
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -1203,6 +1303,20 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             item.isBordered = false
             item.label = L10n.text("地址")
             item.visibilityPriority = .high
+            return item
+        case Item.extensions:
+            // 用真实的按钮视图，弹出面板才能明确贴在按钮下方。
+            let label = L10n.text("扩展")
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            // A plain piece: the button next to it, which manages scripts and extensions, has the outlined app-extension symbol.
+            let button = NSButton(image: NSImage(systemSymbolName: "puzzlepiece", accessibilityDescription: label) ?? NSImage(),
+                                  target: self, action: #selector(showExtensions(_:)))
+            button.bezelStyle = .toolbar
+            button.setAccessibilityLabel(label)
+            item.view = button
+            item.label = label
+            item.toolTip = label
+            extensionsButton = button
             return item
         case Item.userScripts:
             return button(identifier, symbol: "puzzlepiece.extension", label: L10n.text("油猴脚本与扩展"), action: #selector(showUserScriptsPopover(_:)))
@@ -1321,6 +1435,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let forcedBackground = self.webView.openNextInBackgroundTab
         self.webView.openNextAsWindow = false
         self.webView.openNextInBackgroundTab = false
+        let source: WKFrameInfo? = navigationAction.sourceFrame
+        if let url = navigationAction.request.url, session.blocksLocalNetwork,
+           !LocalNetworkGuard.allowsTopLevelNavigation(to: url, from: source?.request.url, browserInitiated: false, revisitsHistory: false) {
+            FileHandle.standardError.write(Data(LocalNetworkGuard.blockedWindowLog.utf8))
+            return nil
+        }
         if forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil {
             let size = NSSize(
                 width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),
@@ -1422,7 +1542,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         decideNavigation(navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
-    private func decideNavigation(_ navigationAction: WKNavigationAction, in webView: WKWebView, decisionHandler: (WKNavigationActionPolicy) -> Void) {
+    private func decideNavigation(_ navigationAction: WKNavigationAction, in webView: WKWebView, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let decisionHandler: (WKNavigationActionPolicy) -> Void = { [weak self] policy in
+            // 我们发起的载入被取消或转成下载后不会再提交，不能让它的放行留给之后的导航；拒绝的是别的导航时保留它。
+            if policy != .allow, navigationAction.targetFrame?.isMainFrame == true, let self, let pending = self.pendingLoad,
+               let url = navigationAction.request.url, LocalNetworkGuard.continues(loading: pending.url, at: url) {
+                self.pendingLoad = nil
+            }
+            decisionHandler(policy)
+        }
         if let url = navigationAction.request.url, Self.isExternalAppURL(url) {
             decisionHandler(.cancel)
             let sourceHost = Self.externalRequestSourceHost(navigationAction: navigationAction, fallbackURL: displayURL ?? pendingNavigationURL)
@@ -1430,6 +1558,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             Task { @MainActor [weak self] in
                 self?.handleExternalAppURL(url, sourceHost: sourceHost, isSubframe: isSubframe)
             }
+            return
+        }
+        if navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url,
+           !allowsTopLevelNavigation(navigationAction, to: url) {
+            decisionHandler(.cancel)
             return
         }
         if navigationAction.shouldPerformDownload {
@@ -1444,7 +1577,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             case .openTab(let background):
                 if let url = navigationAction.request.url {
                     decisionHandler(.cancel)
-                    session.openTab(in: self, url: url, background: background)
+                    // 新标签仍算这个网页发起的，不因为换成新标签就当作浏览器直接打开。
+                    let source: WKFrameInfo? = navigationAction.sourceFrame
+                    session.openTab(in: self, url: url, background: background, initiator: .content(source: source?.request.url))
                     return
                 }
             case .download:
@@ -1544,6 +1679,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 真正打开了别的网页（点链接、手势后退等）：出错页记下的网址作废，⌘R 重新载入的是当前页。
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // 别的导航先提交了也说明我们那次已经结束；还没对上决策的载入只认自己的提交。
+        if pendingLoad?.navigation === navigation || pendingLoad?.matched == true { pendingLoad = nil }
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
         committedURL = webView.url
         committedScriptGeneration = session.userScriptReloadGeneration
@@ -1559,6 +1696,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // 只认自己的那次：新载入打断旧导航时，旧导航的失败回调可能晚于新载入到达。
+        if pendingLoad?.navigation === navigation { pendingLoad = nil }
         showErrorPage(error, provisional: true)
     }
 
@@ -1568,7 +1707,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         FileHandle.standardError.write(Data("[webcontent] 网页进程退出，重新载入\n".utf8))
-        webView.reload()
+        reload(fromOrigin: false, initiator: .browser)
     }
 
     /// 和 Safari 一样在页面里显示出错原因（不弹窗）。代理连不上时也走这里，不会改走直连。
@@ -1608,7 +1747,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         </style></head><body><main><h1>\(heading)</h1>
         <p>\(message)</p></main></body></html>
         """
-        webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: html)
+        // Our own page under the failed address: no request is sent, but WebKit still asks for a navigation decision.
+        pendingLoad = PendingLoad(navigation: webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: html), url: url, initiator: .browser)
     }
 
     /// 出错页挂在哪个网址上：错误里带的失败网址 → 失败网址字符串 →（没提交的导航）这次导航要去的网址 →（已提交的导航）当前网址。

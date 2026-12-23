@@ -1100,10 +1100,7 @@
 "已启用「%@」并热重载，刷新网页后生效。" = "“%@” etkinleştirildi ve çalışırken yeniden yüklendi. Uygulamak için sayfayı yenileyin.";
 "已停用「%@」并热重载，刷新网页后生效。" = "“%@” devre dışı bırakıldı ve çalışırken yeniden yüklendi. Uygulamak için sayfayı yenileyin.";
 "更新油猴脚本状态失败：%@" = "Kullanıcı betiği durumu güncellenemedi: %@";
-"扩展「%@」加载失败：%@" = "“%@” genişletmesi yüklenemedi: %@";
-"已启用并加载扩展「%@」。" = "“%@” genişletmesi etkinleştirildi ve yüklendi.";
 "已停用扩展「%@」。" = "“%@” genişletmesi devre dışı bırakıldı.";
-"已启用扩展「%@」，重启环境后生效。" = "“%@” genişletmesi etkinleştirildi. Uygulamak için profili yeniden başlatın.";
 "已停用扩展「%@」，重启环境后生效。" = "“%@” genişletmesi devre dışı bırakıldı. Uygulamak için profili yeniden başlatın.";
 "更新扩展状态失败：%@" = "Genişletme durumu güncellenemedi: %@";
 "已热重载 %lld 个油猴脚本并刷新当前页面。" = "%lld kullanıcı betiği çalışırken yeniden yüklendi ve sayfa yenilendi.";
@@ -1137,7 +1134,6 @@
 "当前页匹配 %lld" = "Bu sayfayla eşleşen: %lld";
 "已启用待重载" = "Etkin, yeniden yüklenmeli";
 "运行时已加载（配置已停用）" = "Çalışma zamanında yüklü (yapılandırmada devre dışı)";
-"正在加载扩展「%@」…" = "“%@” genişletmesi yükleniyor…";
 "扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。" = "“%@” genişletmesi yapılandırmada devre dışı bırakıldı, ancak çalışma zamanından kaldırılamadı: %@ (uygulamak için profili yeniden başlatın).";
 "扩展「%@」请求额外权限" = "“%@” Genişletmesi Ek İzin İstiyor";
 "拒绝" = "Reddet";
@@ -1155,9 +1151,6 @@
 "搜索环境、账号或备注" = "Profil, hesap veya not ara";
 "没有与「%@」匹配的环境" = "“%@” ile eşleşen profil yok";
 "可以搜索名称、备注、代理、节点、订阅和网址；中文也可以输入拼音或首字母。" = "Ad, not, proxy, düğüm, abonelik ve URL'lerde arama yapabilirsiniz. Çince metinler pinyin veya baş harfleriyle de bulunur.";
-"在当前环境启用「%@」？" = "“%@” bu profilde etkinleştirilsin mi?";
-"扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。" = "Genişletme, manifest dosyasında bildirdiği izinleri alır. Daha sonra Kullanıcı Betikleri ve Genişletmeler panelinden devre dışı bırakabilirsiniz.";
-"已安装并启用扩展：%@" = "Genişletme kuruldu ve etkinleştirildi: %@";
 "已原地更新油猴脚本 %@（%@ → %@，%@）" = "%@ kullanıcı betiği yerinde güncellendi (%@ → %@, %@)";
 "已原地更新油猴脚本 %@ %@（%@）" = "%@ %@ kullanıcı betiği yerinde güncellendi (%@)";
 "此次原地更新影响 %lld 个已启用环境：%@" = "Bu yerinde güncelleme, etkin olduğu %lld profili etkiliyor: %@";

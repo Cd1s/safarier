@@ -21,8 +21,6 @@ final class UserScriptsPopoverController: NSViewController {
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var scriptSwitchMap: [ObjectIdentifier: SafarierUserScriptRecord] = [:]
     private var extensionSwitchMap: [ObjectIdentifier: SafarierExtensionRecord] = [:]
-    private var extensionToggleTokens: [UUID: UInt64] = [:]
-    private var extensionToggleTasks: [UUID: Task<Void, Never>] = [:]
 
     init(windowController: BrowserWindowController) {
         self.windowController = windowController
@@ -31,12 +29,6 @@ final class UserScriptsPopoverController: NSViewController {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
-    deinit {
-        for task in extensionToggleTasks.values {
-            task.cancel()
-        }
-    }
 
     override func loadView() {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 360))
@@ -483,34 +475,15 @@ final class UserScriptsPopoverController: NSViewController {
 
     @objc private func extensionSwitchToggled(_ sender: NSSwitch) {
         guard let session, let record = extensionSwitchMap[ObjectIdentifier(sender)] else { return }
-        let enable = sender.state == .on
-        let token = (extensionToggleTokens[record.id] ?? 0) &+ 1
-        extensionToggleTokens[record.id] = token
-        extensionToggleTasks[record.id]?.cancel()
-        extensionToggleTasks[record.id] = nil
-
+        guard sender.state == .off else {
+            // Turning one on always asks first; the sheet belongs to the window because this panel may close meanwhile.
+            windowController?.confirmEnablingExtension(record)
+            return
+        }
         do {
-            if enable {
-                try session.workspace.enableExtension(record.id, for: session.profile.id)
-            } else {
-                try session.workspace.disableExtension(record.id, for: session.profile.id)
-            }
+            try session.workspace.disableExtension(record.id, for: session.profile.id)
             session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: session.workspace.root))
-            if enable, let runtime = session.extensionRuntime {
-                statusBannerText = L10n.text("正在加载扩展「%@」…", record.name)
-                rebuildContent()
-                extensionToggleTasks[record.id] = Task { @MainActor [weak self] in
-                    let state = await runtime.load(record)
-                    guard let self, self.extensionToggleTokens[record.id] == token, !Task.isCancelled else { return }
-                    self.extensionToggleTasks[record.id] = nil
-                    if case .failed(let reason) = state {
-                        self.statusBannerText = L10n.text("扩展「%@」加载失败：%@", record.name, reason)
-                    } else {
-                        self.statusBannerText = L10n.text("已启用并加载扩展「%@」。", record.name)
-                    }
-                    self.rebuildContent()
-                }
-            } else if !enable, let runtime = session.extensionRuntime {
+            if let runtime = session.extensionRuntime {
                 let result = runtime.unload(record)
                 switch result {
                 case .unloaded, .notLoaded:
@@ -518,13 +491,11 @@ final class UserScriptsPopoverController: NSViewController {
                 case .failed(let reason):
                     statusBannerText = L10n.text("扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。", record.name, reason)
                 }
-                rebuildContent()
             } else {
-                statusBannerText = enable
-                    ? L10n.text("已启用扩展「%@」，重启环境后生效。", record.name)
-                    : L10n.text("已停用扩展「%@」，重启环境后生效。", record.name)
-                rebuildContent()
+                statusBannerText = L10n.text("已停用扩展「%@」，重启环境后生效。", record.name)
             }
+            session.refreshOpenUserScriptsPopovers()
+            rebuildContent()
         } catch {
             statusBannerText = L10n.text("更新扩展状态失败：%@", error.localizedDescription)
             rebuildContent()

@@ -25,23 +25,22 @@ public final class ProfileLock {
     }
 
     /// 已被其它进程持有时抛 `ProfileLockError.alreadyRunning`。
-    /// A Runner waits for a cleanup to finish instead of failing. Any other holder gets a moment only, because
-    /// managers of an older version take the lock for an instant to look at it.
+    /// A Runner waits for a cleanup to finish instead of failing, and everybody waits for processes of an older version
+    /// that only look at the lock.
     public static func acquire(profileID: UUID, in directory: URL, purpose: Purpose = .runner) throws -> ProfileLock {
+        try acquire(profileID: profileID, in: directory, purpose: purpose, whileWaiting: {})
+    }
+
+    static func acquire(profileID: UUID, in directory: URL, purpose: Purpose, whileWaiting: () -> Void) throws -> ProfileLock {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = lockURL(for: profileID, in: directory)
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ProfileLockError.cannotOpen(url.path, errno) }
-        let start = ProcessInfo.processInfo.systemUptime
-        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            let code = errno
-            let patience = purpose == .runner && isCleanupRecorded(at: url) ? cleanupTimeout : 0.05
-            guard code == EWOULDBLOCK, ProcessInfo.processInfo.systemUptime - start < patience else {
-                close(fd)
-                if code == EWOULDBLOCK { throw ProfileLockError.alreadyRunning(profileID) }
-                throw ProfileLockError.cannotLock(url.path, code)
-            }
-            usleep(10_000)
+        let code = LockFile.lock(fd, isPassing: { purpose == .runner && !isRunnerRecorded(at: url) }, whileWaiting: whileWaiting)
+        guard code == 0 else {
+            close(fd)
+            if code == EWOULDBLOCK { throw ProfileLockError.alreadyRunning(profileID) }
+            throw ProfileLockError.cannotLock(url.path, code)
         }
         let pid = "\(getpid())" + (purpose == .cleanup ? cleanupMark : "") + "\n"
         _ = ftruncate(fd, 0)
@@ -59,9 +58,19 @@ public final class ProfileLock {
         isHeld(profileID: profileID, in: directory) && !isCleanupRecorded(at: lockURL(for: profileID, in: directory))
     }
 
+    public static func isHeldForCleanup(profileID: UUID, in directory: URL) -> Bool {
+        isHeld(profileID: profileID, in: directory) && isCleanupRecorded(at: lockURL(for: profileID, in: directory))
+    }
+
     private static let cleanupMark = " cleanup"
-    /// Two helpers (sing-box and Mieru) with two seconds each to exit, and some reserve.
-    private static let cleanupTimeout: TimeInterval = 8
+
+    /// False for a cleanup, and as long as the owner has not written down who it is: the file is empty then or names
+    /// the process that had the lock before and has exited.
+    private static func isRunnerRecorded(at url: URL) -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else { return false }
+        return kill(pid, 0) == 0 || errno == EPERM
+    }
 
     private static func isCleanupRecorded(at url: URL) -> Bool {
         (try? String(contentsOf: url, encoding: .utf8))?.contains(cleanupMark) == true

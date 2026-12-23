@@ -50,14 +50,18 @@ final class ManagerPerformanceTests: XCTestCase {
         let model = ManagerModel(workspace: workspace)
         XCTAssertLessThan(Date().timeIntervalSince(started), 1, "初始化不等待两秒清理")
         let lockDeadline = Date().addingTimeInterval(1)
-        while workspace.runnerPID(profile.id) != getpid(), Date() < lockDeadline {
+        func isCleaningUp() -> Bool { ProfileLock.isHeldForCleanup(profileID: profile.id, in: workspace.locksDirectory) }
+        while !isCleaningUp(), Date() < lockDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(workspace.runnerPID(profile.id), getpid(), "清理仍在后台持锁等待进程退出")
+        XCTAssertTrue(isCleaningUp(), "清理仍在后台持锁等待进程退出")
+        XCTAssertFalse(workspace.isRunning(profile.id))
+        XCTAssertNil(workspace.runnerPID(profile.id))
         XCTAssertTrue(process.isRunning)
         for _ in 0..<3 { model.refreshRunningState() }
         XCTAssertFalse(model.running.contains(profile.id), "清理锁不能误认成 Runner")
         XCTAssertLessThan(Date().timeIntervalSince(started), 1, "清理期间主线程还能刷新状态")
+        XCTAssertTrue(isCleaningUp(), "the main thread was free while the cleanup still held the lock")
 
         model.launch(profile)
         XCTAssertEqual(model.runState(profile.id), .starting, "清理期间启动只排队，不争抢锁")

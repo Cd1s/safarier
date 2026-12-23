@@ -18,6 +18,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     let webView: BrowserWebView
     /// 网页打开的视图（window.open、target=_blank、右键新标签 / 新窗口）：由 WebKit 载入，不显示起始页、不抢地址栏焦点。
     let isPopup: Bool
+    /// web view 用扩展专属配置建（扩展打开的自己页面，见 `WebExtensionBridge.pageConfiguration`）：WebKit 不让它载入
+    /// 普通网页，去网页时换成普通标签（`BrowserSession.replaceTab`）。
+    var isExtensionPage = false
     private(set) var addressBar: AddressBar
     private let findBar = FindBar()
     /// 起始页按需惰性创建：直接打开网址、弹窗或恢复历史标签时不构建起始页子视图树。
@@ -264,8 +267,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     /// 关闭标签或窗口时记入关闭栈的网址：保留底层有效网页，忽略起始页与 about:。
+    /// 扩展页面不记：重新打开时用的是普通标签，载不了它。
     var closableURL: URL? {
-        currentPageURL.flatMap { ClosedItemStack.isRecordableURL($0) ? $0 : nil }
+        isExtensionPage ? nil : currentPageURL.flatMap { ClosedItemStack.isRecordableURL($0) ? $0 : nil }
     }
 
     func updateKnownTabGroup(_ group: NSWindowTabGroup?) {
@@ -1442,18 +1446,49 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             FileHandle.standardError.write(Data(LocalNetworkGuard.blockedWindowLog.utf8))
             return nil
         }
-        if forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil {
-            let size = NSSize(
-                width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),
-                height: CGFloat(windowFeatures.height?.doubleValue ?? Double(window.contentLayoutRect.height))
-            )
-            return session.openWindow(url: nil, configuration: configuration, contentSize: size).webView
-        }
         // ⌘点按 / 中键点按 target=_blank 链接也走这里：开在后台（加 ⇧ 切过去），和普通链接一致。
         let flags = navigationAction.modifierFlags
         let background = forcedBackground || ((flags.contains(.command) || navigationAction.buttonNumber == 2) && !flags.contains(.shift))
-        return session.openTab(in: self, url: nil, configuration: configuration, background: background).webView
+        let windowSize: NSSize? = forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil
+            ? NSSize(
+                width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),
+                height: CGFloat(windowFeatures.height?.doubleValue ?? Double(window.contentLayoutRect.height))
+            )
+            : nil
+        // WebKit 给的配置沿用扩展专属的那份，载不了网页：扩展页打开的网页用普通配置另开，不保留 window.opener。
+        if isExtensionPage, let url = navigationAction.request.url, Self.isWebPage(url) {
+            guard Self.isPlainGet(navigationAction.request) else {
+                FileHandle.standardError.write(Data(Self.refusedExtensionPostLog.utf8))
+                return nil
+            }
+            if let windowSize {
+                session.openWindow(url: url, contentSize: windowSize, initiator: .content(source: source?.request.url))
+            } else {
+                session.openTab(in: self, url: url, background: background, initiator: .content(source: source?.request.url))
+            }
+            return nil
+        }
+        let opened: BrowserWindowController
+        if let windowSize {
+            opened = session.openWindow(url: nil, configuration: configuration, contentSize: windowSize)
+        } else {
+            opened = session.openTab(in: self, url: nil, configuration: configuration, background: background)
+        }
+        opened.isExtensionPage = isExtensionPage
+        return opened.webView
     }
+
+    /// 扩展专属的 web view 载入不了的地址：扩展的地址都不是 http(s)。
+    static func isWebPage(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "http" || url.scheme?.lowercased() == "https"
+    }
+
+    /// 换到普通 web view 时只能按网址重新发起 GET；表单提交等带正文的请求不悄悄改成 GET，直接拒绝。
+    static func isPlainGet(_ request: URLRequest) -> Bool {
+        (request.httpMethod ?? "GET").uppercased() == "GET"
+    }
+
+    static let refusedExtensionPostLog = "[extension] 扩展页面向网页提交表单，换成普通标签会丢掉提交的内容，已拒绝\n"
 
     func webViewDidClose(_ webView: WKWebView) {
         window.close()
@@ -1589,6 +1624,18 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             case .allow:
                 break
             }
+        }
+        if isExtensionPage, navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url, Self.isWebPage(url) {
+            // 地址栏、历史经 load(_:) 记下 requestedURL，算浏览器发起；其它（页面里的链接、脚本跳转）算这个扩展页发起。
+            let initiator: BrowserSession.NavigationInitiator = requestedURL.map { LocalNetworkGuard.continues(loading: $0, at: url) } == true
+                ? .browser : .content(source: webView.url)
+            decisionHandler(.cancel)
+            guard Self.isPlainGet(navigationAction.request) else {
+                FileHandle.standardError.write(Data(Self.refusedExtensionPostLog.utf8))
+                return
+            }
+            session.replaceTab(self, url: url, initiator: initiator)
+            return
         }
         if navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url {
             pendingNavigationURL = url

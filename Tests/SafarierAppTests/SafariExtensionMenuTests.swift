@@ -85,7 +85,32 @@ final class SafariExtensionMenuTests: XCTestCase {
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(menu.items[1].action), to: controller, from: menu.items[1]))
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         XCTAssertEqual(try model.workspace.extensionRecords().map(\.name), ["Vault"])
-        XCTAssertNotNil(controller.window.attachedSheet, "启用前先确认权限")
         XCTAssertTrue(try model.workspace.enabledExtensions(for: profile.id).isEmpty)
+        try answerPermissionSheet(of: controller, with: .alertSecondButtonReturn)
+        XCTAssertTrue(try model.workspace.enabledExtensions(for: profile.id).isEmpty, "取消后不启用")
+
+        // The switch in the browser's scripts and extensions panel asks in the same way.
+        let panel = UserScriptsPopoverController(windowController: controller)
+        let toggle = try XCTUnwrap(Self.views(of: NSSwitch.self, in: panel.view).first)
+        XCTAssertEqual(toggle.state, .off)
+        toggle.performClick(nil)
+        XCTAssertTrue(try model.workspace.enabledExtensions(for: profile.id).isEmpty)
+        try answerPermissionSheet(of: controller, with: .alertFirstButtonReturn)
+        XCTAssertEqual(try model.workspace.enabledExtensions(for: profile.id).map(\.name), ["Vault"])
+    }
+
+    /// The sheet names the permissions from the manifest; answers it and waits until it is gone.
+    private func answerPermissionSheet(of controller: BrowserWindowController, with response: NSApplication.ModalResponse) throws {
+        let sheet = try XCTUnwrap(controller.window.attachedSheet, "启用前先确认权限")
+        let texts = Self.views(of: NSTextField.self, in: try XCTUnwrap(sheet.contentView)).map(\.stringValue)
+        XCTAssertTrue(texts.contains { $0.contains("接口权限：storage") }, "\(texts)")
+        controller.window.endSheet(sheet, returnCode: response)
+        let deadline = Date().addingTimeInterval(5)
+        while controller.window.attachedSheet === sheet, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    }
+
+    private static func views<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        (root as? T).map { [$0] } ?? root.subviews.flatMap { views(of: type, in: $0) }
     }
 }

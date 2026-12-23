@@ -70,14 +70,16 @@ jobs:
           set -o pipefail
           swift build --build-tests
           SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box" swift test --skip-build \
-            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise' \
-            --skip 'LocalNetworkGuardTests' \
-            --skip 'LocalNetworkInterfaceResolverTests' \
-            --skip 'LocalNetworkNavigationTests' \
-            --skip 'SafariBehaviorTests/testMainResourceDataIsOriginalSourceNotDOM' 2>&1 | tee test.log
+            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise' 2>&1 | tee test.log
           # 带 --skip 时汇总行是 'Selected tests'，不带时是 'All tests'。
-          grep -E "Test Suite '(All|Selected) tests' passed" -A1 test.log | tail -1 > test-summary.txt
+          grep -aE "Test Suite '(All|Selected) tests' passed" -A1 test.log | tail -1 > test-summary.txt
           cat test-summary.txt
+
+      - name: Crash backtrace
+        if: failure()
+        run: |
+          [ -f test.log ] || exit 0  # failed before the tests
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box" python3 scripts/ci-crash-summary.py test.log
 
       - name: Package
         run: |

@@ -269,6 +269,28 @@ final class AgentBridgeServer {
                 try? await Task.sleep(nanoseconds: 80_000_000)
                 let opened = controller.pageQuestions.first.map { "; the page opened a dialog: \($0.agentDialog.summary)" } ?? ""
                 return AgentResponse(ok: true, message: "clicked viewport coordinates" + opened)
+            case .upload:
+                guard let target = request.target, !target.isEmpty else { throw AgentPageError("Missing target") }
+                let controller = try await resolveLoadedController(tab: request.tab)
+                let page = self.page(of: controller)
+                let place = try await page.place(target, frame: request.frame)
+                let upload = try AgentUpload(paths: request.files ?? [], frame: place.frame)
+                guard controller.agentUpload == nil else { throw AgentPageError("Another upload is waiting in this tab") }
+                controller.agentUpload = upload
+                defer { if controller.agentUpload === upload { controller.agentUpload = nil } }
+                let summary = try await page.helper("safarier.click(target)", ["target": target], in: place.frame)
+                for _ in 0..<60 where upload.outcome == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+                guard let outcome = upload.outcome else {
+                    throw AgentPageError("\(place.label) did not open a file chooser. Use the file input itself; a snapshot lists it as <input type=\"file\"> even when it is hidden")
+                }
+                try outcome.get()
+                return AgentResponse(
+                    ok: true,
+                    profileID: session.profile.id.uuidString,
+                    profileName: session.profile.name,
+                    message: "gave \(upload.files.map(\.lastPathComponent).joined(separator: ", ")) to \(place.label)",
+                    evalResultJSON: summary
+                )
             case .dialog:
                 return try await handleDialog(request)
             case .focus:

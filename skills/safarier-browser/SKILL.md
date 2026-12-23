@@ -56,7 +56,16 @@ A snapshot covers the frames that can be seen, cross-origin ones included. Each 
 "$SF" agent dialog "Test Space" dismiss
 ```
 
-Read the message before you accept it: a `confirm` may delete or buy something. Requests for the camera or microphone, logins, file choosers and links to other apps are reported too, but only the user can accept them (`focus`); you can dismiss them.
+Read the message before you accept it: a `confirm` may delete or buy something. Requests for the camera or microphone, logins and links to other apps are reported too, but only the user can accept them (`focus`); you can dismiss them. An open file chooser is dismissed the same way; use `upload` to answer one.
+
+## Files
+
+```sh
+"$SF" agent upload "Test Space" e7 ./report.pdf
+"$SF" agent upload "Test Space" 'input[type=file]' a.png b.png --frame f1
+```
+
+`upload` clicks the element and answers the file chooser it opens with exactly the files on the command line. Name the file input, or the button that opens the chooser; a snapshot lists file inputs even when the page hides them. Upload only files the user meant to share.
 
 ## Batch execution
 

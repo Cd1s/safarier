@@ -41,12 +41,16 @@ public enum WebPageFrames {
         while !waiting.isEmpty {
             let (node, parent) = waiting.removeFirst()
             guard let info = object(infoGetter, of: node) as? WKFrameInfo,
-                  let handle = object(handleGetter, of: info) as? NSObject else { return nil }
+                  let handle = Self.handle(of: info) else { return nil }
             frames.append(WebPageFrame(info: info, handle: handle, parent: parent))
             let children = object(childFramesGetter, of: node) as? [NSObject] ?? []
             waiting += children.map { ($0, frames.count - 1) }
         }
         return frames
+    }
+
+    public static func handle(of info: WKFrameInfo) -> NSObject? {
+        object(handleGetter, of: info) as? NSObject
     }
 
     private static func object(_ selector: String, of target: NSObject) -> AnyObject? {

@@ -525,7 +525,7 @@
 "未保存的修改" = "Kaydedilmemiş Değişiklikler";
 "未启用" = "Devre Dışı";
 "未找到" = "Bulunamadı";
-"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、tab-list、tab-new、tab-close）" = "Bilinmeyen ajan alt komutu: %@ (kullanılabilir: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, tab-list, tab-new, tab-close)";
+"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、upload、tab-list、tab-new、tab-close）" = "Bilinmeyen ajan alt komutu: %@ (kullanılabilir: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, upload, tab-list, tab-new, tab-close)";
 "未知" = "Bilinmiyor";
 "未知原因" = "Bilinmeyen neden";
 "未知命令：%@\n%@" = "Bilinmeyen komut: %@\n%@";

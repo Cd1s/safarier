@@ -636,4 +636,55 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertEqual(decision, .deny)
     }
 
+    // MARK: - Uploads
+
+    private func file(_ name: String, _ content: String) throws -> String {
+        let url = tempRoot.appendingPathComponent(name)
+        try Data(content.utf8).write(to: url)
+        return url.path
+    }
+
+    func testUploadGivesThePageExactlyTheNamedFiles() throws {
+        let one = try file("one.txt", "first"), two = try file("two.txt", "second")
+        let inFrame = frame("<input type='file'><script>document.querySelector('input').onchange = async e => { document.title = await e.target.files[0].text(); };</script>", style: "width:300px;height:60px")
+        _ = try loadFixture("""
+        <input type="file" id="single" style="display:none"><button id="pick" onclick="document.querySelector('#single').click()">Choose</button>
+        <input type="file" id="many" multiple><button id="none">Nothing</button><output></output>\(inFrame)
+        <script>for (const input of document.querySelectorAll('input')) input.onchange = async () => {
+          const texts = await Promise.all(Array.from(input.files, async f => f.name + '=' + await f.text()));
+          document.querySelector('output').textContent = input.id + ':' + texts.join(',');
+        };</script>
+        """)
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertTrue(snapshot.formatted.contains("[e1] <input type=\"file\">"), "the hidden input can be named: \(snapshot.formatted)")
+        XCTAssertNil(snapshot.elements.first?.x)
+
+        XCTAssertEqual(try send(AgentRequest(action: .upload, target: "e1", files: [one])).message, "gave one.txt to e1")
+        _ = try send(AgentRequest(action: .wait, target: "single:one.txt=first", timeoutMs: 3000))
+        _ = try send(AgentRequest(action: .upload, target: "#pick", files: [two]))
+        _ = try send(AgentRequest(action: .wait, target: "single:two.txt=second", timeoutMs: 3000))
+        _ = try send(AgentRequest(action: .upload, target: "#many", files: [one, two]))
+        _ = try send(AgentRequest(action: .wait, target: "many:one.txt=first,two.txt=second", timeoutMs: 3000))
+        _ = try send(AgentRequest(action: .upload, target: "input", frame: "f1", files: [one]))
+        spin(0.3)
+        XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return document.title;", frame: "f1")).evalResultJSON, "\"first\"")
+
+        XCTAssertTrue(try failure(AgentRequest(action: .upload, target: "#single", files: [one, two])).contains("only one file"))
+        XCTAssertTrue(try failure(AgentRequest(action: .upload, target: "#single", files: [tempRoot.path])).contains("not folders"))
+        XCTAssertTrue(try failure(AgentRequest(action: .upload, target: "#single", files: [one + ".missing"])).contains("File not found"))
+        XCTAssertTrue(try failure(AgentRequest(action: .upload, target: "#none", files: [one])).contains("did not open a file chooser"))
+        XCTAssertNil(session.openControllers.first?.agentUpload, "a later chooser is the person's again")
+    }
+
+    func testFileChooserWithoutUploadStaysWithThePersonAndIsReported() throws {
+        _ = try loadFixture("<input type='file'>")
+        _ = try send(AgentRequest(action: .click, target: "input"))
+        let controller = try XCTUnwrap(session.openControllers.first)
+        let deadline = Date().addingTimeInterval(8)
+        while controller.pageQuestions.isEmpty && Date() < deadline { spin(0.05) }
+        XCTAssertEqual(try send(AgentRequest(action: .status)).tabs?.first?.dialog?.kind, "file")
+        _ = try send(AgentRequest(action: .dialog, answer: "dismiss"))
+        XCTAssertEqual(try evaluate("return {n: document.querySelector('input').files.length};")["n"] as? Int, 0)
+    }
+
 }

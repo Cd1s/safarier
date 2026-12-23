@@ -59,7 +59,9 @@ enum AgentPageScript {
         for (const el of document.querySelectorAll(selector)) {
           const tag = el.tagName.toLowerCase();
           const type = (el.getAttribute('type') || '').toLowerCase();
-          if (type === 'hidden' || !this.visible(el)) continue;
+          // Pages hide the real file input behind a button of their own; `upload` needs the input.
+          const shown = this.visible(el);
+          if (type === 'hidden' || !shown && !(tag === 'input' && type === 'file')) continue;
           const number = 'e' + (elements.length + 1), ref = prefix + number;
           refs[number] = el;
           const secret = type === 'password';
@@ -69,9 +71,9 @@ enum AgentPageScript {
           const value = secret ? '[redacted]' : ('value' in el ? String(el.value) : (el.isContentEditable ? el.innerText : null));
           const checked = 'checked' in el ? Boolean(el.checked) : (el.hasAttribute('aria-checked') ? el.getAttribute('aria-checked') === 'true' : null);
           const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
-          const box = view && { left: view.x + r.left * view.scaleX, top: view.y + r.top * view.scaleY, width: r.width * view.scaleX, height: r.height * view.scaleY };
-          const x = box && box.left + box.width / 2, y = box && box.top + box.height / 2;
-          const inViewport = box && box.top + box.height > view.clip[1] && box.left + box.width > view.clip[0] && box.top < view.clip[3] && box.left < view.clip[2];
+          const box = view && shown && { left: view.x + r.left * view.scaleX, top: view.y + r.top * view.scaleY, width: r.width * view.scaleX, height: r.height * view.scaleY };
+          const x = box ? box.left + box.width / 2 : null, y = box ? box.top + box.height / 2 : null;
+          const inViewport = !shown ? false : box && box.top + box.height > view.clip[1] && box.left + box.width > view.clip[0] && box.top < view.clip[3] && box.left < view.clip[2];
           elements.push({ ref, tag, type: type || null, label, x, y, width: box ? box.width : r.width, height: box ? box.height : r.height,
             value, checked, disabled, inViewport, frame: prefix || null });
           let desc = '[' + ref + '] <' + tag + (type ? ' type="' + type + '"' : '') + '>';
@@ -80,7 +82,8 @@ enum AgentPageScript {
           if (value !== null) desc += ' value=' + JSON.stringify(value.slice(0, 160));
           if (checked !== null) desc += ' checked=' + checked;
           if (disabled) desc += ' disabled';
-          if (inViewport === false) desc += ' offscreen';
+          if (!shown) desc += ' hidden';
+          if (shown && inViewport === false) desc += ' offscreen';
           lines.push(desc);
           if (el.contentWindow) {
             const placement = this.framePlacement(el, view || { x: 0, y: 0, scaleX: 1, scaleY: 1, clip: [0, 0, 0, 0] });

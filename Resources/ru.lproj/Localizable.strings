@@ -526,7 +526,7 @@
 "未保存的修改" = "Несохранённые изменения";
 "未启用" = "Отключено";
 "未找到" = "Не найдено";
-"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、tab-list、tab-new、tab-close）" = "Неизвестная подкоманда agent: %@ (доступно: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, tab-list, tab-new, tab-close)";
+"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、upload、tab-list、tab-new、tab-close）" = "Неизвестная подкоманда agent: %@ (доступно: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, upload, tab-list, tab-new, tab-close)";
 "未知" = "Неизвестно";
 "未知原因" = "Неизвестная причина";
 "未知命令：%@\n%@" = "Неизвестная команда: %@\n%@";

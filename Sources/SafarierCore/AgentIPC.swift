@@ -22,6 +22,7 @@ public enum AgentCommandAction: String, Codable, Equatable, Sendable {
     case reloadScripts
     case reloadExtensions
     case dialog
+    case upload
 }
 
 public struct AgentRequest: Codable, Equatable, Sendable {
@@ -41,6 +42,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     public var frame: String?
     /// For `dialog`: `accept` or `dismiss`; without it the open dialog is only reported. `value` is the text for a prompt.
     public var answer: String?
+    /// Absolute paths for `upload`.
+    public var files: [String]?
 
     public init(
         action: AgentCommandAction,
@@ -56,7 +59,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         delayMs: Double? = nil,
         timeoutMs: Double? = nil,
         frame: String? = nil,
-        answer: String? = nil
+        answer: String? = nil,
+        files: [String]? = nil
     ) {
         self.action = action
         self.tab = tab
@@ -72,6 +76,7 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         self.timeoutMs = timeoutMs
         self.frame = frame
         self.answer = answer
+        self.files = files
     }
 }
 
@@ -79,11 +84,11 @@ public struct AgentRequest: Codable, Equatable, Sendable {
 /// Unknown response fields are ignored on both sides, but an old app would also ignore a request field it does not know, and
 /// then act on the wrong element. So a request that needs something newer is only sent after a look at the app's version.
 extension AgentRequest {
-    /// 1: apps that do not report a version. 2: frames, dialogs.
+    /// 1: apps that do not report a version. 2: frames, dialogs, uploads.
     public static let currentProtocol = 2
 
     public var requiredProtocol: Int {
-        frame != nil || action == .dialog ? 2 : 1
+        frame != nil || [.dialog, .upload].contains(action) ? 2 : 1
     }
 
     /// The name of the action, if that is what makes a request unreadable.
@@ -541,7 +546,16 @@ public enum AgentSkillGuide {
     "$SF" agent dialog "Test Space" dismiss
     ```
 
-    Read the message before you accept it: a `confirm` may delete or buy something. Requests for the camera or microphone, logins, file choosers and links to other apps are reported too, but only the user can accept them (`focus`); you can dismiss them.
+    Read the message before you accept it: a `confirm` may delete or buy something. Requests for the camera or microphone, logins and links to other apps are reported too, but only the user can accept them (`focus`); you can dismiss them. An open file chooser is dismissed the same way; use `upload` to answer one.
+
+    ## Files
+
+    ```sh
+    "$SF" agent upload "Test Space" e7 ./report.pdf
+    "$SF" agent upload "Test Space" 'input[type=file]' a.png b.png --frame f1
+    ```
+
+    `upload` clicks the element and answers the file chooser it opens with exactly the files on the command line. Name the file input, or the button that opens the chooser; a snapshot lists file inputs even when the page hides them. Upload only files the user meant to share.
 
     ## Batch execution
 

@@ -162,7 +162,7 @@ SF=/Applications/Safarier.app/Contents/MacOS/Safarier
 "$SF" agent focus "测试环境"
 ```
 
-通过 `agent eval` 可用 `safarier.fill`、`safarier.type`、`safarier.waitFor` 和 `safarier.snapshot` 批量执行异步步骤；`agent skill` 输出完整用法。快照和各命令也能操作内嵌框架，包括跨域框架（引用形如 `f1e2`，或加 `--frame f1`）。网页对话框会显示在 `agent status` 里，用 `agent dialog` 回答。不同环境可并行操作。示例中的 `123456` 是测试数据，实际使用应填入本人或获授权的验证码。
+通过 `agent eval` 可用 `safarier.fill`、`safarier.type`、`safarier.waitFor` 和 `safarier.snapshot` 批量执行异步步骤；`agent skill` 输出完整用法。快照和各命令也能操作内嵌框架，包括跨域框架（引用形如 `f1e2`，或加 `--frame f1`）。网页对话框会显示在 `agent status` 里，用 `agent dialog` 回答；`agent upload` 用命令行里指定的文件回应文件选择。不同环境可并行操作。示例中的 `123456` 是测试数据，实际使用应填入本人或获授权的验证码。
 
 支持获授权的表单测试与辅助注册。遇到图形验证码、通行密钥确认等人工验证时，通过 `agent focus` 唤起窗口交给用户完成；不包含验证码破解功能。DOM 工具产生合成事件，原生坐标点击经 AppKit 分发，网站是否接受仍需检查页面结果。执行成功后应重新截图或读取快照确认。
 

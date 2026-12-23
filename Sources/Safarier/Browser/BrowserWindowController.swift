@@ -42,6 +42,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var pageDialog: NSAlert?
     /// Everything on this tab that waits for an answer, oldest first; only the first one is on screen.
     private(set) var pageQuestions: [PageQuestion] = []
+    /// Set only while an agent's upload command waits for the chooser it opened.
+    var agentUpload: AgentUpload?
     private var downloadsPopover: NSPopover?
     private var privacyReportPopover: NSPopover?
     /// 后台恢复标签尚未加载时的待载入网址：切换激活或刷新时才真正触发 webView.load。
@@ -1567,6 +1569,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// <input type=file>
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        if let upload = agentUpload, upload.isFor(frame) {
+            agentUpload = nil
+            return completionHandler(upload.answer(allowsMultiple: parameters.allowsMultipleSelection, allowsDirectories: parameters.allowsDirectories))
+        }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories

@@ -131,9 +131,9 @@ final class UserScriptPromptTests: XCTestCase {
         // Only the command itself: closing the panel needs the real popover.
         runtime.run(try XCTUnwrap(runtime.menuItems(in: tab.webView).first))
         XCTAssertTrue(spin { tab.webView.title == "saved" }, "\(String(describing: tab.webView.title))")
-        let listed = session.downloads.items.map(\.agentDownload)
-        XCTAssertEqual(listed.map(\.number), [1], "agents can name a script's download")
-        XCTAssertEqual(listed.map(\.state), [.finished])
+        let item = try XCTUnwrap(session.downloads.items.first)
+        XCTAssertEqual(item.number, 1, "agents can name a script's download")
+        XCTAssertTrue(item.finished && item.tab === tab, "and know its tab")
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertEqual(files, ["-.saved.txt"], "no other folder and no hidden file")
         XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("-.saved.txt"), encoding: .utf8), "file content")

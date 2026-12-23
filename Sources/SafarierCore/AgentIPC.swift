@@ -103,6 +103,29 @@ extension AgentRequest {
     /// 1: apps that do not report a version. 2: frames, dialogs, uploads, downloads, wait conditions.
     public static let currentProtocol = 2
 
+    /// How long the app works on this command before it gives up, in seconds; nil for commands that do not wait for a page.
+    /// The command line waits a little longer, so that it can show the app's own message.
+    public var timeLimit: TimeInterval? {
+        func seconds(_ milliseconds: Double?, default value: Double) -> TimeInterval {
+            min(max(milliseconds ?? value, 0), 600_000) / 1000
+        }
+        switch action {
+        case .eval, .evalPage, .click, .fill, .upload, .snapshot, .screenshot, .open, .tabNew:
+            return seconds(timeoutMs, default: 15000)
+        case .type:
+            return seconds(timeoutMs, default: 15000 + Double(value?.count ?? 0) * min(max(delayMs ?? 30, 0), 1000))
+        case .clickXY:
+            return seconds(timeoutMs, default: 15000 + min(max(delayMs ?? 0, 0), 15000))
+        case .wait:
+            // These two keep their own time; the rest is for a frame that hangs and for describing the page.
+            return seconds(timeoutMs, default: 10000) + 10
+        case .downloads:
+            return seconds(timeoutMs, default: 60000) + 10
+        default:
+            return nil
+        }
+    }
+
     public var requiredProtocol: Int {
         frame != nil || condition != nil || [.dialog, .upload, .downloads].contains(action) ? 2 : 1
     }
@@ -155,8 +178,10 @@ public struct AgentDownload: Codable, Equatable, Sendable {
     public var receivedBytes: Int64
     public var totalBytes: Int64?
     public var error: String?
+    /// The tab it began in, by its number now; nil when that tab is closed.
+    public var tab: Int?
 
-    public init(number: Int, name: String, state: State, path: String? = nil, url: String? = nil, receivedBytes: Int64 = 0, totalBytes: Int64? = nil, error: String? = nil) {
+    public init(number: Int, name: String, state: State, path: String? = nil, url: String? = nil, receivedBytes: Int64 = 0, totalBytes: Int64? = nil, error: String? = nil, tab: Int? = nil) {
         self.number = number
         self.name = name
         self.state = state
@@ -165,10 +190,11 @@ public struct AgentDownload: Codable, Equatable, Sendable {
         self.receivedBytes = receivedBytes
         self.totalBytes = totalBytes
         self.error = error
+        self.tab = tab
     }
 
     public var summary: String {
-        var text = "\(number)  \(state.rawValue)  \(path ?? name)"
+        var text = "\(number)  \(state.rawValue)  \(tab.map { "tab \($0)" } ?? "closed tab")  \(path ?? name)"
         if state == .running { text += "  \(receivedBytes)" + (totalBytes.map { " of \($0)" } ?? "") + " bytes" }
         return text + (error.map { "  \($0)" } ?? "")
     }
@@ -423,7 +449,7 @@ public enum AgentWireIO {
 
 public enum AgentIPCClient {
     /// 发送请求并等待响应。在主线程调用时会自动转动 RunLoop，避免同进程测试死锁。
-    public static func send(_ request: AgentRequest, to socketURL: URL, timeout: TimeInterval = 15) throws -> AgentResponse {
+    public static func send(_ request: AgentRequest, to socketURL: URL, timeout: TimeInterval = 20) throws -> AgentResponse {
         final class Box: @unchecked Sendable {
             private let lock = NSLock()
             private var stored: Result<AgentResponse, Error>?
@@ -619,11 +645,11 @@ public enum AgentSkillGuide {
     "$SF" agent eval "Test Space" 'return location.href;' --frame f1
     ```
 
-    `click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
+    `click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `click`, `fill` and `type` need an element that is visible, in a visible frame; the error names a hidden match. Only a file input may be hidden, because pages put their own button in front of it. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
 
     ## Dialogs
 
-    `alert`, `confirm`, `prompt` and the question before leaving a page stop the page until someone answers. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
+    `alert`, `confirm`, `prompt` and the question before a page with unsaved input is replaced by another one stop the page until someone answers. Closing a tab or window does not ask: `tab-close` discards unsaved input without notice. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
 
     ```sh
     "$SF" agent status "Test Space"
@@ -651,7 +677,7 @@ public enum AgentSkillGuide {
     "$SF" agent downloads "Test Space" 3 --wait
     ```
 
-    `downloads` lists number, state (`running`, `finished`, `failed`) and path. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
+    `downloads` lists number, state (`running`, `finished`, `failed`), tab and path. It covers all tabs of the environment, for `--wait` too; add `--tab N` when several tabs download, to see only what began in that tab. A link that opens a new tab downloads in the new one. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
 
     ## Waiting
 
@@ -677,7 +703,7 @@ public enum AgentSkillGuide {
     '
     ```
 
-    Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+    Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and is given up after 15 seconds (`--timeout-ms N`, at most 600000). Interrupting the command gives it up as well. Neither stops a script that already runs in the page. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
 
     Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
 

@@ -70,7 +70,11 @@ extension AgentPage {
                     let gone = try await answer(of: place, searching: places.count > 1) {
                         try await helper("safarier.gone(target)", ["target": target], in: place.frame, limit: 3)
                     }
-                    if gone == "false" { return .notYet("it is still there") }
+                    // What is left in a hidden frame is as good as gone.
+                    if gone == "false" {
+                        if let frame = place.frame, try await !isShown(frame) { continue }
+                        return .notYet("it is still there")
+                    }
                 }
                 return .met(Self.json(["gone": target]))
             } catch is AgentFrameGoneError {
@@ -105,8 +109,10 @@ extension AgentPage {
 
     /// A visible match in the named frame, or in any frame when none is named.
     private func find(_ target: String, frame requested: String?) async throws -> Found? {
-        func look(in frame: Place) async throws -> Found? {
-            try decode(Found?.self, try await helper("safarier.probe(target)", ["target": target], in: frame.frame, limit: 3))
+        func look(in place: Place) async throws -> Found? {
+            let found = try decode(Found?.self, try await helper("safarier.probe(target)", ["target": target], in: place.frame, limit: 3))
+            if found != nil, let frame = place.frame, try await !isShown(frame) { return nil }
+            return found
         }
         if requested != nil || Self.isReference(target) { return try await look(in: try await place(target, frame: requested)) }
         for place in try await allPlaces(target) {

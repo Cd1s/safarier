@@ -42,11 +42,11 @@ A snapshot covers the frames that can be seen, cross-origin ones included. Each 
 "$SF" agent eval "Test Space" 'return location.href;' --frame f1
 ```
 
-`click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
+`click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `click`, `fill` and `type` need an element that is visible, in a visible frame; the error names a hidden match. Only a file input may be hidden, because pages put their own button in front of it. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
 
 ## Dialogs
 
-`alert`, `confirm`, `prompt` and the question before leaving a page stop the page until someone answers. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
+`alert`, `confirm`, `prompt` and the question before a page with unsaved input is replaced by another one stop the page until someone answers. Closing a tab or window does not ask: `tab-close` discards unsaved input without notice. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
 
 ```sh
 "$SF" agent status "Test Space"
@@ -74,7 +74,7 @@ Read the message before you accept it: a `confirm` may delete or buy something. 
 "$SF" agent downloads "Test Space" 3 --wait
 ```
 
-`downloads` lists number, state (`running`, `finished`, `failed`) and path. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
+`downloads` lists number, state (`running`, `finished`, `failed`), tab and path. It covers all tabs of the environment, for `--wait` too; add `--tab N` when several tabs download, to see only what began in that tab. A link that opens a new tab downloads in the new one. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
 
 ## Waiting
 
@@ -100,7 +100,7 @@ One condition per command, with a limit of 10 seconds unless `--timeout-ms` (at 
 '
 ```
 
-Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and is given up after 15 seconds (`--timeout-ms N`, at most 600000). Interrupting the command gives it up as well. Neither stops a script that already runs in the page. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
 
 Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
 

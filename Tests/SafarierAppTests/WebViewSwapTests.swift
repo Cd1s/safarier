@@ -83,6 +83,37 @@ final class WebViewSwapTests: XCTestCase {
         try await waitForPage("Extension Page", in: tab)
     }
 
+    /// The time limit of a command and the tab of a download are about the tab, not about the web view it began with.
+    func testAgentTimeLimitAndDownloadsBelongToTheTab() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        try await makeSession()
+        session.downloads.directory = root
+        let site = try await serve("<title>Site</title><a id='file' download='note.txt' href='data:text/plain,note'>File</a>")
+        let bridge = try session.startAgentBridge()
+        let tab = session.openWindow(url: extensionURL)
+        try await waitForPage("Extension Page", in: tab)
+        _ = await bridge.handle(AgentRequest(action: .snapshot, tab: 1))
+        tab.openURL(site)
+        try await waitForPage("Site", in: tab)
+        session.openTab(in: tab, url: nil, background: true)
+
+        let endless = await bridge.handle(AgentRequest(action: .eval, tab: 1, script: "await new Promise(() => {});", timeoutMs: 500))
+        XCTAssertFalse(endless.ok)
+        XCTAssertTrue(endless.error?.contains("did not end within 0.5 seconds") == true, endless.error ?? "-")
+
+        let click = await bridge.handle(AgentRequest(action: .click, tab: 1, target: "#file"))
+        XCTAssertTrue(click.ok, click.error ?? "")
+        let ended = await bridge.handle(AgentRequest(action: .downloads, tab: 1, timeoutMs: 8000, waits: true))
+        XCTAssertEqual(ended.downloads?.map(\.tab), [1], ended.error ?? "")
+        // The tab goes back to an extension's page and is still the one the download began in.
+        tab.openURL(extensionURL)
+        try await waitForPage("Extension Page", in: tab)
+        let own = await bridge.handle(AgentRequest(action: .downloads, tab: 1))
+        XCTAssertEqual(own.downloads?.map(\.number), [1])
+        let other = await bridge.handle(AgentRequest(action: .downloads, tab: 2))
+        XCTAssertEqual(other.downloads?.count, 0)
+    }
+
     // MARK: - Questions
 
     /// The dialog of a page that left the tab would block the new page, and files meant for the old page must not reach the new one.
@@ -299,7 +330,9 @@ final class WebViewSwapTests: XCTestCase {
             let script = try workspace.importUserScript(code: userScript, sourceURL: nil, replacing: nil).record
             try workspace.enableUserScript(script.id, for: profile.id)
         }
-        let output = try WebViewConfigurationFactory(credentials: InMemoryCredentialStore(), extensionWorkspace: workspace)
+        // As the Runner does it: pop-ups of a proxied environment also need WebRTC to be off.
+        let privacy = RunnerMain.privacyAdapter(features: proxied ? [.disableWebRTC] : [], diagnostics: SPIDiagnostics())
+        let output = try WebViewConfigurationFactory(credentials: InMemoryCredentialStore(), privacy: privacy, extensionWorkspace: workspace)
             .make(profile: profile, proxy: proxied ? proxy : nil, processLanguages: [])
         let runtime = try XCTUnwrap(output.extensionRuntime as? WebExtensionRuntime)
         await runtime.waitUntilSettled()

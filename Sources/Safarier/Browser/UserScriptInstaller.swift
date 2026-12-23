@@ -37,7 +37,7 @@ extension BrowserSession {
             state.download = download
             self.downloads.track(download, options: DownloadsController.Options(
                 name: file.name, window: file.asksForLocation ? host?.window : nil, allowsRedirect: file.allowsRedirect, onEvent: onEvent
-            ))
+            ), from: host)
         }
         return { [weak self] in
             state.isCancelled = true

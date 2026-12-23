@@ -1949,11 +1949,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        session.downloads.track(download)
+        session.downloads.track(download, from: self)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        session.downloads.track(download)
+        session.downloads.track(download, from: self)
     }
 
     /// HTTP 基本 / 摘要认证：弹出用户名密码，只在本次会话里记住。

@@ -530,6 +530,34 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertNil(old.protocolVersion)
     }
 
+    func testActionsNeverTouchWhatIsHidden() throws {
+        let trap = "<button id='delete' onclick='document.title=\"hit\"'>Delete all</button>"
+        _ = try loadFixture("""
+        <button id="off" style="display:none" onclick="document.title='hit'">Off</button>
+        <button class="two" style="display:none">First</button><button class="two" onclick="this.textContent='Clicked'">Second</button>
+        \(frame(trap, style: "display:none"))\(frame(trap, style: "visibility:hidden"))\(frame(trap, style: "width:0;height:0;border:0"))
+        \(frame(frame(trap, style: "width:90px;height:50px"), style: "visibility:hidden;width:200px;height:90px"))
+        """)
+        let inFrames = try failure(AgentRequest(action: .click, target: "#delete"))
+        XCTAssertTrue(inFrames.contains("matches only what is hidden") && inFrames.contains("<button id=\"delete\"> \"Delete all\" in frame f1"), inFrames)
+        for name in ["f1", "f2", "f3", "f5"] {
+            let explicit = try failure(AgentRequest(action: .click, target: "#delete", frame: name))
+            XCTAssertTrue(explicit.contains("Frame \(name) is hidden"), explicit)
+            XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return document.title;", frame: name)).evalResultJSON, "\"\"")
+        }
+        for frame in [nil, "main"] {
+            let inMain = try failure(AgentRequest(action: .click, target: "#off", frame: frame))
+            XCTAssertTrue(inMain.contains("hidden") && inMain.contains("<button id=\"off\"> \"Off\""), inMain)
+        }
+        XCTAssertFalse(try AgentIPCClient.send(AgentRequest(action: .eval, script: "safarier.click('#off');"), to: workspace.agentSocketURL(for: profile.id)).ok)
+        XCTAssertEqual(try evaluate("return {title: document.title};")["title"] as? String, "Agent Fixture")
+        _ = try failure(AgentRequest(action: .wait, target: "#delete", timeoutMs: 100))
+        _ = try send(AgentRequest(action: .wait, target: "#delete", timeoutMs: 1000, condition: "gone"))
+
+        _ = try send(AgentRequest(action: .click, target: ".two"))
+        _ = try send(AgentRequest(action: .wait, target: "Clicked", timeoutMs: 1000))
+    }
+
     func testFrameThatRunsNoScriptsDoesNotStopTheOthers() throws {
         _ = try loadFixture("<iframe sandbox srcdoc='<p>Static</p>' style='width:200px;height:60px'></iframe>" + frame("<button>Works</button>", style: "width:200px;height:60px"))
         let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
@@ -712,6 +740,33 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return 2;")).evalResultJSON, "2")
     }
 
+    func testAScriptThatNeverEndsIsGivenUp() throws {
+        _ = try loadFixture("<p>Page</p>")
+        let bridge = try XCTUnwrap(session.agentBridge)
+        let endless = "await new Promise(() => {});"
+        let given = try failure(AgentRequest(action: .eval, script: endless, timeoutMs: 300))
+        XCTAssertTrue(given.contains("did not end within 0.3 seconds"), given)
+        XCTAssertEqual(bridge.openRequests, 0)
+
+        // The client gives up long before the time limit of its request, as an interrupted command does.
+        XCTAssertThrowsError(try AgentIPCClient.send(
+            AgentRequest(action: .eval, script: endless, timeoutMs: 60000), to: workspace.agentSocketURL(for: profile.id), timeout: 0.7
+        ))
+        let deadline = Date().addingTimeInterval(5)
+        while bridge.openRequests > 0 && Date() < deadline { spin(0.05) }
+        XCTAssertEqual(bridge.openRequests, 0, "the app must notice that nobody waits")
+        XCTAssertEqual(try send(AgentRequest(action: .eval, script: "await safarier.wait(600); return 3;")).evalResultJSON, "3", "a waiting client is not taken for a lost one")
+    }
+
+    func testTimeLimitsFollowTheRequest() {
+        XCTAssertEqual(AgentRequest(action: .eval, script: "").timeLimit, 15)
+        XCTAssertEqual(AgentRequest(action: .eval, script: "", timeoutMs: 40000).timeLimit, 40)
+        XCTAssertEqual(AgentRequest(action: .type, value: String(repeating: "a", count: 100), delayMs: 1000).timeLimit, 115)
+        XCTAssertEqual(AgentRequest(action: .clickXY, delayMs: 15000).timeLimit, 30)
+        XCTAssertEqual(AgentRequest(action: .wait, timeoutMs: 60000).timeLimit, 70)
+        XCTAssertNil(AgentRequest(action: .status).timeLimit)
+    }
+
     func testDialogOfABackgroundTabIsFoundWithoutItsNumber() throws {
         let front = try XCTUnwrap(session.openControllers.first)
         let back = session.openTab(in: front, url: nil, background: true)
@@ -836,6 +891,35 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertFalse(failed.ok)
         XCTAssertEqual(failed.downloads?.first?.state, .failed)
         XCTAssertTrue(failed.error?.contains("b.txt") == true, failed.error ?? "")
+    }
+
+    func testDownloadsCanBeLimitedToATab() throws {
+        session.downloads.directory = tempRoot
+        let link = { (name: String) in "<a id='a' download='\(name).txt' href='data:application/octet-stream,\(name)'>Get</a>" }
+        _ = try loadFixture(link("one"))
+        let second = session.openTab(in: try XCTUnwrap(session.openControllers.first), url: nil, background: true)
+        second.webView.loadHTMLString("<title>Second</title>" + link("two"), baseURL: URL(string: "https://agent.safarier.invalid/"))
+        let deadline = Date().addingTimeInterval(8)
+        while second.webView.title != "Second" && Date() < deadline { spin(0.05) }
+
+        _ = try send(AgentRequest(action: .click, tab: 2, target: "#a"))
+        while session.downloads.items.first?.finished != true && Date() < deadline { spin(0.05) }
+        let other = try failure(AgentRequest(action: .downloads, tab: 1, timeoutMs: 300, waits: true))
+        XCTAssertTrue(other.contains("in tab 1"), other)
+        XCTAssertEqual(try send(AgentRequest(action: .downloads, tab: 1)).downloads, [])
+        XCTAssertTrue(try failure(AgentRequest(action: .downloads, tab: 1, download: 1)).contains("no download 1 in tab 1"))
+
+        _ = try send(AgentRequest(action: .click, tab: 1, target: "#a"))
+        let mine = try XCTUnwrap(try send(AgentRequest(action: .downloads, tab: 1, timeoutMs: 8000, waits: true)).downloads?.first)
+        XCTAssertEqual(mine.name, "one.txt")
+        XCTAssertEqual(mine.tab, 1)
+        XCTAssertTrue(mine.summary.contains("tab 1"), mine.summary)
+        let any = try XCTUnwrap(try send(AgentRequest(action: .downloads, timeoutMs: 8000, waits: true)).downloads?.first)
+        XCTAssertEqual(any.name, "two.txt", "without a tab the whole environment counts")
+        XCTAssertEqual(any.tab, 2)
+
+        second.window.close()
+        XCTAssertEqual(try send(AgentRequest(action: .downloads)).downloads?.map(\.tab), [nil, 1])
     }
 
     // MARK: - Waiting

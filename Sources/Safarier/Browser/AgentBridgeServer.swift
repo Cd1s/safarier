@@ -17,6 +17,8 @@ final class AgentBridgeServer {
     private let tabs = NSMapTable<BrowserWindowController, AgentTab>.weakToStrongObjects()
     /// Downloads whose end a wait has already told the agent.
     private var reportedDownloads: Set<Int> = []
+    /// Commands that are being worked on.
+    private(set) var openRequests = 0
     private let acceptQueue = DispatchQueue(label: "safarier.agent.accept", qos: .userInitiated)
 
     init(session: BrowserSession, socketURL: URL) {
@@ -170,7 +172,15 @@ final class AgentBridgeServer {
             Task { @MainActor [weak self] in
                 let response: AgentResponse
                 if let self {
-                    response = await self.handle(request)
+                    let work = Task { @MainActor in await self.handle(request) }
+                    // Nobody reads the answer of a command that was interrupted, so it need not go on.
+                    let watch = Task { @MainActor in
+                        while (try? await Task.sleep(nanoseconds: 250_000_000)) != nil, !Task.isCancelled {
+                            if Self.hasHungUp(clientFD) { return work.cancel() }
+                        }
+                    }
+                    response = await work.value
+                    watch.cancel()
                 } else {
                     response = AgentResponse(ok: false, error: L10n.text("会话已关闭"))
                 }
@@ -182,6 +192,12 @@ final class AgentBridgeServer {
         }
     }
 
+    /// The client ends its request with a half-close, which is not a hang-up.
+    nonisolated private static func hasHungUp(_ fd: Int32) -> Bool {
+        var entry = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        return poll(&entry, 1, 0) > 0 && entry.revents & Int16(POLLHUP) != 0
+    }
+
     nonisolated private static func writeResponse(_ response: AgentResponse, to fd: Int32) {
         guard var bytes = try? JSONEncoder().encode(response) else { return }
         bytes.append(0x0A)
@@ -191,7 +207,20 @@ final class AgentBridgeServer {
     // MARK: - 请求分发
 
     func handle(_ request: AgentRequest) async -> AgentResponse {
-        var response = await perform(request)
+        openRequests += 1
+        defer { openRequests -= 1 }
+        let work = Task { @MainActor in await self.perform(request) }
+        let clock = Task { @MainActor () -> Bool in
+            guard let limit = request.timeLimit, (try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))) != nil else { return false }
+            work.cancel()
+            return true
+        }
+        var response = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        clock.cancel()
+        if await clock.value, !response.ok, let limit = request.timeLimit {
+            response.error = "The command did not end within \(String(format: "%g", limit)) seconds and was given up. "
+                + "A script it started may still run in the page; look at the page before you go on"
+        }
         if response.dialog == nil, let controller = try? existingController(tab: request.tab) {
             response.dialog = controller.pageQuestions.first?.agentDialog
         }
@@ -221,7 +250,7 @@ final class AgentBridgeServer {
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                let place = try await page.place(target, frame: request.frame)
+                let place = try await page.actionPlace(target, frame: request.frame)
                 return try await act(page, "safarier.click(target)", ["target": target], in: place.frame, done: "clicked \(place.label)")
             case .fill:
                 guard let target = request.target, !target.isEmpty else {
@@ -230,7 +259,7 @@ final class AgentBridgeServer {
                 let value = request.value ?? ""
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                let place = try await page.place(target, frame: request.frame)
+                let place = try await page.actionPlace(target, frame: request.frame)
                 return try await act(page, "safarier.fill(target, value)", ["target": target, "value": value], in: place.frame, done: "filled \(place.label)")
             case .wait:
                 guard let condition = AgentWaitCondition(rawValue: request.condition ?? "visible") else {
@@ -247,7 +276,7 @@ final class AgentBridgeServer {
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                let place = try await page.place(target, frame: request.frame)
+                let place = try await page.actionPlace(target, frame: request.frame)
                 let summary = try await page.helper(
                     "safarier.type(target, value, delay)",
                     ["target": target, "value": request.value ?? "", "delay": request.delayMs ?? 30], in: place.frame
@@ -267,7 +296,7 @@ final class AgentBridgeServer {
                 guard let target = request.target, !target.isEmpty else { throw AgentPageError("Missing target") }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                let place = try await page.place(target, frame: request.frame)
+                let place = try await page.actionPlace(target, frame: request.frame)
                 let upload = try AgentUpload(paths: request.files ?? [], frame: place.frame)
                 guard controller.agentUpload == nil else { throw AgentPageError("Another upload is waiting in this tab") }
                 controller.agentUpload = upload
@@ -324,7 +353,7 @@ final class AgentBridgeServer {
                     return AgentResponse(ok: false, error: L10n.text("screenshot 缺少输出路径"))
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
-                try await takePNGScreenshot(of: controller.webView, to: URL(fileURLWithPath: outputPath))
+                try await takePNGScreenshot(of: page(of: controller), to: URL(fileURLWithPath: outputPath))
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
@@ -431,12 +460,20 @@ final class AgentBridgeServer {
     }
 
     private func handleDownloads(_ request: AgentRequest) async throws -> AgentResponse {
-        func all() -> [AgentDownload] { session.downloads.items.reversed().map { $0.agentDownload } }
+        // Held as an object: its number changes when a tab before it closes.
+        let tab = try request.tab.map { try existingController(tab: $0) }
+        /// With a tab only what began there, otherwise everything in the environment.
+        func all() -> [AgentDownload] {
+            let open = session.openControllers
+            return session.downloads.items.reversed().filter { tab == nil || $0.tab === tab }.map { item in
+                item.agentDownload(tab: open.firstIndex { $0 === item.tab }.map { $0 + 1 })
+            }
+        }
         func response(_ downloads: [AgentDownload]) -> AgentResponse {
             AgentResponse(ok: true, profileID: session.profile.id.uuidString, profileName: session.profile.name, downloads: downloads)
         }
         if let number = request.download, !all().contains(where: { $0.number == number }) {
-            throw AgentPageError("There is no download \(number)")
+            throw AgentPageError("There is no download \(number)" + (request.tab.map { " in tab \($0)" } ?? ""))
         }
         guard request.waits == true else {
             return response(all().filter { request.download == nil || $0.number == request.download })
@@ -466,7 +503,7 @@ final class AgentBridgeServer {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         let running = all().filter { $0.state == .running }
-        throw AgentPageError("No download ended within \(Int(limit)) ms. "
+        throw AgentPageError("No download ended within \(Int(limit)) ms" + (request.tab.map { " in tab \($0)" } ?? "") + ". "
             + (running.isEmpty ? "None is running" : "Still running: " + running.map(\.summary).joined(separator: "; ")))
     }
 
@@ -594,7 +631,7 @@ final class AgentBridgeServer {
     private func waitUntilLoaded(_ controller: BrowserWindowController, timeout: TimeInterval = 8) async {
         let deadline = Date().addingTimeInterval(timeout)
         try? await Task.sleep(nanoseconds: 50_000_000)
-        while controller.webView.isLoading && Date() < deadline && !controller.pageQuestions.contains(where: { $0.kind.blocksScripts }) {
+        while controller.webView.isLoading && Date() < deadline && !Task.isCancelled && !controller.pageQuestions.contains(where: { $0.kind.blocksScripts }) {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }
@@ -638,15 +675,13 @@ final class AgentBridgeServer {
         }
     }
 
-    private func takePNGScreenshot(of webView: WKWebView, to destinationURL: URL) async throws {
-        let image: NSImage = try await withCheckedThrowingContinuation { continuation in
-            webView.takeSnapshot(with: nil) { image, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if let image {
-                    continuation.resume(returning: image)
+    private func takePNGScreenshot(of page: AgentPage, to destinationURL: URL) async throws {
+        let image: NSImage = try await page.firstResult(limit: nil) { finish in
+            page.webView.takeSnapshot(with: nil) { image, error in
+                if let image {
+                    finish(.success(image))
                 } else {
-                    continuation.resume(throwing: NSError(domain: "SafarierAgent", code: 500, userInfo: [NSLocalizedDescriptionKey: L10n.text("截图返回为空")]))
+                    finish(.failure(error ?? AgentPageError(L10n.text("截图返回为空"))))
                 }
             }
         }
@@ -661,7 +696,7 @@ final class AgentBridgeServer {
 }
 
 private extension DownloadsController.Item {
-    var agentDownload: AgentDownload {
+    func agentDownload(tab: Int?) -> AgentDownload {
         let progress = download.progress
         return AgentDownload(
             number: number,
@@ -672,7 +707,8 @@ private extension DownloadsController.Item {
             url: (download.originalRequest?.url?.absoluteString).map { String($0.prefix(500)) },
             receivedBytes: progress.completedUnitCount,
             totalBytes: progress.totalUnitCount > 0 ? progress.totalUnitCount : nil,
-            error: failure
+            error: failure,
+            tab: tab
         )
     }
 }

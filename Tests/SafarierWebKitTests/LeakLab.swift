@@ -182,7 +182,7 @@ final class LeakLab {
     func settle(seconds: TimeInterval = 6, until tags: [String] = []) async {
         let start = Date()
         defer { print("DIAG| settle \(profile.proxyID == nil ? "direct" : "proxied") \(String(format: "%.1f", Date().timeIntervalSince(start))) missing \(tags.filter { !arrived($0) })") }
-        while Date().timeIntervalSince(start) < 60 {
+        while Date().timeIntervalSince(start) < 18 {
             try? await Task.sleep(nanoseconds: 200_000_000)
             if Date().timeIntervalSince(start) >= seconds, tags.allSatisfy({ arrived($0) }) { return }
         }
@@ -347,7 +347,8 @@ final class LeakBrowser: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     let webView: WKWebView
     /// false: certificate errors take the system's default path, as in the app.
     var trustsServer = true
-    private let window: NSWindow
+    let window: NSWindow
+    static var origin = NSPoint.zero
     private var outcome: String??
     private(set) var downloads: [WKDownload] = []
 
@@ -355,7 +356,7 @@ final class LeakBrowser: NSObject, WKNavigationDelegate, WKDownloadDelegate {
         let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         webView = WKWebView(frame: frame, configuration: configuration)
         // Media only loads eagerly in a view that is in a window.
-        window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(origin: Self.origin, size: frame.size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         super.init()
         window.contentView = webView

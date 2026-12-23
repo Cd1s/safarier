@@ -56,6 +56,8 @@ final class NodeLatencyBatchTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: state.path).isEmpty)
     }
 
+    func testAllRequestsAgain() async throws { for _ in 0..<3 { try await testAllRequestsReachTargetBeforeAnyCompleteUsingOneCore() } }
+
     func testFastSuccessStreamsBeforeTimeoutAndBadAuthenticationDoesNotFailPeers() async throws {
         let fixture = try HTTPSProxyFixture()
         defer { fixture.stop() }

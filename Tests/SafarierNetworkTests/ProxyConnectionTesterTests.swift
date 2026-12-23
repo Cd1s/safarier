@@ -254,7 +254,7 @@ class Proxy(socketserver.BaseRequestHandler):
                         data=source.recv(65536)
                         if not data:return
                         (upstream if source is s else s).sendall(data)
-        except (OSError,EOFError):pass
+        except (OSError,EOFError) as error:print("DIAG| fixture proxy",self.server.kind,repr(error),file=sys.stderr,flush=True)
 class Server(socketserver.ThreadingTCPServer):
     daemon_threads=True
     request_queue_size=512

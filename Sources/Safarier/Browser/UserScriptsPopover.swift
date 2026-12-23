@@ -21,7 +21,6 @@ final class UserScriptsPopoverController: NSViewController {
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var scriptSwitchMap: [ObjectIdentifier: SafarierUserScriptRecord] = [:]
     private var extensionSwitchMap: [ObjectIdentifier: SafarierExtensionRecord] = [:]
-    private var extensionButtonMap: [ObjectIdentifier: UUID] = [:]
 
     init(windowController: BrowserWindowController) {
         self.windowController = windowController
@@ -191,7 +190,6 @@ final class UserScriptsPopoverController: NSViewController {
         }
         scriptSwitchMap.removeAll()
         extensionSwitchMap.removeAll()
-        extensionButtonMap.removeAll()
 
         let scripts = (try? session.workspace.userScriptRecords()) ?? []
         let extensions = (try? session.workspace.extensionRecords()) ?? []
@@ -439,18 +437,7 @@ final class UserScriptsPopoverController: NSViewController {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        var controls: [NSView] = [textStack, spacer]
-        if loadState == .loaded {
-            let label = L10n.text("打开扩展")
-            let open = NSButton(image: NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: label) ?? NSImage(),
-                                target: self, action: #selector(openExtensionClicked(_:)))
-            open.isBordered = false
-            open.toolTip = label
-            open.setAccessibilityLabel(label)
-            extensionButtonMap[ObjectIdentifier(open)] = record.id
-            controls.append(open)
-        }
-        let row = NSStackView(views: controls + [toggle])
+        let row = NSStackView(views: [textStack, spacer, toggle])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
@@ -488,21 +475,18 @@ final class UserScriptsPopoverController: NSViewController {
     }
 
     @objc private func extensionSwitchToggled(_ sender: NSSwitch) {
-        guard let windowController, let session, let record = extensionSwitchMap[ObjectIdentifier(sender)] else { return }
-        if sender.state == .on {
-            // The switch shows the stored state, so it stays off until the user has agreed to the permissions.
-            rebuildContent()
-            windowController.confirmEnabling(record) { [weak self] text in
-                self?.statusBannerText = text
-                self?.rebuildContent()
-            }
+        guard let session, let record = extensionSwitchMap[ObjectIdentifier(sender)] else { return }
+        guard sender.state == .off else {
+            // Turning one on always asks first; the sheet belongs to the window because this panel may close meanwhile.
+            windowController?.confirmEnablingExtension(record)
             return
         }
         do {
             try session.workspace.disableExtension(record.id, for: session.profile.id)
             session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: session.workspace.root))
             if let runtime = session.extensionRuntime {
-                switch runtime.unload(record) {
+                let result = runtime.unload(record)
+                switch result {
                 case .unloaded, .notLoaded:
                     statusBannerText = L10n.text("已停用扩展「%@」。", record.name)
                 case .failed(let reason):
@@ -511,17 +495,12 @@ final class UserScriptsPopoverController: NSViewController {
             } else {
                 statusBannerText = L10n.text("已停用扩展「%@」，重启环境后生效。", record.name)
             }
+            session.refreshOpenUserScriptsPopovers()
+            rebuildContent()
         } catch {
             statusBannerText = L10n.text("更新扩展状态失败：%@", error.localizedDescription)
+            rebuildContent()
         }
-        rebuildContent()
-    }
-
-    @objc private func openExtensionClicked(_ sender: NSButton) {
-        guard let windowController, let id = extensionButtonMap[ObjectIdentifier(sender)] else { return }
-        // Shown again while open means close: the extension's popup takes this panel's place below the button.
-        windowController.showUserScriptsPopover(nil)
-        windowController.session.extensionHooks?.openExtension(id, for: windowController)
     }
 
     @objc private func importScriptClicked(_ sender: Any?) {

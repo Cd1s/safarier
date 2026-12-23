@@ -24,7 +24,7 @@ To uninstall an extension from all environments, click the trash button next to 
 
 Changes apply to running environments right away, wherever you make them; refresh open pages to run or remove an extension's content scripts. An extension you turn off, uninstall or that needs a new confirmation stops immediately. Startup tabs open once the enabled extensions have loaded, or after five seconds.
 
-The **Userscripts & Extensions** toolbar button lists the installed extensions; click the open button next to a running one to open its popup.
+Environments with at least one extension show an **Extensions** toolbar button; choose an extension there to open its popup.
 
 ## Safari extensions from the Mac App Store
 

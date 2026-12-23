@@ -64,6 +64,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private var reportPrinted = false
     private var didFinishLaunching = false
     private var pendingStartup: (urls: [URL], background: Bool)?
+    /// 启动页签要等扩展载入完成再打开（最多等 `extensionStartupTimeout` 秒），见 `start(urls:background:)`。
     private var waitedForExtensions = false
     static let extensionStartupTimeout: Double = 5
     /// 默认关闭：普通浏览时不向系统登记可远程检查的调试目标。「开发 → 允许检查网页元素」打开，
@@ -140,9 +141,10 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.startPageDetails = details
         super.init()
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
-        self.userScriptRuntime?.onOpenTab = { [weak self] url, active in
+        self.userScriptRuntime?.onOpenTab = { [weak self] url, active, source in
             guard let self else { return }
-            self.openTab(in: self.frontmostController, url: url, background: !active)
+            // A userscript acts for the page it runs in, not for the user.
+            self.openTab(in: self.frontmostController, url: url, background: !active, initiator: .content(source: source))
         }
         if #available(macOS 15.4, *), let runtime = self.extensionRuntime as? WebExtensionRuntime {
             self.extensionHooks = WebExtensionBridge(session: self, runtime: runtime)
@@ -221,16 +223,21 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         return loaded
     }
 
+    /// Runs after scripts or extensions changed: the toolbar button and the open panels show the new state.
     func refreshOpenUserScriptsPopovers() {
         for controller in controllers {
+            controller.updateExtensionsButton()
             controller.refreshUserScriptsPopoverIfShown()
         }
     }
 
     // MARK: - 窗口与标签
 
+    /// 谁让标签打开网址。本地网络拦截只信任浏览器自己的操作。
     enum NavigationInitiator {
+        /// 用户在浏览器里的操作：地址栏、历史、启动页签、Agent。
         case browser
+        /// 网页（⌘点按、中键点按链接开新标签）、油猴脚本或扩展；`source` 是发起它的网页地址，扩展为 nil。
         case content(source: URL?)
     }
 
@@ -254,9 +261,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 启动页签共用一个窗口，全部挂好后再统一选中第一项并决定前后台显示，避免中途切页和窗口闪烁。
     func start(urls: [URL], background: Bool = false) {
-        // Content scripts only reach pages opened after their extension has loaded, and what they send before the
-        // background script has registered its listeners is lost: wait for the enabled extensions, but not forever.
-        // The Agent socket waits too; once it answers, an Agent takes the startup tabs as open.
+        // 扩展的后台脚本还没注册好监听器时，起始页里的内容脚本发出的消息会丢失：等扩展载入，最多等这么久。
+        // Agent socket 也等到这之后：它一应答，Agent 就会把环境当作已经打开了启动页签。
+        // The runtime also exists without extensions (they can be enabled later): nothing to wait for then.
         if let runtime = extensionRuntime, !runtime.states.isEmpty, !waitedForExtensions {
             waitedForExtensions = true
             Self.runOnce(after: { await runtime.waitUntilSettled() }, timeout: Self.extensionStartupTimeout) { [weak self] in
@@ -264,7 +271,6 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             }
             return
         }
-        _ = try? startAgentBridge()
         let first = openWindow(url: urls.first, background: true)
         first.window.center()
         var anchor = first
@@ -276,6 +282,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             NSApp.activate(ignoringOtherApps: true)
             first.window.makeKeyAndOrderFront(nil)
         }
+        // 启动页签建好、选好之后再接受 Agent：它一应答，Agent 就会把环境当作已经打开。
+        _ = try? startAgentBridge()
     }
 
     /// Runner 入口在 `app.run()` 之前调这里：等 `applicationDidFinishLaunching` 完成再建窗并激活，
@@ -346,9 +354,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     @discardableResult
     func openTab(in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false, initiator: NavigationInitiator = .browser) -> BrowserWindowController {
         guard let host else {
-            let controller = openWindow(url: nil, configuration: popupConfiguration, background: background)
-            _ = controller.load(url, initiator: initiator)
-            return controller
+            return openWindow(url: url, configuration: popupConfiguration, background: background, initiator: initiator)
         }
         let controller = makeController(configuration: popupConfiguration, contentSize: host.window.contentLayoutRect.size)
         attachTab(controller, after: host)
@@ -487,8 +493,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     var openControllers: [BrowserWindowController] { controllers }
 
     func controllerClosed(_ controller: BrowserWindowController) {
-        extensionHooks?.tabClosed(controller)
         controllers.removeAll { $0 === controller }
+        extensionHooks?.tabClosed(controller)
     }
 
     private func registerExtensionController(_ controller: BrowserWindowController, activate: Bool) {

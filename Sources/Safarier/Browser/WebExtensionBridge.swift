@@ -10,8 +10,8 @@ protocol BrowserExtensionHooks: AnyObject {
     func tabClosed(_ tab: BrowserWindowController)
     func tabActivated(_ tab: BrowserWindowController)
     func tabChanged(_ tab: BrowserWindowController, url: Bool, title: Bool, loading: Bool)
-    /// Runs a loaded extension's toolbar action for this tab: its popup opens, or its click listener runs.
-    func openExtension(_ id: UUID, for tab: BrowserWindowController)
+    /// 工具栏扩展按钮：只有一个扩展时直接触发它的动作（有弹出面板就显示面板），多个时先弹菜单选。
+    func showExtensions(for tab: BrowserWindowController)
 }
 
 /// 把这个环境的标签页和窗口交给扩展。扩展只看得到本环境的标签；它要求新开的标签和窗口都由本会话创建，
@@ -51,7 +51,6 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
     /// 测试用：每次向扩展报告标签移动时调用（标签，原位置）。
     var onTabMoved: ((BrowserWindowController, Int) -> Void)?
     private weak var activeTab: ExtensionTab?
-    private var recentTabRequestTimes: [String: Date] = [:]
 
     init(session: BrowserSession, runtime: WebExtensionRuntime) {
         self.session = session
@@ -101,6 +100,10 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
     var controller: WKWebExtensionController { runtime.controller }
 
     private var openControllers: [BrowserWindowController] { session?.openControllers ?? [] }
+
+    var loadedContexts: [WKWebExtensionContext] {
+        Array(controller.extensionContexts).sorted { $0.webExtension.displayName ?? "" < $1.webExtension.displayName ?? "" }
+    }
 
     // MARK: - 标签与窗口的对应
 
@@ -449,8 +452,37 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         controller.didChangeTabProperties(properties, for: changed)
     }
 
-    func openExtension(_ id: UUID, for browser: BrowserWindowController) {
-        runtime.contexts[id]?.performAction(for: tab(for: browser))
+    func showExtensions(for browser: BrowserWindowController) {
+        let contexts = loadedContexts
+        if contexts.count == 1, let only = contexts.first {
+            only.performAction(for: tab(for: browser))
+            return
+        }
+        let menu = NSMenu()
+        if contexts.isEmpty {
+            let item = NSMenuItem(title: L10n.text("没有载入的扩展"), action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+        for context in contexts {
+            let action = context.action(for: tab(for: browser))
+            let name = context.webExtension.displayName ?? action?.label ?? ""
+            let badge = action?.badgeText ?? ""
+            let item = NSMenuItem(title: badge.isEmpty ? name : "\(name) (\(badge))", action: #selector(performExtensionAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = ExtensionMenuTarget(context: context, browser: browser)
+            item.image = action?.icon(for: NSSize(width: 16, height: 16)) ?? context.webExtension.icon(for: NSSize(width: 16, height: 16))
+            item.isEnabled = action?.isEnabled ?? true
+            menu.addItem(item)
+        }
+        guard let anchor = browser.extensionsButton else { return }
+        let below = anchor.isFlipped ? anchor.bounds.maxY + 4 : anchor.bounds.minY - 4
+        menu.popUp(positioning: nil, at: NSPoint(x: anchor.bounds.minX, y: below), in: anchor)
+    }
+
+    @objc private func performExtensionAction(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? ExtensionMenuTarget, let browser = target.browser else { return }
+        target.context.performAction(for: tab(for: browser))
     }
 
     // MARK: - WKWebExtensionControllerDelegate
@@ -481,17 +513,6 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         // 以目标窗口当前选中的标签为锚点：后台打开时 openTab 会把锚点保持为选中，不能是别的标签。
         let host = (configuration.window as? ExtensionWindow)?.selectedBrowser ?? activeTab?.browser
         guard let session else { return completionHandler(nil, Self.sessionClosed) }
-        // WebKit may replay the same background tabs.create request while a service worker is
-        // restarting. Collapse a duplicate for a short window so one logical action cannot
-        // create a burst of identical tabs.
-        let key = "\(ObjectIdentifier(extensionContext).hashValue)|\(ObjectIdentifier(host as AnyObject).hashValue)|\(configuration.url?.absoluteString ?? "")|\(configuration.shouldBeActive)"
-        let now = Date()
-        recentTabRequestTimes = recentTabRequestTimes.filter { now.timeIntervalSince($0.value) < 5 }
-        if let last = recentTabRequestTimes[key], now.timeIntervalSince(last) < 5 {
-            completionHandler(host.map { tab(for: $0) }, nil)
-            return
-        }
-        recentTabRequestTimes[key] = now
         let opened = session.openTab(in: host, url: configuration.url, background: !configuration.shouldBeActive, initiator: .content(source: nil))
         completionHandler(tab(for: opened), nil)
     }
@@ -601,6 +622,17 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
             return
         }
         alert.beginSheetModal(for: window) { completion($0 == .alertFirstButtonReturn) }
+    }
+}
+
+@available(macOS 15.4, *)
+private final class ExtensionMenuTarget: NSObject {
+    let context: WKWebExtensionContext
+    weak var browser: BrowserWindowController?
+
+    init(context: WKWebExtensionContext, browser: BrowserWindowController) {
+        self.context = context
+        self.browser = browser
     }
 }
 

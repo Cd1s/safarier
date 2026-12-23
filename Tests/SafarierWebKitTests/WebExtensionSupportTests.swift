@@ -215,14 +215,13 @@ final class WebExtensionSupportTests: XCTestCase {
     }
 
     /// An environment without extensions still gets a controller (see `testAttachWithoutEnabledRecordsKeepsControllerReadyForLaterInstall`),
-    /// but nothing else: no extension, no storage folder, and the same data store, processes and page scripts.
+    /// but nothing else: no extension, no storage folder, and the same data store and page scripts.
     func testAttachWithoutEnabledRecordsLeavesConfigurationUntouched() async throws {
         let profile = Profile(name: "empty", mode: .persistent)
         let configuration = WKWebViewConfiguration()
-        let store = configuration.websiteDataStore, pool = configuration.processPool
+        let store = configuration.websiteDataStore
         let mount = WebExtensionSupport.attach(profile: profile, workspace: workspace, to: configuration)
         XCTAssertTrue(configuration.websiteDataStore === store)
-        XCTAssertTrue(configuration.processPool === pool)
         XCTAssertTrue(configuration.userContentController.userScripts.isEmpty)
         guard #available(macOS 15.4, *) else { return XCTAssertNil(mount.runtime) }
         XCTAssertEqual(mount.state.name, "notRequested")

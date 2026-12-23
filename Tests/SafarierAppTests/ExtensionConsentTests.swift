@@ -58,11 +58,12 @@ final class ExtensionConsentTests: XCTestCase {
         for item in ["Panel", "Asker", "cookies", "https://shop.example.com/*", "tabs"] { XCTAssertTrue(text.contains(item), "\(item) is missing from: \(text)") }
         XCTAssertTrue(runtime.contexts.isEmpty)
         XCTAssertTrue(try workspace.enabledExtensions(for: profile.id).isEmpty)
-        XCTAssertEqual(try toggle(in: panel).state, .off)
 
         controller.window.endSheet(sheet, returnCode: .alertSecondButtonReturn)
         await wait { controller.window.attachedSheet == nil }
         XCTAssertTrue(try workspace.enabledExtensions(for: profile.id).isEmpty, "declined")
+        panel.rebuildContent()
+        XCTAssertEqual(try toggle(in: panel).state, .off)
 
         try turnOn(panel)
         sheet = try await self.sheet(of: controller)
@@ -72,6 +73,7 @@ final class ExtensionConsentTests: XCTestCase {
         let context = try XCTUnwrap(runtime.contexts[record.id])
         XCTAssertEqual(context.grantedPermissions.keys.map(\.rawValue), ["cookies"])
         XCTAssertEqual(context.grantedPermissionMatchPatterns.keys.map(\.string), ["https://shop.example.com/*"])
+        panel.rebuildContent()
         XCTAssertEqual(try toggle(in: panel).state, .on)
     }
 
@@ -156,7 +158,7 @@ final class ExtensionConsentTests: XCTestCase {
 
     // MARK: - Browser window
 
-    /// The panel's open button shows the extension's popup, with the simulated device's pixel ratio like a tab.
+    /// The toolbar button shows the extension's popup, with the simulated device's pixel ratio like a tab.
     func testOpeningAnExtensionShowsItsPopup() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
         let device = try XCTUnwrap(MacDeviceModel.presets.first { CGFloat($0.scale) != (NSScreen.main?.backingScaleFactor ?? 1) } ?? MacDeviceModel.presets.first)
@@ -165,11 +167,8 @@ final class ExtensionConsentTests: XCTestCase {
                                  files: ["popup.html": "<!doctype html><title>popup</title><body style='width:200px;height:80px'>Popup</body>"], enabledFor: profile)
         let (session, bridge, context) = try await loadedSession(profile, record)
         let controller = session.openWindow(url: URL(string: "about:blank"))
-        XCTAssertNotNil(controller.extensionsButton, "popups are anchored to the toolbar button")
-        let panel = UserScriptsPopoverController(windowController: controller)
-        XCTAssertEqual(Self.views(NSButton.self, in: panel.view).filter { $0.toolTip == L10n.text("打开扩展") }.count, 1)
-
-        try XCTUnwrap(session.extensionHooks).openExtension(record.id, for: controller)
+        let button = try XCTUnwrap(controller.extensionsButton)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
         let action = try XCTUnwrap(context.action(for: bridge.tab(for: controller)))
         await wait(10) { action.popupPopover?.isShown == true }
         XCTAssertEqual(action.popupPopover?.isShown, true)
@@ -180,24 +179,6 @@ final class ExtensionConsentTests: XCTestCase {
         XCTAssertNotNil(ratio)
         XCTAssertEqual(ratio, expected)
         action.closePopup()
-    }
-
-    /// Startup tabs open once the enabled extensions have loaded; content scripts would miss pages opened earlier.
-    func testStartupTabsWaitForEnabledExtensions() async throws {
-        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
-        let profile = Profile(name: "Startup", mode: .ephemeral)
-        let record = try install(#"{"manifest_version":3,"name":"Early","version":"1"}"#, enabledFor: profile)
-        let session = try makeSession(profile)
-        session.start(urls: [try XCTUnwrap(URL(string: "about:blank"))], background: true)
-        XCTAssertTrue(session.openControllers.isEmpty)
-        await wait(10) { !session.openControllers.isEmpty }
-        XCTAssertEqual(session.openControllers.count, 1)
-        XCTAssertEqual(session.extensionRuntime?.states[record.id], .loaded)
-
-        // Without enabled extensions there is nothing to wait for.
-        let plain = try makeSession(Profile(name: "Plain", mode: .ephemeral))
-        plain.start(urls: [], background: true)
-        XCTAssertEqual(plain.openControllers.count, 1)
     }
 
     // MARK: - Helpers

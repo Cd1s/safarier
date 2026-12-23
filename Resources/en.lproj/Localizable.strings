@@ -353,6 +353,7 @@
 "已删除 %@，并清除了它的网站数据" = "Deleted %@ and purged its website data";
 "已删除代理 %@" = "Deleted proxy %@";
 "已删除扩展 %@" = "Removed extension %@";
+"已加载扩展：%@" = "Extension loaded: %@";
 "已同步 safarier-browser Skill 到 Claude Code 与 Codex 的技能目录。重新加载 Agent 的技能列表后，即可操作环境、填表和截图。其他客户端可导入指南。\n\n遇到验证码或需要确认的步骤，可用 agent focus 切回窗口人工完成。" = "The safarier-browser Skill is now synced to the Claude Code and Codex skill folders. After reloading the agent's skill list, it can drive profiles, fill forms, and take screenshots. Other clients can import the guide.\n\nIf a CAPTCHA or confirmation step appears, use agent focus to switch back to the window and finish it by hand.";
 "已启动 %@，pid %d，日志 %@" = "Launched %@, pid %d, log %@";
 "已启用" = "Enabled";
@@ -360,6 +361,7 @@
 "已复制「%@」为「%@」（%@，SPI %@，不含网站数据）" = "Copied “%@” to “%@” (%@, SPI %@, no website data)";
 "已安装 Skill：%@" = "Installed Skill: %@";
 "已安装扩展 %@ %@（%@）" = "Installed extension %@ %@ (%@)";
+"已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。" = "Extension installed: %@. This WebKit version does not provide an extension runtime; the extension will be kept after the environment restarts.";
 "已完成" = "Completed";
 "已恢复默认收藏" = "Default favorites restored";
 "已更新 %@" = "Updated %@";
@@ -1031,6 +1033,7 @@
 "已在「%@」停用扩展 %@" = "Profile “%@”: disabled extension %@";
 "已在这个环境启用「%@」，重新启动这个环境后生效。" = "Enabled “%@” in this profile. It takes effect after the profile restarts.";
 "这个环境正在运行，重新启动后生效。" = "This profile is running; the change takes effect after it restarts.";
+"没有载入的扩展" = "No extensions loaded";
 "临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件" = "Network filtering rules (declarativeNetRequest) stay off in Temporary Private profiles, so no rule files remain on disk after closing";
 "「%@」没有完全载入：%@" = "“%@” did not fully load: %@";
 "有多个名为 %@ 的扩展，请改用 ID：\n%@" = "Several extensions are named %@. Use an ID instead:\n%@";
@@ -1051,7 +1054,6 @@
 "会从所有环境移除这个扩展。它在各环境里保存的数据，会在环境下次启动时清除。" = "The extension is removed from all profiles. The data it saved in each profile is deleted the next time that profile starts.";
 "已在运行中的「%@」生效，已打开的网页刷新后更新。" = "Applied to “%@”, which is running. Refresh open pages to update them.";
 "「%@」正在运行但没有同步，重新启动这个环境后生效：%@" = "“%@” is running but did not apply the change. It takes effect after the profile restarts: %@";
-"打开扩展" = "Open Extension";
 "油猴脚本和扩展默认关闭，按环境分别启用；扩展启用前会列出它申请的权限，数据和后台请求只属于这个环境。运行中的环境会自动同步，刷新网页即可生效。" = "Userscripts and extensions are off by default and enabled per profile. Before an extension is enabled, the permissions it requests are listed; its data and background requests belong to this profile only. Running profiles sync automatically; refresh pages to apply.";
 "允许「%@」打开「%@」吗？" = "Allow “%@” to open “%@”?";
 "要在「%@」中打开此链接吗？" = "Open this link in “%@”?";
@@ -1102,13 +1104,12 @@
 "已启用「%@」并热重载，刷新网页后生效。" = "Enabled “%@” and hot-reloaded. Refresh the page to apply.";
 "已停用「%@」并热重载，刷新网页后生效。" = "Disabled “%@” and hot-reloaded. Refresh the page to apply.";
 "更新油猴脚本状态失败：%@" = "Failed to update userscript state: %@";
-"扩展「%@」加载失败：%@" = "Extension “%@” failed to load: %@";
-"已启用并加载扩展「%@」。" = "Enabled and loaded extension “%@”.";
 "已停用扩展「%@」。" = "Disabled extension “%@”.";
-"已启用扩展「%@」，重启环境后生效。" = "Enabled extension “%@”. Restart the profile to apply.";
 "已停用扩展「%@」，重启环境后生效。" = "Disabled extension “%@”. Restart the profile to apply.";
 "更新扩展状态失败：%@" = "Failed to update extension state: %@";
 "已热重载 %lld 个油猴脚本并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and refreshed the page.";
+"扩展加载失败：%@（%@）" = "Failed to load extension: %@ (%@)";
+"扩展正在加载：%@" = "Loading extension: %@";
 "扩展与油猴脚本" = "Extensions & Userscripts";
 "还没有安装油猴脚本。可导入 .user.js 文件并按环境独立启停。" = "No userscripts installed. Import a .user.js file and toggle it per profile.";
 "导入油猴脚本…" = "Import Userscript…";
@@ -1124,7 +1125,6 @@
 "油猴脚本加载失败" = "Failed to Load Userscript";
 "更新油猴脚本状态失败" = "Failed to Update Userscript";
 "删除油猴脚本失败" = "Failed to Remove Userscript";
-"扩展加载失败" = "Failed to Load Extension";
 "更新扩展状态失败" = "Failed to Update Extension";
 "删除扩展失败" = "Failed to Remove Extension";
 "当前页匹配 %lld（待刷新）" = "%lld matched (refresh needed)";

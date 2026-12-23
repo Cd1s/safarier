@@ -16,7 +16,7 @@ Opening a local address yourself still works. This covers addresses you open fro
 
 Once a local page is open, it can make its own requests and follow links to other local addresses. Back, forward and reload also work, and local files are allowed.
 
-Websites and extensions cannot send a tab or pop-up window to a local address. A redirect from a page, `window.open`, or a `tabs.create` / `tabs.update` call is refused. Without this rule, a site could detect open ports from whether such a navigation loads or fails.
+Websites and extensions cannot send a tab or pop-up window to a local address. A redirect from a page, `window.open`, a userscript's `GM_openInTab` on a public page, or a `tabs.create` / `tabs.update` call is refused. Without this rule, a site could detect open ports from whether such a navigation loads or fails.
 
 ## Turning it off
 
@@ -31,4 +31,5 @@ The start page's privacy report lists **Local network blocking** when the rules 
   - With a remote proxy or a subscription node, the proxy resolves the name on its own side, so it cannot reach this Mac.
   - With a proxy running on this Mac, such as Clash, that proxy's own routing decides.
 - A public address that redirects to a local one is blocked, even when you opened it yourself. Sign-ins that return to an app on this Mac (an OAuth callback to `http://127.0.0.1:…`) need local network access allowed for that environment.
+- `GM_xmlhttpRequest` in userscripts is not covered: Safarier sends these requests itself, outside WebKit. Only enable userscripts you trust.
 - WebRTC is not covered. Environments with a proxy or node turn WebRTC off by default.

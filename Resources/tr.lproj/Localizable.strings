@@ -350,6 +350,7 @@
 "已删除 %@，并清除了它的网站数据" = "%@ silindi ve web sitesi verileri temizlendi";
 "已删除代理 %@" = "%@ proxy'si silindi";
 "已删除扩展 %@" = "%@ genişletmesi kaldırıldı";
+"已加载扩展：%@" = "Genişletme yüklendi: %@";
 "已同步 safarier-browser Skill 到 Claude Code 与 Codex 的技能目录。重新加载 Agent 的技能列表后，即可操作环境、填表和截图。其他客户端可导入指南。\n\n遇到验证码或需要确认的步骤，可用 agent focus 切回窗口人工完成。" = "safarier-browser Skill artık Claude Code ve Codex skill klasörleriyle eşitlendi. Ajanın skill listesini yeniledikten sonra profilleri yönetebilir, form doldurabilir ve ekran görüntüsü alabilir. Diğer istemciler kılavuzu içe aktarabilir.\n\nCAPTCHA veya onay adımı çıkarsa pencereye dönüp elle tamamlamak için ajan odağını kullanın.";
 "已启动 %@，pid %d，日志 %@" = "%@ başlatıldı, pid %d, günlük %@";
 "已启用" = "Etkin";
@@ -357,6 +358,7 @@
 "已复制「%@」为「%@」（%@，SPI %@，不含网站数据）" = "“%@” profili “%@” olarak kopyalandı (%@, SPI %@, site verisi yok)";
 "已安装 Skill：%@" = "Skill kuruldu: %@";
 "已安装扩展 %@ %@（%@）" = "%@ %@ genişletmesi kuruldu (%@)";
+"已安装扩展：%@；当前 WebKit 不提供扩展运行时，重启环境后仍会保留。" = "Genişletme kuruldu: %@. Bu WebKit sürümü genişletme çalışma zamanı sunmuyor; ortam yeniden başlatıldıktan sonra genişletme korunacaktır.";
 "已完成" = "Tamamlandı";
 "已恢复默认收藏" = "Varsayılan favoriler geri yüklendi";
 "已更新 %@" = "%@ güncellendi";
@@ -645,7 +647,6 @@
 "已在「%@」停用扩展 %@" = "“%@” profili: %@ genişletmesi devre dışı bırakıldı";
 "已在运行中的「%@」生效，已打开的网页刷新后更新。" = "Çalışan “%@” profiline uygulandı. Açık sayfaları yenileyin.";
 "「%@」正在运行但没有同步，重新启动这个环境后生效：%@" = "“%@” çalışıyor ancak değişikliği uygulamadı. Profil yeniden başlatıldıktan sonra geçerli olur: %@";
-"打开扩展" = "Genişletmeyi Aç";
 "油猴脚本和扩展默认关闭，按环境分别启用；扩展启用前会列出它申请的权限，数据和后台请求只属于这个环境。运行中的环境会自动同步，刷新网页即可生效。" = "Betikler ve genişletmeler varsayılan olarak kapalıdır ve profil bazında etkinleştirilir. Bir genişletme etkinleştirilmeden önce istediği izinler listelenir; verileri ve arka plan istekleri yalnızca bu profile aittir. Çalışan profiller otomatik eşitlenir; sayfaları yenileyin.";
 "安装扩展" = "Genişletme Yükle";
 "安装扩展…" = "Genişletme Yükle…";
@@ -658,11 +659,8 @@
 "删除扩展失败" = "Genişletme Silinemedi";
 "更新扩展状态失败" = "Genişletme Güncellenemedi";
 "更新扩展状态失败：%@" = "Genişletme güncellenemedi: %@";
-"已启用并加载扩展「%@」。" = "“%@” genişletmesi etkinleştirildi ve yüklendi.";
-"已启用扩展「%@」，重启环境后生效。" = "“%@” genişletmesi etkinleştirildi. Uygulamak için profili yeniden başlatın.";
 "已停用扩展「%@」。" = "“%@” genişletmesi devre dışı bırakıldı.";
 "已停用扩展「%@」，重启环境后生效。" = "“%@” genişletmesi devre dışı bırakıldı. Uygulamak için profili yeniden başlatın.";
-"扩展「%@」加载失败：%@" = "“%@” genişletmesi yüklenemedi: %@";
 "当前环境已启用" = "Bu profilde etkin";
 "当前环境未启用" = "Bu profilde kapalı";
 "油猴脚本与扩展" = "Betikler ve Genişletmeler";

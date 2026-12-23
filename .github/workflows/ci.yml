@@ -73,6 +73,12 @@ jobs:
       - name: Build
         run: swift build --build-tests
 
+      # testProxyOutageDoesNotFallBackToDirect needs a server that is neither on a loopback nor on a private address,
+      # which WebKit never sends through a proxy. Runners have none, and without it the test is skipped. 198.51.100.0/24
+      # is reserved for documentation.
+      - name: Add a public-looking local address
+        run: sudo ifconfig lo0 alias 198.51.100.1 netmask 255.255.255.255
+
       # Canvas 噪声检测要求未开噪声时两次渲染逐像素一致，只在实体 Mac 的 GPU 上成立；
       # 运行器是虚拟机（半虚拟化显卡），两次渲染本身就不一致，所以只在这里跳过这一项，发版前仍在实体机上跑。
       - name: Test
@@ -87,11 +93,13 @@ jobs:
             live-agent-behavior) args+=(--filter "$SLOW_APP_SUITES") ;;
             rest) args+=(--skip "$LIBRARIES" --skip "$SLOW_APP_SUITES") ;;
           esac
-          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}"
+          set -o pipefail
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
 
-      # A Swift trap ends the whole test process with only "unexpected signal code 5" in the log.
-      - name: Crash backtraces
+      # A trap ends the whole test process with only "unexpected signal code 5" in the log, and the runner writes no crash
+      # report. In that case, run the suite that died once more under lldb and print the stack.
+      - name: Crash backtrace
         if: failure()
         run: |
-          sleep 10  # ReportCrash writes the report a few seconds after the process dies
-          python3 scripts/ci-crash-summary.py
+          [ -f "$RUNNER_TEMP/test.log" ] || exit 0  # the build failed
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" python3 scripts/ci-crash-summary.py "$RUNNER_TEMP/test.log"

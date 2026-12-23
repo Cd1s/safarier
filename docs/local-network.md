@@ -25,7 +25,7 @@ Safarier sends `GM_xmlhttpRequest` requests itself, outside WebKit, so the conte
 A userscript that talks to a tool on this Mac or in the network, such as aria2, still works when both are true:
 
 1. The script names the address in its header, for example `// @connect 127.0.0.1`. `@connect *` is not enough.
-2. You allow that script to contact that address in this environment. Safarier asks the first time and remembers **Always Allow** and **Deny**. To take a decision back, click the network button next to the script in the **Userscripts & Extensions** panel.
+2. You allow that script to contact that address in this environment. The answer covers one scheme, host and port: allowing `http://127.0.0.1:6800` does not open any other port. Safarier asks the first time and remembers **Always Allow** and **Deny**. To take a decision back, click the network button next to the script in the **Userscripts & Extensions** panel.
 
 An environment that allows local network access skips the second step. A script on a local page can always contact that page's own address with the same port.
 

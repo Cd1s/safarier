@@ -840,8 +840,9 @@ public final class UserScriptRuntime: NSObject {
         case .allow: break
         case .refuse(let reason): throw reason
         case .ask:
-            let isAllowed = await askUser(about: host, isLocal: isLocal, for: active)
-            guard isAllowed || active.isCancelled else { throw UserScriptRequestPolicy.Refusal.notConnectable(host) }
+            let key = UserScriptRequestPolicy.decisionKey(origin, resolvesToLocal: isLocal)
+            let isAllowed = await askUser(about: key, isLocal: isLocal, for: active)
+            guard isAllowed || active.isCancelled else { throw UserScriptRequestPolicy.Refusal.notConnectable(key) }
         }
         guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
         if isLocal || origin == active.page { active.localHosts.insert(origin) }

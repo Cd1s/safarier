@@ -3,7 +3,6 @@
 " 副本 %lld" = " kopya %lld";
 " 副本" = " kopya";
 "%@ %@ — %@" = "%@ %@ — %@";
-"%@ %@:%lld（DNS/WebRTC 泄漏见 M0-3、M0-4）" = "%@ %@:%lld (DNS/WebRTC sızıntıları için bkz. M0-3, M0-4)";
 "%@ pt（Retina %lld×%lld px）" = "%@ pt (Retina %lld×%lld px)";
 "%@ · Fail-Closed 零泄漏保护已启用" = "%@ · Fail-closed sıfır sızıntı koruması etkin";
 "%@ · Fail-Closed 零泄漏保护待命" = "%@ · Fail-closed sıfır sızıntı koruması beklemede";
@@ -661,6 +660,10 @@
 "网络" = "Ağ";
 "网络连接中断" = "Ağ bağlantısı kesildi";
 "网页看到的" = "Web Sitelerinin Gördüğü";
+"有会绕过代理的功能没能关掉，环境没有启动：%@" = "Proxy'yi atlayan bir özellik kapatılamadığı için ortam başlatılmadı: %@";
+"这些功能会绕过代理，但没能关掉：%@" = "Bu özellikler proxy'yi atlıyor ve kapatılamadı: %@";
+"已关闭会绕过代理的功能：%@" = "Proxy'yi atlayan özellikler kapatıldı: %@";
+"本机引擎没有：%@" = "Bu motorda yok: %@";
 "脚本执行失败：%@" = "Betik başarısız: %@";
 "自定义 sing-box" = "Özel sing-box";
 "自定义" = "Özel";

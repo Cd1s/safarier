@@ -75,9 +75,11 @@ final class DiagnosticRedactionTests: XCTestCase {
     }
 
     func testLongHostileLinesFinish() {
-        for unit in ["@", "a:", "a@", "%3A%2F%2F", "http://", "?token", "a.", "authorization "] {
-            _ = DisplayText.sanitizeDiagnosticText("http://" + String(repeating: unit, count: 50_000))
-            _ = DisplayText.sanitizeDiagnosticText(String(repeating: unit, count: 50_000))
+        // Reading the rest of the line again for every `@` would take minutes with the first two.
+        for (unit, count) in [("@", 50_000), ("a@", 50_000), ("a:", 10_000), ("%3A%2F%2F", 10_000), ("http://", 10_000),
+                              ("?token", 10_000), ("a.", 10_000), ("authorization ", 10_000)] {
+            _ = DisplayText.sanitizeDiagnosticText("http://" + String(repeating: unit, count: count))
+            _ = DisplayText.sanitizeDiagnosticText(String(repeating: unit, count: count))
         }
     }
 

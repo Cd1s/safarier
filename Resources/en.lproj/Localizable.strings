@@ -1210,7 +1210,9 @@
 "代理列表，每行一条" = "Proxy list, one per line";
 "按 ⌘↩ 导入" = "Press ⌘↩ to import";
 "钥匙串访问失败：%@" = "Keychain access failed: %@";
-"%@ 另外，刚写入钥匙串的 %lld 条密码未能删除，请在“钥匙串访问”中搜索 app.safarier.proxy 手动清理。" = "%@ In addition, %lld passwords just written to the keychain could not be removed. Search for app.safarier.proxy in Keychain Access and delete them.";
+"服务器或用户名已更换，请重新填写密码。" = "The server or username has changed. Enter the password again.";
+"服务器已更换，原来的用户名和密码已清除。" = "The server has changed. The previous username and password were cleared.";
+"刚写入钥匙串的 %lld 条密码未能删除。请在“钥匙串访问”中搜索 app.safarier.proxy，删除这些账户：%@" = "%lld passwords just written to the keychain could not be removed. Search for app.safarier.proxy in Keychain Access and delete these accounts: %@";
 "无认证代理不会访问钥匙串；同名项会自动追加序号。" = "Proxies without authentication never touch Keychain; duplicate names are numbered automatically.";
 "导入 %lld 条代理" = "Import %lld Proxies";
 "选择包含代理列表的文本文件（最大 %lld MB）" = "Choose a text file containing proxy entries (max %lld MB)";

@@ -67,6 +67,7 @@
 "AI Agent 接入…" = "Подключение AI-агента…";
 "Agent 消息超过 8 MiB 限制" = "Сообщение агента превышает лимит 8 МиБ";
 "Agent 请求执行失败" = "Ошибка выполнения запроса агента";
+"agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。" = "agent dialog показывает диалог страницы (alert, confirm, prompt, уход со страницы) или отвечает на него. Разрешения, вход и открытие других приложений подтверждаете только вы.";
 "agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。" = "agent click/fill/type/wait/eval принимают --frame NAME: действие во встроенном фрейме из снимка (например, f1; main — основной фрейм).";
 "这个环境仍在运行旧版 Safarier，不支持此命令；请关闭环境后重新打开。" = "Это окружение всё ещё работает на старой версии Safarier, которая не поддерживает эту команду. Закройте окружение и откройте его снова.";
 "Agent 返回了空响应" = "Агент вернул пустой ответ";
@@ -158,6 +159,11 @@
 "不允许" = "Запретить";
 "不再询问（直接关闭）" = "Больше не спрашивать (закрывать сразу)";
 "不再显示此网页的对话框" = "Больше не показывать диалоги этой страницы";
+"网页要求选择文件。" = "Страница просит выбрать файл.";
+"留在此网页" = "Остаться на странице";
+"离开网页" = "Покинуть страницу";
+"你在此网页中所做的更改可能不会保存。" = "Внесённые на этой странице изменения могут не сохраниться.";
+"要离开此网页吗？" = "Покинуть эту страницу?";
 "不安全" = "Не защищено";
 "不支持的扩展 manifest 版本：%@。" = "Неподдерживаемая версия manifest расширения: %@.";
 "不支持的节点协议：%@。" = "Неподдерживаемый протокол узла: %@.";
@@ -520,7 +526,7 @@
 "未保存的修改" = "Несохранённые изменения";
 "未启用" = "Отключено";
 "未找到" = "Не найдено";
-"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、tab-list、tab-new、tab-close）" = "Неизвестная подкоманда agent: %@ (доступно: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, tab-list, tab-new, tab-close)";
+"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、tab-list、tab-new、tab-close）" = "Неизвестная подкоманда agent: %@ (доступно: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, tab-list, tab-new, tab-close)";
 "未知" = "Неизвестно";
 "未知原因" = "Неизвестная причина";
 "未知命令：%@\n%@" = "Неизвестная команда: %@\n%@";

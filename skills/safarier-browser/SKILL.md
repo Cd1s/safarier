@@ -44,6 +44,20 @@ A snapshot covers the frames that can be seen, cross-origin ones included. Each 
 
 `click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
 
+## Dialogs
+
+`alert`, `confirm`, `prompt` and the question before leaving a page stop the page until someone answers. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
+
+```sh
+"$SF" agent status "Test Space"
+"$SF" agent dialog "Test Space"
+"$SF" agent dialog "Test Space" accept
+"$SF" agent dialog "Test Space" accept "text for a prompt"
+"$SF" agent dialog "Test Space" dismiss
+```
+
+Read the message before you accept it: a `confirm` may delete or buy something. Requests for the camera or microphone, logins, file choosers and links to other apps are reported too, but only the user can accept them (`focus`); you can dismiss them.
+
 ## Batch execution
 
 ```sh

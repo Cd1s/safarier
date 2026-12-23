@@ -21,6 +21,7 @@ public enum AgentCommandAction: String, Codable, Equatable, Sendable {
     case tabClose
     case reloadScripts
     case reloadExtensions
+    case dialog
 }
 
 public struct AgentRequest: Codable, Equatable, Sendable {
@@ -38,6 +39,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     public var timeoutMs: Double?
     /// Name of an embedded frame from a snapshot (`f2`), or `main`.
     public var frame: String?
+    /// For `dialog`: `accept` or `dismiss`; without it the open dialog is only reported. `value` is the text for a prompt.
+    public var answer: String?
 
     public init(
         action: AgentCommandAction,
@@ -52,7 +55,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         y: Double? = nil,
         delayMs: Double? = nil,
         timeoutMs: Double? = nil,
-        frame: String? = nil
+        frame: String? = nil,
+        answer: String? = nil
     ) {
         self.action = action
         self.tab = tab
@@ -67,6 +71,7 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         self.delayMs = delayMs
         self.timeoutMs = timeoutMs
         self.frame = frame
+        self.answer = answer
     }
 }
 
@@ -74,11 +79,11 @@ public struct AgentRequest: Codable, Equatable, Sendable {
 /// Unknown response fields are ignored on both sides, but an old app would also ignore a request field it does not know, and
 /// then act on the wrong element. So a request that needs something newer is only sent after a look at the app's version.
 extension AgentRequest {
-    /// 1: apps that do not report a version. 2: frames.
+    /// 1: apps that do not report a version. 2: frames, dialogs.
     public static let currentProtocol = 2
 
     public var requiredProtocol: Int {
-        frame != nil ? 2 : 1
+        frame != nil || action == .dialog ? 2 : 1
     }
 
     /// The name of the action, if that is what makes a request unreadable.
@@ -89,17 +94,44 @@ extension AgentRequest {
     }
 }
 
+/// A question that is open over a tab.
+public struct AgentDialog: Codable, Equatable, Sendable {
+    /// `alert`, `confirm`, `prompt`, `beforeunload`, `file`, `permission`, `login` or `externalApp`.
+    public var kind: String
+    public var message: String
+    public var host: String?
+    public var defaultText: String?
+    /// Only the person at the computer may accept it; an agent can dismiss it.
+    public var needsPerson: Bool
+
+    public init(kind: String, message: String, host: String? = nil, defaultText: String? = nil, needsPerson: Bool = false) {
+        self.kind = kind
+        self.message = message
+        self.host = host
+        self.defaultText = defaultText
+        self.needsPerson = needsPerson
+    }
+
+    /// One line for a person or an agent to read.
+    public var summary: String {
+        "\(kind)\(host.flatMap { $0.isEmpty ? nil : " from \($0)" } ?? ""): \"\(message)\"" + (defaultText.map { " default=\"\($0)\"" } ?? "")
+            + (needsPerson ? " (for the person: use agent focus, or dismiss it)" : "")
+    }
+}
+
 public struct AgentTabInfo: Codable, Equatable, Sendable {
     public var index: Int
     public var title: String
     public var url: String
     public var isActive: Bool
+    public var dialog: AgentDialog?
 
-    public init(index: Int, title: String, url: String, isActive: Bool) {
+    public init(index: Int, title: String, url: String, isActive: Bool, dialog: AgentDialog? = nil) {
         self.index = index
         self.title = title
         self.url = url
         self.isActive = isActive
+        self.dialog = dialog
     }
 }
 
@@ -185,6 +217,8 @@ public struct AgentResponse: Codable, Equatable, Sendable {
     public var screenshotPath: String?
     /// Reported with the tab list.
     public var protocolVersion: Int?
+    /// A dialog that is open over the tab the request was for.
+    public var dialog: AgentDialog?
 
     public init(
         ok: Bool,
@@ -196,7 +230,8 @@ public struct AgentResponse: Codable, Equatable, Sendable {
         snapshot: AgentSnapshotPayload? = nil,
         evalResultJSON: String? = nil,
         screenshotPath: String? = nil,
-        protocolVersion: Int? = nil
+        protocolVersion: Int? = nil,
+        dialog: AgentDialog? = nil
     ) {
         self.ok = ok
         self.profileID = profileID
@@ -208,6 +243,7 @@ public struct AgentResponse: Codable, Equatable, Sendable {
         self.evalResultJSON = evalResultJSON
         self.screenshotPath = screenshotPath
         self.protocolVersion = protocolVersion
+        self.dialog = dialog
     }
 }
 
@@ -492,6 +528,20 @@ public enum AgentSkillGuide {
     ```
 
     `click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
+
+    ## Dialogs
+
+    `alert`, `confirm`, `prompt` and the question before leaving a page stop the page until someone answers. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
+
+    ```sh
+    "$SF" agent status "Test Space"
+    "$SF" agent dialog "Test Space"
+    "$SF" agent dialog "Test Space" accept
+    "$SF" agent dialog "Test Space" accept "text for a prompt"
+    "$SF" agent dialog "Test Space" dismiss
+    ```
+
+    Read the message before you accept it: a `confirm` may delete or buy something. Requests for the camera or microphone, logins, file choosers and links to other apps are reported too, but only the user can accept them (`focus`); you can dismiss them.
 
     ## Batch execution
 

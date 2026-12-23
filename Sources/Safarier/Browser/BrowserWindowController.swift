@@ -40,6 +40,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private(set) var pagePrompts = PagePrompts()
     /// The page's `alert`, `confirm`, `prompt`, permission or login question that is on screen.
     private(set) var pageDialog: NSAlert?
+    /// Everything on this tab that waits for an answer, oldest first; only the first one is on screen.
+    private(set) var pageQuestions: [PageQuestion] = []
     private var downloadsPopover: NSPopover?
     private var privacyReportPopover: NSPopover?
     /// 后台恢复标签尚未加载时的待载入网址：切换激活或刷新时才真正触发 webView.load。
@@ -1481,7 +1483,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         guard !pagePrompts.dialogsBlocked else { return completionHandler() }
         let alert = pageAlert(frame, message)
         alert.addButton(withTitle: L10n.text("好"))
-        presentScriptDialog(alert) { _ in completionHandler() }
+        presentScriptDialog(alert, question(.alert, alert, frame, message)) { _ in completionHandler() }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
@@ -1489,7 +1491,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let alert = pageAlert(frame, message)
         alert.addButton(withTitle: L10n.text("好"))
         alert.addButton(withTitle: L10n.text("取消"))
-        presentScriptDialog(alert) { completionHandler($0 == .alertFirstButtonReturn) }
+        presentScriptDialog(alert, question(.confirm, alert, frame, message)) { completionHandler($0 == .alertFirstButtonReturn) }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
@@ -1501,7 +1503,35 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         alert.addButton(withTitle: L10n.text("好"))
         alert.addButton(withTitle: L10n.text("取消"))
         alert.window.initialFirstResponder = input
-        presentScriptDialog(alert) { completionHandler($0 == .alertFirstButtonReturn ? input.stringValue : nil) }
+        presentScriptDialog(alert, question(.prompt, alert, frame, prompt, input: input)) { completionHandler($0 == .alertFirstButtonReturn ? input.stringValue : nil) }
+    }
+
+    /// Leaving a page with unsaved input. Without this method WebKit leaves without asking; Safari asks, in its own words.
+    @objc(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:)
+    func webViewRunBeforeUnload(_ webView: WKWebView, message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        guard !pagePrompts.dialogsBlocked else { return completionHandler(true) }
+        let alert = NSAlert()
+        alert.messageText = L10n.text("要离开此网页吗？")
+        alert.informativeText = L10n.text("你在此网页中所做的更改可能不会保存。")
+        alert.addButton(withTitle: L10n.text("离开网页"))
+        alert.addButton(withTitle: L10n.text("留在此网页"))
+        presentScriptDialog(alert, question(.beforeunload, alert, frame, alert.messageText + " " + alert.informativeText)) { [weak self] response in
+            let leaves = response == .alertFirstButtonReturn
+            if !leaves {
+                // The load ends here without a callback: its trust and its address must not stay behind.
+                self?.pendingLoad = nil
+                self?.pendingNavigationURL = nil
+            }
+            completionHandler(leaves)
+        }
+    }
+
+    /// The same sheet for an agent: the page's full text, and the buttons as accept and dismiss.
+    private func question(_ kind: PageQuestion.Kind, _ alert: NSAlert, _ frame: WKFrameInfo? = nil, _ message: String? = nil, input: NSTextField? = nil) -> PageQuestion {
+        PageQuestion(kind: kind, message: message ?? alert.messageText, host: frame?.securityOrigin.host, defaultText: input?.stringValue) { [weak self] accept, text in
+            if accept, let text { input?.stringValue = text }
+            self?.window.endSheet(alert.window, returnCode: accept ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+        }
     }
 
     private func pageAlert(_ frame: WKFrameInfo, _ message: String) -> NSAlert {
@@ -1513,21 +1543,23 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     /// From the second dialog in a row on, the user can stop the page from showing more.
-    private func presentScriptDialog(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+    private func presentScriptDialog(_ alert: NSAlert, _ question: PageQuestion, completion: @escaping (NSApplication.ModalResponse) -> Void) {
         pagePrompts.dialogShown()
         if pagePrompts.offersToBlockDialogs {
             alert.showsSuppressionButton = true
             alert.suppressionButton?.title = L10n.text("不再显示此网页的对话框")
         }
-        presentPageDialog(alert) { [weak self] response in
+        presentPageDialog(alert, question) { [weak self] response in
             if alert.suppressionButton?.state == .on { self?.pagePrompts.blockDialogs() }
             completion(response)
         }
     }
 
-    private func presentPageDialog(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+    private func presentPageDialog(_ alert: NSAlert, _ question: PageQuestion, completion: @escaping (NSApplication.ModalResponse) -> Void) {
         pageDialog = alert
+        pageQuestions.append(question)
         alert.beginSheetModal(for: window) { [weak self] response in
+            self?.pageQuestions.removeAll { $0 === question }
             if self?.pageDialog === alert { self?.pageDialog = nil }
             completion(response)
         }
@@ -1539,7 +1571,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories
         panel.canChooseFiles = true
-        panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+        let question = PageQuestion(kind: .file, message: L10n.text("网页要求选择文件。"), host: frame.securityOrigin.host) { _, _ in panel.cancel(nil) }
+        pageQuestions.append(question)
+        panel.beginSheetModal(for: window) { [weak self] response in
+            self?.pageQuestions.removeAll { $0 === question }
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
     }
 
     /// 摄像头 / 麦克风：和 Safari 一样每次询问。
@@ -1557,7 +1594,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let requester = frameHost.isEmpty ? origin.host : frameHost
         let pageHost = committedURL?.host ?? ""
         let alert = Self.makeMediaCaptureAlert(requester: requester, page: frame.isMainFrame ? nil : pageHost, device: what)
-        presentPageDialog(alert) { [weak self] response in
+        presentPageDialog(alert, question(.permission, alert, frame)) { [weak self] response in
             let allowed = response == .alertFirstButtonReturn
             if !allowed { self?.pagePrompts.refuse(.mediaCapture) }
             decisionHandler(allowed ? .grant : .deny)
@@ -1730,7 +1767,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         alert.addButton(withTitle: L10n.text("登录"))
         alert.addButton(withTitle: L10n.text("取消"))
         alert.window.initialFirstResponder = user
-        presentPageDialog(alert) { [weak self] response in
+        presentPageDialog(alert, question(.login, alert)) { [weak self] response in
             guard response == .alertFirstButtonReturn else {
                 self?.pagePrompts.refuse(.login)
                 completionHandler(.cancelAuthenticationChallenge, nil)
@@ -2093,8 +2130,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let alert = Self.makeExternalAppAlert(url: url, sourceHost: sourceHost, target: target)
         isPresentingExternalAppConfirmation = true
         externalAppConfirmation = alert
+        let question = self.question(.externalApp, alert)
+        pageQuestions.append(question)
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
+            self.pageQuestions.removeAll { $0 === question }
             self.isPresentingExternalAppConfirmation = false
             self.externalAppConfirmation = nil
             guard let target, response == .alertFirstButtonReturn else { onRefusal?(); return }

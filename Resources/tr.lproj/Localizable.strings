@@ -66,6 +66,7 @@
 "AI Agent 接入…" = "Yapay Zeka Ajan Kurulumu…";
 "Agent 消息超过 8 MiB 限制" = "Ajan mesajı 8 MiB sınırını aşıyor";
 "Agent 请求执行失败" = "Ajan isteği başarısız oldu";
+"agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。" = "agent dialog, sayfanın iletişim kutusunu (alert, confirm, prompt, sayfadan ayrılma) gösterir veya yanıtlar. İzinleri, girişleri ve başka uygulamaların açılmasını yalnızca siz onaylayabilirsiniz.";
 "agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。" = "agent click/fill/type/wait/eval, anlık görüntüdeki gömülü bir çerçevede çalışmak için --frame NAME kabul eder (örneğin f1; main ana çerçevedir).";
 "这个环境仍在运行旧版 Safarier，不支持此命令；请关闭环境后重新打开。" = "Bu ortam hâlâ bu komutu desteklemeyen eski bir Safarier sürümünü çalıştırıyor. Ortamı kapatıp yeniden açın.";
 "Agent 返回了空响应" = "Ajan boş yanıt döndürdü";
@@ -157,6 +158,11 @@
 "不允许" = "İzin Verme";
 "不再询问（直接关闭）" = "Bir Daha Sorma (Doğrudan Kapat)";
 "不再显示此网页的对话框" = "Bu sayfanın iletişim kutularını artık gösterme";
+"网页要求选择文件。" = "Sayfa bir dosya istiyor.";
+"留在此网页" = "Sayfada Kal";
+"离开网页" = "Sayfadan Ayrıl";
+"你在此网页中所做的更改可能不会保存。" = "Bu sayfada yaptığınız değişiklikler kaydedilmeyebilir.";
+"要离开此网页吗？" = "Bu sayfadan ayrılmak istiyor musunuz?";
 "不安全" = "Güvenli Değil";
 "不支持的扩展 manifest 版本：%@。" = "Desteklenmeyen genişletme manifest sürümü: %@.";
 "不支持的节点协议：%@。" = "Desteklenmeyen düğüm protokolü: %@.";
@@ -519,7 +525,7 @@
 "未保存的修改" = "Kaydedilmemiş Değişiklikler";
 "未启用" = "Devre Dışı";
 "未找到" = "Bulunamadı";
-"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、tab-list、tab-new、tab-close）" = "Bilinmeyen ajan alt komutu: %@ (kullanılabilir: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, tab-list, tab-new, tab-close)";
+"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、tab-list、tab-new、tab-close）" = "Bilinmeyen ajan alt komutu: %@ (kullanılabilir: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, tab-list, tab-new, tab-close)";
 "未知" = "Bilinmiyor";
 "未知原因" = "Bilinmeyen neden";
 "未知命令：%@\n%@" = "Bilinmeyen komut: %@\n%@";

@@ -189,6 +189,14 @@ final class AgentBridgeServer {
     // MARK: - 请求分发
 
     func handle(_ request: AgentRequest) async -> AgentResponse {
+        var response = await perform(request)
+        if response.dialog == nil, let controller = try? existingController(tab: request.tab) {
+            response.dialog = controller.pageQuestions.first?.agentDialog
+        }
+        return response
+    }
+
+    private func perform(_ request: AgentRequest) async -> AgentResponse {
         do {
             switch request.action {
             case .status, .tabs:
@@ -253,8 +261,16 @@ final class AgentBridgeServer {
                 return AgentResponse(ok: true, evalResultJSON: summary)
             case .clickXY:
                 let controller = try await resolveLoadedController(tab: request.tab)
+                if let question = controller.pageQuestions.first {
+                    throw AgentDialogError(dialog: question.agentDialog, openedByScript: false)
+                }
                 try await clickAtViewportPoint(request, in: controller.webView)
-                return AgentResponse(ok: true, message: "clicked viewport coordinates")
+                // The event reaches the page later; a dialog it opens belongs in this answer.
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                let opened = controller.pageQuestions.first.map { "; the page opened a dialog: \($0.agentDialog.summary)" } ?? ""
+                return AgentResponse(ok: true, message: "clicked viewport coordinates" + opened)
+            case .dialog:
+                return try await handleDialog(request)
             case .focus:
                 let controller = try resolveController(tab: request.tab)
                 controller.loadDeferredIfNeeded()
@@ -303,7 +319,7 @@ final class AgentBridgeServer {
                 let host = session.frontmostController ?? session.openControllers.last
                 let created = session.openTab(in: host, url: url, background: true)
                 if url != nil {
-                    await waitUntilLoaded(created.webView)
+                    await waitUntilLoaded(created)
                 }
                 return makeTabsResponse(message: "opened tab \(session.openControllers.count)")
             case .reloadScripts:
@@ -366,6 +382,15 @@ final class AgentBridgeServer {
                 controller.window.close()
                 return makeTabsResponse(message: "closed tab")
             }
+        } catch let error as AgentDialogError where error.openedByScript && (request.action == .click || request.action == .fill) {
+            // `alert` stops the script inside the click or the input event: the action itself is done.
+            return AgentResponse(
+                ok: true,
+                profileID: session.profile.id.uuidString,
+                profileName: session.profile.name,
+                message: "\(request.action == .click ? "clicked" : "filled") \(request.target ?? ""); the page opened a dialog: \(error.dialog.summary)",
+                dialog: error.dialog
+            )
         } catch {
             return AgentResponse(
                 ok: false,
@@ -380,6 +405,39 @@ final class AgentBridgeServer {
         let names = frameNames.object(forKey: controller) ?? AgentFrameNames()
         frameNames.setObject(names, forKey: controller)
         return AgentPage(controller: controller, names: names)
+    }
+
+    private func handleDialog(_ request: AgentRequest) async throws -> AgentResponse {
+        let controller: BrowserWindowController
+        if request.tab == nil, let waiting = session.openControllers.first(where: { !$0.pageQuestions.isEmpty }), session.frontmostController?.pageQuestions.isEmpty != false {
+            controller = waiting
+        } else {
+            controller = try existingController(tab: request.tab)
+        }
+        guard let question = controller.pageQuestions.first else {
+            guard request.answer == nil else { throw AgentPageError("No dialog is open") }
+            return AgentResponse(ok: true, message: "no dialog is open")
+        }
+        let dialog = question.agentDialog
+        guard let answer = request.answer else {
+            return AgentResponse(ok: true, message: dialog.summary, dialog: dialog)
+        }
+        guard answer == "accept" || answer == "dismiss" else { throw AgentPageError("The answer must be accept or dismiss") }
+        if answer == "accept", question.kind.needsPerson {
+            throw AgentPageError("Only the person at the computer can accept this: \(dialog.summary)")
+        }
+        if request.value != nil, answer != "accept" || question.kind != .prompt {
+            throw AgentPageError("Text can only be given to accept a prompt")
+        }
+        question.answer(answer == "accept", request.value)
+        for _ in 0..<60 where controller.pageQuestions.contains(where: { $0 === question }) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard !controller.pageQuestions.contains(where: { $0 === question }) else { throw AgentPageError("The dialog did not close") }
+        // A page often asks the next question right away.
+        try await Task.sleep(nanoseconds: 80_000_000)
+        let next = controller.pageQuestions.first?.agentDialog
+        return AgentResponse(ok: true, message: "\(answer)ed \(dialog.kind)" + (next.map { "; the next dialog is \($0.summary)" } ?? ""), dialog: next)
     }
 
     private func makeTabsResponse(message: String? = nil) -> AgentResponse {
@@ -402,7 +460,7 @@ final class AgentBridgeServer {
                 ? controller.requestedURL
                 : displayURL
             let url = candidate?.absoluteString ?? "about:blank"
-            return AgentTabInfo(index: idx + 1, title: title, url: url, isActive: controller === active)
+            return AgentTabInfo(index: idx + 1, title: title, url: url, isActive: controller === active, dialog: controller.pageQuestions.first?.agentDialog)
         }
     }
 
@@ -410,6 +468,10 @@ final class AgentBridgeServer {
         if session.openControllers.isEmpty {
             _ = session.openWindow(url: nil, background: true)
         }
+        return try existingController(tab: tab)
+    }
+
+    private func existingController(tab: Int?) throws -> BrowserWindowController {
         if let tab {
             let zeroBased = tab - 1
             guard session.openControllers.indices.contains(zeroBased) else {
@@ -430,7 +492,7 @@ final class AgentBridgeServer {
     private func resolveLoadedController(tab: Int?) async throws -> BrowserWindowController {
         let controller = try resolveController(tab: tab)
         if controller.loadDeferredIfNeeded() {
-            await waitUntilLoaded(controller.webView)
+            await waitUntilLoaded(controller)
         }
         return controller
     }
@@ -447,7 +509,10 @@ final class AgentBridgeServer {
             }
         }
         if parsedURL != nil {
-            await waitUntilLoaded(targetController.webView)
+            await waitUntilLoaded(targetController)
+        }
+        if let question = targetController.pageQuestions.first(where: { $0.kind.blocksScripts }) {
+            return makeTabsResponse(message: "the page opened a dialog: \(question.agentDialog.summary)")
         }
         return makeTabsResponse(message: parsedURL.map { "opened \($0.absoluteString)" } ?? "ready")
     }
@@ -462,10 +527,11 @@ final class AgentBridgeServer {
         throw NSError(domain: "SafarierAgent", code: 400, userInfo: [NSLocalizedDescriptionKey: L10n.text("无效的 URL：%@", raw)])
     }
 
-    private func waitUntilLoaded(_ webView: WKWebView, timeout: TimeInterval = 8) async {
+    /// Also ends when the page asks something: it does not go on loading before the answer.
+    private func waitUntilLoaded(_ controller: BrowserWindowController, timeout: TimeInterval = 8) async {
         let deadline = Date().addingTimeInterval(timeout)
         try? await Task.sleep(nanoseconds: 50_000_000)
-        while webView.isLoading && Date() < deadline {
+        while controller.webView.isLoading && Date() < deadline && !controller.pageQuestions.contains(where: { $0.kind.blocksScripts }) {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }

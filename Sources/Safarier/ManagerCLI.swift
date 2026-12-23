@@ -66,6 +66,9 @@ enum ManagerCLI {
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
     """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("profile create/update 的 --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。") + "\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE --page-world [--tab N]"
         + "\n" + L10n.text("agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。")
+        + "\n  safarier agent status PROFILE_ID_OR_NAME"
+        + "\n  safarier agent dialog PROFILE_ID_OR_NAME [accept [TEXT] | dismiss] [--tab N]"
+        + "\n" + L10n.text("agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。")
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
@@ -693,11 +696,19 @@ enum ManagerCLI {
             )
             print(response.screenshotPath ?? outputPath)
             return 0
-        case "tab-list":
+        case "tab-list", "status":
             let args = try ParsedArguments(arguments)
             let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
-            let response = try sendAgentRequest(workspace, profile: profile, request: AgentRequest(action: .tabs))
+            let response = try sendAgentRequest(workspace, profile: profile, request: AgentRequest(action: subcommand == "status" ? .status : .tabs))
             printAgentTabs(response.tabs ?? [])
+            return 0
+        case "dialog":
+            let args = try ParsedArguments(arguments)
+            let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+            var request = AgentRequest(action: .dialog, tab: try parseTabOption(args))
+            if args.positionals.count > 1 { request.answer = args.positionals[1] }
+            if args.positionals.count > 2 { request.value = args.positionals[2] }
+            print(try sendAgentRequest(workspace, profile: profile, request: request).message ?? "ok")
             return 0
         case "tab-new":
             let args = try ParsedArguments(arguments)
@@ -731,7 +742,7 @@ enum ManagerCLI {
             return 0
         default:
             throw CLIError(L10n.text(
-                "未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、tab-list、tab-new、tab-close）",
+                "未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、tab-list、tab-new、tab-close）",
                 subcommand ?? L10n.text("(空)")
             ))
         }
@@ -822,6 +833,9 @@ enum ManagerCLI {
             ["\(tab.index)", tab.isActive ? "*" : "", tab.title, tab.url]
         }
         printTable(["TAB", "ACTIVE", "TITLE", "URL"], rows)
+        for tab in tabs {
+            if let dialog = tab.dialog { print("dialog on tab \(tab.index): \(dialog.summary)") }
+        }
     }
 
     /// 探针要等结果，所以直接起子进程并转发它的 stdout/stderr。

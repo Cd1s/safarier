@@ -527,4 +527,113 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertNil(old.protocolVersion)
     }
 
+    // MARK: - Dialogs
+
+    func testAlertOpenedByAClickIsReportedAndAnswered() throws {
+        _ = try loadFixture("<button onclick=\"alert('Saved & done'); document.body.dataset.after = 'yes'\">Save</button>")
+        _ = try send(AgentRequest(action: .snapshot))
+        let clicked = try send(AgentRequest(action: .click, target: "e1"))
+        XCTAssertEqual(clicked.dialog?.kind, "alert")
+        XCTAssertEqual(clicked.dialog?.message, "Saved & done")
+        XCTAssertTrue(clicked.message?.hasPrefix("clicked e1") == true, clicked.message ?? "")
+        let controller = try XCTUnwrap(session.openControllers.first)
+        XCTAssertNotNil(controller.pageDialog, "a person sees the normal sheet")
+
+        XCTAssertEqual(try send(AgentRequest(action: .status)).tabs?.first?.dialog?.kind, "alert")
+        let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)
+        XCTAssertTrue(snapshot.formatted.contains("Saved & done"), snapshot.formatted)
+        XCTAssertEqual(snapshot.title, "Agent Fixture")
+        let blocked = try AgentIPCClient.send(AgentRequest(action: .click, target: "e1"), to: workspace.agentSocketURL(for: profile.id))
+        XCTAssertFalse(blocked.ok, "nothing was clicked")
+        XCTAssertEqual(blocked.dialog?.kind, "alert")
+
+        XCTAssertEqual(try send(AgentRequest(action: .dialog, answer: "accept")).message, "accepted alert")
+        XCTAssertNil(controller.pageDialog)
+        XCTAssertEqual(try evaluate("return {after: document.body.dataset.after};")["after"] as? String, "yes")
+        XCTAssertTrue(try failure(AgentRequest(action: .dialog, answer: "accept")).contains("No dialog is open"))
+    }
+
+    func testConfirmAndPromptAnswersReachThePage() throws {
+        _ = try loadFixture("""
+        <button id="c" onclick="this.dataset.r = confirm('Delete?')">C</button><button id="p" onclick="this.dataset.r = prompt('Name?', 'Bob')">P</button>
+        """)
+        func result(_ target: String) throws -> String? {
+            try evaluate("return {r: document.querySelector('\(target)').dataset.r};")["r"] as? String
+        }
+        for (answer, expected) in [("dismiss", "false"), ("accept", "true")] {
+            XCTAssertEqual(try send(AgentRequest(action: .click, target: "#c")).dialog?.kind, "confirm")
+            _ = try send(AgentRequest(action: .dialog, answer: answer))
+            XCTAssertEqual(try result("#c"), expected)
+        }
+        for (answer, text, expected) in [("accept", "Ann", "Ann"), ("accept", nil, "Bob"), ("dismiss", nil, "null")] as [(String, String?, String)] {
+            let dialog = try XCTUnwrap(try send(AgentRequest(action: .click, target: "#p")).dialog)
+            XCTAssertEqual(dialog.defaultText, "Bob")
+            _ = try send(AgentRequest(action: .dialog, value: text, answer: answer))
+            XCTAssertEqual(try result("#p"), expected)
+        }
+        // A person who answers in the window needs no agent.
+        _ = try send(AgentRequest(action: .click, target: "#c"))
+        XCTAssertTrue(try failure(AgentRequest(action: .dialog, value: "text", answer: "accept")).contains("only be given to accept a prompt"))
+        try XCTUnwrap(session.openControllers.first?.pageDialog).buttons[0].performClick(nil)
+        spin(0.3)
+        XCTAssertNil(try send(AgentRequest(action: .status)).tabs?.first?.dialog)
+        XCTAssertEqual(try result("#c"), "true")
+    }
+
+    func testDialogEndsAScriptAndAWait() throws {
+        _ = try loadFixture("<p>Page</p>")
+        let evaluated = try AgentIPCClient.send(AgentRequest(action: .eval, script: "setTimeout(() => confirm('Later'), 100); await safarier.wait(400); return 1;"), to: workspace.agentSocketURL(for: profile.id))
+        XCTAssertFalse(evaluated.ok)
+        XCTAssertEqual(evaluated.dialog?.message, "Later")
+        let waited = try failure(AgentRequest(action: .wait, target: "#never", timeoutMs: 5000))
+        XCTAssertTrue(waited.contains("Later"), waited)
+        _ = try send(AgentRequest(action: .dialog, answer: "dismiss"))
+        XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return 2;")).evalResultJSON, "2")
+    }
+
+    func testDialogOfABackgroundTabIsFoundWithoutItsNumber() throws {
+        let front = try XCTUnwrap(session.openControllers.first)
+        let back = session.openTab(in: front, url: nil, background: true)
+        back.webView.loadHTMLString("<title>Back</title><script>setTimeout(() => { document.title = 'answer ' + confirm('From behind'); }, 50)</script>", baseURL: nil)
+        let deadline = Date().addingTimeInterval(8)
+        while back.pageQuestions.isEmpty && Date() < deadline { spin(0.05) }
+        XCTAssertEqual(try send(AgentRequest(action: .status)).tabs?.map { $0.dialog?.message }, [nil, "From behind"])
+        _ = try send(AgentRequest(action: .dialog, answer: "accept"))
+        spin(0.3)
+        XCTAssertEqual(back.webView.title, "answer true")
+    }
+
+    func testLeavingAPageWithUnsavedInputAsks() throws {
+        let view = try loadFixture("<input id='i'><script>addEventListener('beforeunload', e => { e.preventDefault(); e.returnValue = 'x'; });</script>")
+        _ = try send(AgentRequest(action: .click, target: "#i"))
+        let next = "data:text/html,%3Ctitle%3ENext%3C%2Ftitle%3E"
+        let opened = try send(AgentRequest(action: .open, url: next))
+        XCTAssertEqual(opened.dialog?.kind, "beforeunload", opened.message ?? "")
+        _ = try send(AgentRequest(action: .dialog, answer: "dismiss"))
+        spin(0.3)
+        XCTAssertEqual(view.title, "Agent Fixture")
+        XCTAssertNil(session.openControllers.first?.pendingNavigationURL)
+        XCTAssertEqual(try send(AgentRequest(action: .open, url: next)).dialog?.kind, "beforeunload")
+        _ = try send(AgentRequest(action: .dialog, answer: "accept"))
+        let deadline = Date().addingTimeInterval(8)
+        while view.title != "Next" && Date() < deadline { spin(0.05) }
+        XCTAssertEqual(view.title, "Next")
+    }
+
+    func testOnlyThePersonCanGrantPermissions() throws {
+        let controller = try XCTUnwrap(session.openControllers.first)
+        var decision: WKPermissionDecision?
+        controller.webView(
+            controller.webView, requestMediaCapturePermissionFor: StubSecurityOrigin.make(host: "page.example.invalid"),
+            initiatedByFrame: StubOriginFrame(host: "page.example.invalid", isMainFrame: true), type: .camera
+        ) { decision = $0 }
+        let dialog = try XCTUnwrap(try send(AgentRequest(action: .dialog)).dialog)
+        XCTAssertEqual(dialog.kind, "permission")
+        XCTAssertTrue(dialog.needsPerson)
+        XCTAssertTrue(try failure(AgentRequest(action: .dialog, answer: "accept")).contains("Only the person"))
+        XCTAssertNil(decision)
+        _ = try send(AgentRequest(action: .dialog, answer: "dismiss"))
+        XCTAssertEqual(decision, .deny)
+    }
+
 }

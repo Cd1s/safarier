@@ -9,6 +9,24 @@ struct AgentPageError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+/// The page's scripts stand still: an `alert`, `confirm`, `prompt` or `beforeunload` question is open.
+struct AgentDialogError: LocalizedError {
+    let dialog: AgentDialog
+    /// The dialog opened while the script ran, so the script did start.
+    let openedByScript: Bool
+
+    var errorDescription: String? {
+        (openedByScript ? "The page opened a dialog before the script ended: " : "The page is waiting for an answer to a dialog: ")
+            + dialog.summary + ". Answer it with: agent dialog PROFILE accept|dismiss"
+    }
+}
+
+extension PageQuestion {
+    var agentDialog: AgentDialog {
+        AgentDialog(kind: kind.rawValue, message: String(message.prefix(4000)), host: host, defaultText: defaultText, needsPerson: kind.needsPerson)
+    }
+}
+
 /// The names (`f1`, `f2`, …) of the frames of one tab. A frame keeps its name as long as it exists.
 @MainActor
 final class AgentFrameNames {
@@ -89,13 +107,26 @@ struct AgentPage {
         return error
     }
 
-    /// Waits for `start` to report, or for the time limit. Later reports are ignored.
+    private var blockingQuestion: PageQuestion? { controller.pageQuestions.first { $0.kind.blocksScripts } }
+
+    /// Waits for `start` to report, for a dialog that stops the page, or for the time limit. Later reports are ignored.
+    /// A script that opened a dialog goes on when it is answered; its result is lost.
     private func firstResult<T>(limit: TimeInterval?, _ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
+        if let question = blockingQuestion { throw AgentDialogError(dialog: question.agentDialog, openedByScript: false) }
         let once = Once<T>()
+        let deadline = limit.map { Date().addingTimeInterval($0) }
         let watcher = Task { @MainActor in
-            guard let limit else { return }
-            try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
-            once.finish(.failure(AgentPageError("The page did not answer within \(Int(limit)) seconds")))
+            while !Task.isCancelled {
+                if let question = blockingQuestion {
+                    return once.finish(.failure(AgentDialogError(dialog: question.agentDialog, openedByScript: true)))
+                }
+                // The controller takes itself off the web view when its window closes; a running script may never answer then.
+                if webView.uiDelegate == nil { return once.finish(.failure(AgentPageError("The tab was closed"))) }
+                if let limit, let deadline, Date() >= deadline {
+                    return once.finish(.failure(AgentPageError("The page did not answer within \(Int(limit)) seconds")))
+                }
+                try? await Task.sleep(nanoseconds: 30_000_000)
+            }
         }
         defer { watcher.cancel() }
         return try await withCheckedThrowingContinuation { continuation in
@@ -210,6 +241,19 @@ struct AgentPage {
     private static let maximumFrames = 40
 
     func snapshot() async throws -> AgentSnapshotPayload {
+        do {
+            return try await readSnapshot()
+        } catch let error as AgentDialogError {
+            // The document cannot be read now, but the dialog is what the agent has to deal with first.
+            let title = webView.title ?? "", url = webView.url?.absoluteString ?? ""
+            return AgentSnapshotPayload(
+                title: title, url: url, textSummary: "", elements: [],
+                formatted: "Title: \(title)\nURL: \(url)\nDialog: \(error.dialog.summary)\nElements:\n(not available until the dialog is answered)"
+            )
+        }
+    }
+
+    private func readSnapshot() async throws -> AgentSnapshotPayload {
         let frames = try await frames() ?? []
         let main = try decode(FrameSnapshot.self, try await helper("safarier.snapshot()"))
         var payload = AgentSnapshotPayload(title: main.title, url: main.url, textSummary: main.textSummary, elements: main.elements, formatted: "")
@@ -316,6 +360,8 @@ struct AgentPage {
             do {
                 if let found = try await probe(target, frame: requested) { return found }
                 lastError = nil
+            } catch let error as AgentDialogError {
+                throw error
             } catch {
                 // A page that is being replaced cannot answer; the next one can.
                 lastError = error
@@ -336,7 +382,11 @@ struct AgentPage {
         }
         if let found = try await look(in: nil) { return found }
         for frame in try await frames() ?? [] where frame.parent != nil {
-            if let found = try? await look(in: frame) { return found }
+            do {
+                if let found = try await look(in: frame) { return found }
+            } catch let error as AgentDialogError {
+                throw error
+            } catch {}
         }
         return nil
     }

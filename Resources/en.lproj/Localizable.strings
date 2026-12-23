@@ -69,6 +69,7 @@
 "AI Agent 接入…" = "AI Agent Setup…";
 "Agent 消息超过 8 MiB 限制" = "Agent message exceeds the 8 MiB limit";
 "Agent 请求执行失败" = "Agent request failed";
+"agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。" = "agent dialog shows or answers a dialog of the page (alert, confirm, prompt, leaving the page). Only you can allow permissions, logins and opening other apps.";
 "agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。" = "agent click/fill/type/wait/eval accept --frame NAME to work in an embedded frame from the snapshot (such as f1; main is the main frame).";
 "这个环境仍在运行旧版 Safarier，不支持此命令；请关闭环境后重新打开。" = "This profile is still running an older Safarier version that does not support this command. Close the profile and open it again.";
 "Agent 返回了空响应" = "The agent returned an empty response";
@@ -160,6 +161,11 @@
 "不允许" = "Don’t Allow";
 "不再询问（直接关闭）" = "Don't Ask Again (Close Directly)";
 "不再显示此网页的对话框" = "Don't show more dialogs from this page";
+"网页要求选择文件。" = "The page asks for a file.";
+"留在此网页" = "Stay on Page";
+"离开网页" = "Leave Page";
+"你在此网页中所做的更改可能不会保存。" = "Changes you made on this page may not be saved.";
+"要离开此网页吗？" = "Leave this page?";
 "不安全" = "Not Secure";
 "不支持的扩展 manifest 版本：%@。" = "Unsupported extension manifest version: %@.";
 "不支持的节点协议：%@。" = "Unsupported node protocol: %@.";
@@ -522,7 +528,7 @@
 "未保存的修改" = "Unsaved Changes";
 "未启用" = "Disabled";
 "未找到" = "Not found";
-"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、tab-list、tab-new、tab-close）" = "Unknown agent subcommand: %@ (available: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, tab-list, tab-new, tab-close)";
+"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、tab-list、tab-new、tab-close）" = "Unknown agent subcommand: %@ (available: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, tab-list, tab-new, tab-close)";
 "未知" = "Unknown";
 "未知原因" = "Unknown reason";
 "未知命令：%@\n%@" = "Unknown command: %@\n%@";

@@ -162,7 +162,7 @@ SF=/Applications/Safarier.app/Contents/MacOS/Safarier
 "$SF" agent focus "Test Space"
 ```
 
-Use `agent eval` to batch asynchronous steps with `safarier.fill`, `safarier.type`, `safarier.waitFor`, and `safarier.snapshot`; use `agent skill` for the full guide. Snapshots and commands also reach embedded frames, cross-origin ones included (references such as `f1e2`, or `--frame f1`). Different profiles can run concurrently. The `123456` code above is test data: supply only a code you are authorized to use.
+Use `agent eval` to batch asynchronous steps with `safarier.fill`, `safarier.type`, `safarier.waitFor`, and `safarier.snapshot`; use `agent skill` for the full guide. Snapshots and commands also reach embedded frames, cross-origin ones included (references such as `f1e2`, or `--frame f1`). Page dialogs show up in `agent status` and are answered with `agent dialog`. Different profiles can run concurrently. The `123456` code above is test data: supply only a code you are authorized to use.
 
 This supports authorized form testing and assisted registration. CAPTCHA challenges, passkey confirmation, and other human verification remain a human handoff through `agent focus`; no CAPTCHA solver is included. DOM helpers generate synthetic events; native coordinate clicks dispatch through AppKit, which does not guarantee acceptance by a website. A successful command should be followed by a snapshot to verify the result.
 

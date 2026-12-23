@@ -1506,8 +1506,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     private func pageAlert(_ frame: WKFrameInfo, _ message: String) -> NSAlert {
         let alert = NSAlert()
-        let host = frame.securityOrigin.host
-        alert.messageText = L10n.text("%@ 显示：", host.isEmpty ? L10n.text("此网页") : PromptText.host(host))
+        let origin = Self.promptOrigin(frame.securityOrigin)
+        alert.messageText = L10n.text("%@ 显示：", origin.isEmpty ? L10n.text("此网页") : origin)
         alert.informativeText = PromptText.message(message)
         return alert
     }
@@ -1553,10 +1553,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         @unknown default: what = L10n.text("媒体设备")
         }
         // A frame is named itself, together with the page around it: the address bar shows only the page.
-        let frameHost = frame.securityOrigin.host
-        let requester = frameHost.isEmpty ? origin.host : frameHost
-        let pageHost = committedURL?.host ?? ""
-        let alert = Self.makeMediaCaptureAlert(requester: requester, page: frame.isMainFrame ? nil : pageHost, device: what)
+        let frameOrigin = Self.promptOrigin(frame.securityOrigin)
+        let requester = frameOrigin.isEmpty ? Self.promptOrigin(origin) : frameOrigin
+        let alert = Self.makeMediaCaptureAlert(requester: requester, page: frame.isMainFrame ? nil : PromptText.origin(committedURL), device: what)
         presentPageDialog(alert) { [weak self] response in
             let allowed = response == .alertFirstButtonReturn
             if !allowed { self?.pagePrompts.refuse(.mediaCapture) }
@@ -1564,11 +1563,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
     }
 
+    private static func promptOrigin(_ origin: WKSecurityOrigin) -> String {
+        PromptText.origin(scheme: origin.protocol, host: origin.host, port: origin.port)
+    }
+
     static func makeMediaCaptureAlert(requester: String, page: String?, device: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = L10n.text("允许「%@」使用你的%@吗？", requester.isEmpty ? L10n.text("此网页") : PromptText.host(requester), device)
+        alert.messageText = L10n.text("允许「%@」使用你的%@吗？", requester.isEmpty ? L10n.text("此网页") : requester, device)
         if let page, !page.isEmpty, page != requester {
-            alert.informativeText = L10n.text("请求来自嵌在「%@」网页里的内容。", PromptText.host(page))
+            alert.informativeText = L10n.text("请求来自嵌在「%@」网页里的内容。", page)
         }
         alert.addButton(withTitle: L10n.text("允许"))
         alert.addButton(withTitle: L10n.text("不允许"))
@@ -1717,7 +1720,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             return
         }
         let alert = NSAlert()
-        alert.messageText = L10n.text("登录「%@」", PromptText.host(challenge.protectionSpace.host))
+        alert.messageText = L10n.text("登录「%@」", PromptText.origin(scheme: challenge.protectionSpace.protocol, host: challenge.protectionSpace.host, port: challenge.protectionSpace.port))
         alert.informativeText = challenge.protectionSpace.realm.map { L10n.text("网站要求输入用户名和密码（%@）。", PromptText.shortened($0, limit: 120)) } ?? L10n.text("网站要求输入用户名和密码。")
         let user = NSTextField(string: challenge.proposedCredential?.user ?? "")
         user.placeholderString = L10n.text("用户名")
@@ -2024,10 +2027,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     static func externalRequestSourceHost(navigationAction: WKNavigationAction, fallbackURL: URL?) -> String? {
         // Loads started through the API have no source frame, although the header says otherwise.
         let source: WKFrameInfo? = navigationAction.sourceFrame
-        if let originHost = source?.securityOrigin.host, !originHost.isEmpty { return originHost }
-        if let sourceHost = source?.request.url?.host, !sourceHost.isEmpty { return sourceHost }
-        if let fallbackHost = fallbackURL?.host, !fallbackHost.isEmpty { return fallbackHost }
-        return nil
+        return [source.map { promptOrigin($0.securityOrigin) } ?? "", PromptText.origin(source?.request.url), PromptText.origin(fallbackURL)]
+            .first { !$0.isEmpty }
     }
 
     /// 构建外部应用确认 / 缺失提示弹窗（纯展示文案，不回显链接中的敏感查询参数或令牌）。
@@ -2036,7 +2037,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let scheme = PromptText.shortened(externalSchemeDisplay(for: url), limit: 32)
         if let target {
             if let sourceHost, !sourceHost.isEmpty {
-                alert.messageText = L10n.text("允许「%@」打开「%@」吗？", PromptText.host(sourceHost), target.displayName)
+                alert.messageText = L10n.text("允许「%@」打开「%@」吗？", sourceHost, target.displayName)
             } else {
                 alert.messageText = L10n.text("要在「%@」中打开此链接吗？", target.displayName)
             }

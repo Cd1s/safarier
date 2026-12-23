@@ -62,6 +62,21 @@ enum PromptText {
         return text.count > limit ? "…\(text.suffix(limit - 1))" : text
     }
 
+    /// Who is asking: the host alone for an ordinary https site, otherwise with what makes it another site, as in
+    /// `http://router.example:8080`.
+    static func origin(scheme: String?, host name: String, port: Int?) -> String {
+        guard !name.isEmpty else { return "" }
+        let scheme = scheme?.lowercased() ?? ""
+        let standard = ["https": 443, "http": 80][scheme]
+        let shown = host(name.contains(":") && !name.hasPrefix("[") ? "[\(name)]" : name)
+        let suffix = port.flatMap { $0 == 0 || $0 == standard ? nil : ":\($0)" } ?? ""
+        return (scheme.isEmpty || scheme == "https" ? "" : "\(shortened(scheme, limit: 32))://") + shown + suffix
+    }
+
+    static func origin(_ url: URL?) -> String {
+        origin(scheme: url?.scheme, host: url?.host ?? "", port: url?.port)
+    }
+
     static func shortened(_ text: String, limit: Int) -> String {
         let text = visible(text)
         return text.count > limit ? "\(text.prefix(limit - 1))…" : text

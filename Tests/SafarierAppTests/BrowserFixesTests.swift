@@ -663,7 +663,7 @@ final class BrowserFixesTests: XCTestCase {
         XCTAssertTrue(spin(until: { !presented.isEmpty }, timeout: 15), "应拦截自定义协议跳转并弹出外部应用确认")
         XCTAssertEqual(presented.count, 1)
         XCTAssertEqual(presented[0].url.scheme, "claude")
-        XCTAssertEqual(presented[0].sourceHost, "127.0.0.1")
+        XCTAssertEqual(presented[0].sourceHost, "http://127.0.0.1:\(port)", "plain http and an unusual port are part of who is asking")
         XCTAssertEqual(presented[0].target, target)
         XCTAssertNil(controller.failedURL, "取消外部协议加载后不得渲染出错页")
         XCTAssertNotEqual(controller.webView.title, "无法打开页面")

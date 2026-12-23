@@ -117,6 +117,40 @@ final class SubscriptionParserTests: XCTestCase {
         XCTAssertEqual(nodes[1].serverPort, 1081)
     }
 
+    /// The server is the one in front of the path or name, and a line with two possible servers is an error, not a guess.
+    func testTextBehindTheServerNeverReplacesIt() throws {
+        for line in ["socks5://alice:secret@proxy.example:1080/x@other.example:2", "socks5://alice:secret@proxy.example:1080#x@other.example:2"] {
+            let node = try SubscriptionParser.parseLine(line)
+            XCTAssertEqual([node.server, node.username, node.password], ["proxy.example", "alice", "secret"], line)
+        }
+        let ss = try SubscriptionParser.parseLine("ss://aes-128-gcm:secret@s.example:8388/x@other.example:2#n")
+        XCTAssertEqual([ss.server, ss.password], ["s.example", "secret"])
+        XCTAssertEqual(try SubscriptionParser.parseLine("socks5://192.0.2.1:1080#HK@node.example:1").server, "192.0.2.1")
+
+        for line in ["socks5://alice:1080#secret@proxy.example:1080", "socks5://alice:1080/secret@proxy.example:1080",
+                     "socks5://alice:1080?secret@192.0.2.1:1080"] {
+            XCTAssertThrowsError(try SubscriptionParser.parseLine(line), line) {
+                guard case .invalidLine = $0 as? SubscriptionParseError else { return XCTFail("\(line): \($0)") }
+            }
+        }
+    }
+
+    func testPortAndAddressSyntaxIsStrict() {
+        for server in ["proxy.example:+80", "[not-an-address]:80", "[proxy.example]:80", "pro/xy:80", "a b:80"] {
+            XCTAssertThrowsError(try SubscriptionParser.parseLine("socks5://alice:secret@\(server)"), server)
+            XCTAssertThrowsError(try SubscriptionParser.parseLine("ss://aes-128-gcm:secret@\(server)"), server)
+        }
+    }
+
+    /// The name of a skipped protocol is shown after the import.
+    func testSkippedProtocolNameNeverContainsTheTextInFrontOfIt() throws {
+        let result = try SubscriptionParser.parseResult(
+            "socks5://192.0.2.1:1080\nalice:secret@192.0.2.2:80 https://x.example\nHK secret vless://x\n\u{5269}\u{4F59}\u{FF1A}://y"
+        )
+        XCTAssertEqual(result.nodes.count, 1)
+        XCTAssertEqual(result.skippedSchemes, ["https": 1, "?": 2])
+    }
+
     func testMalformedSOCKSEndpointsAreRejected() {
         for authority in ["example.com", "example.com:0", "example.com:65536", "example.com:noport",
                           "user:pass@2001:db8::1:1080", "user:pass@bad host:1080", "!!!notbase64"] {

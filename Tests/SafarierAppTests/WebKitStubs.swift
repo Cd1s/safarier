@@ -28,6 +28,37 @@ final class StubFrame: WKFrameInfo {
     override var webView: WKWebView? { view }
 }
 
+final class StubSecurityOrigin: WKSecurityOrigin {
+    private let name: String
+
+    init(host: String) {
+        name = host
+        super.init()
+        keepForever(self)
+    }
+
+    override var `protocol`: String { "https" }
+    override var host: String { name }
+    override var port: Int { 0 }
+}
+
+/// A frame of `host`, on its own or embedded in another page.
+final class StubOriginFrame: WKFrameInfo {
+    private let origin: StubSecurityOrigin
+    private let main: Bool
+
+    init(host: String, isMainFrame: Bool) {
+        origin = StubSecurityOrigin(host: host)
+        main = isMainFrame
+        super.init()
+        keepForever(self)
+    }
+
+    override var isMainFrame: Bool { main }
+    override var request: URLRequest { URLRequest(url: URL(string: "https://\(origin.host)/")!) }
+    override var securityOrigin: WKSecurityOrigin { origin }
+}
+
 /// A click on a link in `frame`. `opensNewView` is a `target=_blank` link, which has no target frame yet.
 final class StubLinkClick: WKNavigationAction {
     private let url: URL

@@ -157,6 +157,7 @@
 "下载失败（HTTP %lld）" = "Download failed (HTTP %lld)";
 "不允许" = "Don’t Allow";
 "不再询问（直接关闭）" = "Don't Ask Again (Close Directly)";
+"不再显示此网页的对话框" = "Don't show more dialogs from this page";
 "不安全" = "Not Secure";
 "不支持的扩展 manifest 版本：%@。" = "Unsupported extension manifest version: %@.";
 "不支持的节点协议：%@。" = "Unsupported node protocol: %@.";
@@ -198,6 +199,7 @@
 "像素比要在 WebView 创建后设置" = "The pixel ratio is set after the WebView is created";
 "允许" = "Allow";
 "允许「%@」使用你的%@吗？" = "Allow “%@” to use your %@?";
+"请求来自嵌在「%@」网页里的内容。" = "The request comes from content embedded in a page on “%@”.";
 "允许检查网页元素" = "Allow Inspecting Web Elements";
 "先连接前置，再连接当前代理。" = "Connects to the upstream first, then to this proxy.";
 "全选" = "Select All";
@@ -1062,6 +1064,7 @@
 "删除扩展「%@」？" = "Delete Extension “%@”?";
 "会从所有环境移除这个扩展。它在各环境里保存的数据，会在环境下次启动时清除。" = "The extension is removed from all profiles. The data it saved in each profile is deleted the next time that profile starts.";
 "允许「%@」打开「%@」吗？" = "Allow “%@” to open “%@”?";
+"链接：%@" = "Link: %@";
 "要在「%@」中打开此链接吗？" = "Open this link in “%@”?";
 "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。" = "This will use “%@” to open the external app “%@”. External apps don't use this environment's proxy, time zone, or language, and don't share its cookies or logins.";
 "没有可打开「%@」链接的应用" = "No App Can Open “%@” Links";

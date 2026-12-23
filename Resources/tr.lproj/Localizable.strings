@@ -154,6 +154,7 @@
 "下载失败（HTTP %lld）" = "İndirme başarısız (HTTP %lld)";
 "不允许" = "İzin Verme";
 "不再询问（直接关闭）" = "Bir Daha Sorma (Doğrudan Kapat)";
+"不再显示此网页的对话框" = "Bu sayfanın iletişim kutularını artık gösterme";
 "不安全" = "Güvenli Değil";
 "不支持的扩展 manifest 版本：%@。" = "Desteklenmeyen genişletme manifest sürümü: %@.";
 "不支持的节点协议：%@。" = "Desteklenmeyen düğüm protokolü: %@.";
@@ -195,6 +196,7 @@
 "像素比要在 WebView 创建后设置" = "Piksel oranı WebView oluşturulduktan sonra ayarlanır";
 "允许" = "İzin Ver";
 "允许「%@」使用你的%@吗？" = "“%@” sitesinin %@ erişimine izin verilsin mi?";
+"请求来自嵌在「%@」网页里的内容。" = "İstek, “%@” sayfasına gömülü içerikten geliyor.";
 "允许检查网页元素" = "Web Öğelerini Denetlemeye İzin Ver";
 "先连接前置，再连接当前代理。" = "Önce üst akışa, ardından bu proxy'ye bağlanır.";
 "全选" = "Tümünü Seç";
@@ -1012,6 +1014,7 @@
 "Apple Pay 需要 Apple 的支付授权，Safarier 内无法完成支付。系统 Safari 不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态，网站会看到你的真实网络。" = "Apple Pay için Apple'ın ödeme yetkisi gerekir; Safarier içinde ödeme yapılamaz. Sistem Safari bu ortamın proxy, saat dilimi ve dil ayarlarını kullanmaz, çerezlerini ve oturumlarını paylaşmaz; siteler gerçek ağınızı görür.";
 "在 Safari 中打开" = "Safari'de Aç";
 "允许「%@」打开「%@」吗？" = "“%@”, “%@” uygulamasını açsın mı?";
+"链接：%@" = "Bağlantı: %@";
 "要在「%@」中打开此链接吗？" = "Bu bağlantı “%@” içinde açılsın mı?";
 "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。" = "Harici “%@” protokolü ile “%@” uygulaması açılacak. Harici uygulamalar bu ortamın proxy, saat dilimi ve dil ayarlarını kullanmaz, çerezlerini ve oturumlarını paylaşmaz.";
 "没有可打开「%@」链接的应用" = "“%@” Bağlantılarını Açabilecek Uygulama Yok";

@@ -1266,6 +1266,7 @@
 "扩展 MV%lld" = "Extension MV%lld";
 "当前环境已启用" = "Enabled for this profile";
 "当前环境未启用" = "Disabled for this profile";
+"当前环境未启用，打开开关并确认权限后生效" = "Off in this environment. Turn it on and confirm its permissions.";
 "油猴脚本加载失败" = "Failed to Load Userscript";
 "更新油猴脚本状态失败" = "Failed to Update Userscript";
 "删除油猴脚本失败" = "Failed to Remove Userscript";

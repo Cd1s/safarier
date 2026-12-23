@@ -46,6 +46,7 @@ Capabilities that require runtime lookup belong in the Native Engine Bridge (`Sa
 | `SafarierNetwork` | Subscription parsing (SS / SS2022, VLESS / Reality, VMess, Trojan, AnyTLS, SOCKS), `sing-box` config and process lifecycle, follow-proxy GeoIP (`ProxyGeoResolver`). |
 | `SafarierWebKit` | `WKWebViewConfiguration` assembly: data stores, proxy, public privacy settings, `SPIPrivacyAdapter`, device and display simulation, font allowlist planner. |
 | `SafarierObjCSupport` | Native Engine Bridge: the boundary for selector and type checks, `@try`, swizzles, C-API bridges. |
+| `SafarierBackup` | Encrypted export and import of environments: file format, credential filter for unencrypted backups, website data transfer, import with undo. See [docs/backup.md](docs/backup.md). |
 | `Safarier` | The app binary. `ManagerGUI` (SwiftUI manager), `ManagerCLI` (`safarier profile/proxy/sub/...`), `Browser` (Safari-style windows, tabs, menus, context menus), `RunnerMain` (one Runner process per environment), `ProbeController`. |
 
 The same binary is the manager (no arguments), the CLI (subcommands) and the Runner (`run --profile <ID>`). Each environment runs in its own process.
@@ -58,6 +59,7 @@ Runtime data lives in `~/Library/Application Support/Safarier/`. Set `SAFARIER_H
 | `subscriptions-inline/<ID>.txt` | Node links pasted directly as a subscription (`0600`) |
 | `logs/<PROFILE_ID>.log` | Runner log: `[capability]`, `[spi]`, `[geo]`, `[load-error]` lines |
 | `locks/`, `sing-box/` | Per-environment lock files, and `sing-box` configs / pids while running |
+| `import-journal.json`, `.backup-*` | Only during a backup or import. The journal names what an import adds, so the next start can undo one that was cut off. |
 
 Common changes and where they go:
 

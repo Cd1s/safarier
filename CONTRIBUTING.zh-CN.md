@@ -46,6 +46,7 @@
 | `SafarierNetwork` | 订阅解析（SS / SS2022、VLESS / Reality、VMess、Trojan、AnyTLS、SOCKS），`sing-box` 配置生成与进程管理，跟随代理的 GeoIP（`ProxyGeoResolver`）。 |
 | `SafarierWebKit` | 组装 `WKWebViewConfiguration`：数据存储、代理、公开的隐私设置、`SPIPrivacyAdapter`、机型与屏幕模拟、字体白名单规划。 |
 | `SafarierObjCSupport` | 原生引擎桥接层：负责selector 与类型检查、`@try`、方法替换、C API 桥接。 |
+| `SafarierBackup` | 环境的加密导出与导入：文件格式、未加密备份的凭据过滤、网站数据搬移、可撤销的导入。见 [docs/backup.md](docs/backup.md)。 |
 | `Safarier` | 应用本体。`ManagerGUI`（SwiftUI 管理器）、`ManagerCLI`（`safarier profile/proxy/sub/...`）、`Browser`（Safari 式窗口、标签、菜单、右键菜单）、`RunnerMain`（每个环境一个 Runner 进程）、`ProbeController`。 |
 
 同一个二进制，不带参数是管理器，带子命令是命令行，`run --profile <ID>` 是 Runner。每个环境运行在独立进程里。
@@ -58,6 +59,7 @@
 | `subscriptions-inline/<ID>.txt` | 直接粘贴当作订阅的节点链接（权限 `0600`） |
 | `logs/<PROFILE_ID>.log` | Runner 日志：`[capability]`、`[spi]`、`[geo]`、`[load-error]` 等行 |
 | `locks/`、`sing-box/` | 每个环境的锁文件，以及运行中 `sing-box` 的配置和 pid |
+| `import-journal.json`、`.backup-*` | 只在备份或导入期间存在。日志记下导入会新增的内容，中断后下次启动据此撤销。 |
 
 常见改动该改哪里：
 

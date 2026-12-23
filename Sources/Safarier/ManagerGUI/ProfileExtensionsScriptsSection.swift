@@ -198,7 +198,9 @@ struct ProfileExtensionsScriptsSection: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(1)
                 }
-                Text(enabled ? L10n.text("当前环境已启用") : L10n.text("当前环境未启用"))
+                // On the list without a valid consent: imported from a backup, or the extension asks for other permissions now.
+                Text(enabled ? L10n.text("当前环境已启用")
+                    : ext.enabledProfileIDs.contains(profile.id) ? L10n.text("当前环境未启用，打开开关并确认权限后生效") : L10n.text("当前环境未启用"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

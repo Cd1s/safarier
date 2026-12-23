@@ -1311,6 +1311,7 @@
 "扩展 MV%lld" = "Genişletme MV%lld";
 "当前环境已启用" = "Bu profilde etkin";
 "当前环境未启用" = "Bu profilde devre dışı";
+"当前环境未启用，打开开关并确认权限后生效" = "Bu ortamda kapalı. Açıp izinlerini onaylayın.";
 "油猴脚本加载失败" = "Kullanıcı Betiği Yüklenemedi";
 "更新油猴脚本状态失败" = "Kullanıcı Betiği Durumu Güncellenemedi";
 "删除油猴脚本失败" = "Kullanıcı Betiği Silinemedi";

@@ -56,6 +56,6 @@ Limits:
 - Popups use the simulated device's pixel ratio. Background pages have no window, so they report the display's own pixel ratio.
 - WebKit can start an extension's service worker before the environment's Safari user agent reaches it. In rare cases that worker therefore sends its requests with WebKit's default user agent, which lacks the `Version/… Safari/…` part, until it is started again. Pages, popups and background pages are not affected, and the worker still uses the environment's proxy and cookies.
 
-Cloning an environment copies which extensions are enabled, not their data. Deleting an environment removes it from every extension; **Delete and Clear Website Data** and **Clear Sandbox Data** also delete its extension data.
+Cloning an environment copies which extensions are enabled, not their data. A [backup](backup.md) contains extensions and their data, but not your confirmation: after an import they stay off until you confirm their permissions again. Deleting an environment removes it from every extension; **Delete and Clear Website Data** and **Clear Sandbox Data** also delete its extension data.
 
 An extension is still code you run inside the environment: what its content scripts change on a page, and what it sends to its own servers, is visible to those websites. Enable only the extensions an environment needs.

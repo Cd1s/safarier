@@ -1411,6 +1411,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         session.recordClosingController(self)
         observations.removeAll()
         webView.stopLoading()
+        session.userScriptRuntime?.cancelRequests(in: webView)
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         session.controllerClosed(self)
@@ -1679,6 +1680,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
         committedURL = webView.url
         committedScriptGeneration = session.userScriptReloadGeneration
+        // WebKit reports the commit before any script of the new page runs, so this only ends the old page's requests.
+        session.userScriptRuntime?.cancelRequests(in: webView)
         pendingNavigationURL = nil
         isLoadingErrorPage = false
         refreshUserScriptsPopoverIfShown()
@@ -1702,6 +1705,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         FileHandle.standardError.write(Data("[webcontent] 网页进程退出，重新载入\n".utf8))
+        session.userScriptRuntime?.cancelRequests(in: webView)
         reload(fromOrigin: false, initiator: .browser)
     }
 

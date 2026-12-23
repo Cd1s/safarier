@@ -30,6 +30,7 @@ public struct UserScriptMetadata: Codable, Equatable, Sendable {
     public var grants: [String]
     public var noFrames: Bool
     public var requires: [String]
+    public var connects: [String]
 
     public init(
         name: String,
@@ -43,7 +44,8 @@ public struct UserScriptMetadata: Codable, Equatable, Sendable {
         runAt: UserScriptRunAt = .documentEnd,
         grants: [String] = [],
         noFrames: Bool = false,
-        requires: [String] = []
+        requires: [String] = [],
+        connects: [String] = []
     ) {
         self.name = name
         self.namespace = namespace
@@ -57,6 +59,7 @@ public struct UserScriptMetadata: Codable, Equatable, Sendable {
         self.grants = grants
         self.noFrames = noFrames
         self.requires = requires
+        self.connects = connects
     }
 }
 
@@ -99,6 +102,7 @@ public enum UserScriptParser {
         var grants: [String] = []
         var noFrames = false
         var requires: [String] = []
+        var connects: [String] = []
 
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
@@ -147,6 +151,9 @@ public enum UserScriptParser {
                 noFrames = true
             case "require":
                 if !value.isEmpty { requires.append(value) }
+            case "connect", "domain":
+                // `@domain` is Scriptish's older name for the same thing.
+                if !value.isEmpty { connects.append(value) }
             default:
                 break
             }
@@ -177,7 +184,8 @@ public enum UserScriptParser {
             runAt: UserScriptRunAt.parse(runAtRaw),
             grants: grants,
             noFrames: noFrames,
-            requires: requires
+            requires: requires,
+            connects: connects
         )
     }
 }
@@ -304,6 +312,10 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
     public var grants: [String]
     public var noFrames: Bool
     public var requires: [String]
+    public var connects: [String]
+    /// Which header fields this record holds. Older records are completed from the stored source when they are read.
+    var metadataRevision: Int
+    static let currentMetadataRevision = 1
     public var enabledProfileIDs: Set<UUID>
     public var disabledProfileIDs: Set<UUID>
     public var enabledForAllProfiles: Bool
@@ -328,6 +340,8 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
         self.grants = metadata.grants
         self.noFrames = metadata.noFrames
         self.requires = metadata.requires
+        self.connects = metadata.connects
+        self.metadataRevision = Self.currentMetadataRevision
         self.enabledProfileIDs = enabledProfileIDs
         self.disabledProfileIDs = disabledProfileIDs
         self.enabledForAllProfiles = enabledForAllProfiles
@@ -335,7 +349,7 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
 
     private enum CodingKeys: String, CodingKey {
         case id, name, namespace, version, description, matches, includes, excludes, excludeMatches
-        case runAt, grants, noFrames, requires, enabledProfileIDs, disabledProfileIDs, enabledForAllProfiles
+        case runAt, grants, noFrames, requires, connects, metadataRevision, enabledProfileIDs, disabledProfileIDs, enabledForAllProfiles
     }
 
     public init(from decoder: Decoder) throws {
@@ -353,6 +367,8 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
         grants = try c.decodeIfPresent([String].self, forKey: .grants) ?? []
         noFrames = try c.decodeIfPresent(Bool.self, forKey: .noFrames) ?? false
         requires = try c.decodeIfPresent([String].self, forKey: .requires) ?? []
+        connects = try c.decodeIfPresent([String].self, forKey: .connects) ?? []
+        metadataRevision = try c.decodeIfPresent(Int.self, forKey: .metadataRevision) ?? 0
         enabledProfileIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .enabledProfileIDs) ?? []
         disabledProfileIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .disabledProfileIDs) ?? []
         enabledForAllProfiles = try c.decodeIfPresent(Bool.self, forKey: .enabledForAllProfiles) ?? false
@@ -371,7 +387,19 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
             runAt: runAt,
             grants: grants,
             noFrames: noFrames,
-            requires: requires
+            requires: requires,
+            connects: connects
+        )
+    }
+
+    /// Takes over a script's header and keeps the identity and the environments it is enabled in.
+    mutating func apply(_ metadata: UserScriptMetadata) {
+        self = SafarierUserScriptRecord(
+            id: id,
+            metadata: metadata,
+            enabledProfileIDs: enabledProfileIDs,
+            disabledProfileIDs: disabledProfileIDs,
+            enabledForAllProfiles: enabledForAllProfiles
         )
     }
 
@@ -421,6 +449,8 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
             required = ["GM_setClipboard", "GM.setClipboard"]
         case "openInTab":
             required = ["GM_openInTab", "GM.openInTab"]
+        case "abortRequest", "pageHidden":
+            required = ["GM_xmlhttpRequest", "GM.xmlHttpRequest"]
         case "notification":
             required = ["GM_notification", "GM.notification"]
         case "xmlhttpRequest":
@@ -535,7 +565,19 @@ public extension SafarierWorkspace {
     }
 
     func userScriptRecords() throws -> [SafarierUserScriptRecord] {
-        try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).load()
+        try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).load().map(completeOldRecord)
+    }
+
+    /// Scripts installed by an older version have no `@connect` in their record, but their source still does. Without
+    /// this, every request of such a script would ask the user, although its header lists the hosts.
+    private func completeOldRecord(_ record: SafarierUserScriptRecord) -> SafarierUserScriptRecord {
+        guard record.metadataRevision < SafarierUserScriptRecord.currentMetadataRevision,
+              let source = try? userScriptSource(for: record.id),
+              let metadata = try? UserScriptParser.parse(source, fallbackName: record.name) else { return record }
+        var completed = record
+        completed.connects = metadata.connects
+        completed.metadataRevision = SafarierUserScriptRecord.currentMetadataRevision
+        return completed
     }
 
     /// 返回指定油猴脚本当前实际启用的所有环境 ID 集合：
@@ -575,18 +617,7 @@ public extension SafarierWorkspace {
            }) {
             var updated = records[existingIndex]
             let previousVersion = updated.version
-            updated.name = metadata.name
-            updated.namespace = metadata.namespace
-            updated.version = metadata.version
-            updated.description = metadata.description
-            updated.matches = metadata.matches
-            updated.includes = metadata.includes
-            updated.excludes = metadata.excludes
-            updated.excludeMatches = metadata.excludeMatches
-            updated.runAt = metadata.runAt
-            updated.grants = metadata.grants
-            updated.noFrames = metadata.noFrames
-            updated.requires = metadata.requires
+            updated.apply(metadata)
 
             let fileManager = FileManager.default
             let destination = userScriptFileURL(for: updated.id)
@@ -730,6 +761,12 @@ public extension SafarierWorkspace {
         let removed = records.remove(at: index)
         try JSONDocumentStore<SafarierUserScriptRecord>(fileURL: userScriptsStoreURL).save(records)
         try? FileManager.default.removeItem(at: userScriptFileURL(for: removed.id))
+        // Values and decisions belong to this installation: another one gets a new ID and could never read them.
+        for directory in (try? FileManager.default.contentsOfDirectory(at: userScriptStorageDirectory, includingPropertiesForKeys: nil)) ?? [] {
+            for name in ["\(removed.id.uuidString).json", "\(removed.id.uuidString).connect.json"] {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            }
+        }
         return removed
     }
 

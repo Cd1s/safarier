@@ -9,7 +9,7 @@ Parsed from `// ==UserScript==` ... `// ==/UserScript==`:
 - `@name`, `@namespace`, `@version`, `@description`
 - `@match`, `@include`, `@exclude`, `@exclude-match`
 - `@run-at` (`document-start`, `document-body`, `document-end`, `document-idle`)
-- `@grant`, `@noframes`, `@require`
+- `@grant`, `@noframes`, `@connect`
 
 ### Supported `GM_*` & `GM.*` APIs
 - **Persistent KV Storage** (isolated per profile and per script under `userscript-storage/<profileID>/<scriptID>.json`):
@@ -22,6 +22,19 @@ Parsed from `// ==UserScript==` ... `// ==/UserScript==`:
 - **World Isolation & `@grant` Enforcement**:
   - `@grant none` scripts execute in `.page` so they can directly interact with host page state, without registering or exposing the native `safarierGM` bridge.
   - Privileged userscripts execute in an isolated `WKContentWorld` (`com.safarier.userscript`) where page scripts cannot reach `window.webkit.messageHandlers.safarierGM`. Native handlers verify content world, script enablement, `@noframes` main-frame requirement, frame request origin against `@match`/`@include`, and explicit `@grant` declarations.
+
+### Which Hosts a Script May Contact (`@connect`)
+`GM_xmlhttpRequest` follows Tampermonkey's rules:
+- The host of the page the script runs in is always allowed.
+- `@connect example.com` allows that domain and its subdomains. An IP address, `localhost` and `self` (the page's own host) are accepted too. A top-level domain such as `com` allows nothing else.
+- For any other host Safarier asks once: **Allow Once**, **Always Allow** or **Deny**. With `@connect *` it also offers **Always Allow All Websites**.
+- Decisions belong to one script in one environment. The network button next to the script in the **Userscripts & Extensions** panel lists them; choose one to forget it.
+- The first address and every redirect are checked.
+- Scripts installed with an earlier version use the `@connect` lines of their stored source, so only hosts they never declared are asked about.
+
+Only `http` and `https` addresses are allowed, for `GM_xmlhttpRequest` and for `GM_openInTab`. Addresses on this Mac and the local network need `@connect` and your approval, see [Local Network Blocking](local-network.md#userscripts). An answer may be up to 64 MB. Requests stop when their page is closed or left, or when the script calls `abort()`.
+
+Log lines never contain the query, fragment or credentials of an address.
 
 ### CLI Commands & Structured Logging
 ```bash

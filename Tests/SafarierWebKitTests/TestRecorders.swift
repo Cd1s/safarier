@@ -17,6 +17,8 @@ final class RecordingServer: @unchecked Sendable {
     private var recorded: [Request] = []
     /// Response body for a request (default `{}`), called on the server's queue.
     var reply: (Request) -> String = { _ in "{}" }
+    /// Requests that are recorded and never answered, called on the server's queue.
+    var holds: (Request) -> Bool = { _ in false }
     /// Status line and extra headers for a request (default a plain 200), called on the server's queue.
     var head: (Request) -> (status: String, headers: [String]) = { _ in ("200 OK", []) }
 
@@ -117,6 +119,7 @@ final class RecordingServer: @unchecked Sendable {
         for item in components?.queryItems ?? [] { query[item.name] = item.value ?? "" }
         let request = Request(via: tunnel == nil ? "direct" : "proxy", target: tunnel, path: components?.path ?? requestLine[1], query: query, headers: headers)
         recorded.append(request)
+        if holds(request) { return }
         let body = Data(reply(request).utf8)
         let answer = self.head(request)
         let extra = answer.headers.map { $0 + "\r\n" }.joined()

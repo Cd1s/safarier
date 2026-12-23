@@ -78,31 +78,108 @@ public final class UserScriptRuntime: NSObject {
     /// Address to open, whether to switch to it, and the address of the page the script runs in.
     public var onOpenTab: (@MainActor (URL, Bool, URL) -> Void)?
 
+    /// Asks the user whether a script may contact a host. Without a handler such a request is refused.
+    public var onConnectRequest: (@MainActor (UserScriptConnectRequest, @escaping @MainActor (UserScriptConnectAnswer) -> Void) -> Void)?
+    /// Called when a request was refused, so that a script never stops working without a visible reason.
+    public var onRefusal: (@MainActor () -> Void)?
+    /// The last host each script was refused, for the userscript panel.
+    public private(set) var refusedHosts: [UUID: String] = [:]
+    public let connectStore: UserScriptConnectStore
+
     private let valueStore: UserScriptValueStore
     private let urlSession: URLSession
+    private let sessionDelegate = UserScriptSessionDelegate()
+    private let allowsLocalNetwork: Bool
+    private let usesProxy: Bool
     private var activeBindings: [UUID: ScriptBinding] = [:]
+
+    /// An answer is held in memory and copied to the page, so it needs a limit.
+    var maximumResponseBytes = 64 * 1_048_576
+    var resolveHost: @Sendable (String) async -> [String] = { await UserScriptRequestPolicy.resolve($0) }
+
+    private struct RequestKey: Hashable {
+        let scriptID: UUID
+        let requestID: String
+    }
+
+    /// A request from the moment the script sent it until its answer went back.
+    @MainActor
+    private final class ActiveRequest {
+        let scriptID: UUID
+        let scriptName: String
+        let documentID: String
+        let pageHost: String?
+        let connects: UserScriptConnectList
+        let localHosts = UserScriptApprovedHosts()
+        weak var webView: WKWebView?
+        private(set) var isCancelled = false
+        /// Ends whatever the request is waiting for: the user's answer or the network.
+        var onCancel: (@MainActor () -> Void)?
+
+        init(record: SafarierUserScriptRecord, documentID: String, pageHost: String?, webView: WKWebView?) {
+            scriptID = record.id
+            scriptName = "\(record.name)@\(record.version)"
+            connects = UserScriptConnectList(record.connects)
+            self.documentID = documentID
+            self.pageHost = pageHost
+            self.webView = webView
+        }
+
+        func cancel() {
+            isCancelled = true
+            onCancel?()
+            onCancel = nil
+        }
+    }
+
+    private var activeRequests: [RequestKey: ActiveRequest] = [:]
+    var activeRequestCount: Int { activeRequests.count }
+
+    private struct QuestionKey: Hashable {
+        let scriptID: UUID
+        let host: String
+    }
+
+    /// One question on screen and every request that waits for its answer.
+    private struct Question {
+        let id: UUID
+        var waiting: [UUID: CheckedContinuation<UserScriptConnectAnswer, Never>] = [:]
+    }
+
+    private var questions: [QuestionKey: Question] = [:]
+    /// More open questions than this from one script are not questions any more.
+    private static let maximumQuestions = 20
 
     public init(
         profileID: UUID,
         workspace: SafarierWorkspace,
         userContentController: WKUserContentController,
         proxy: ProxySettings? = nil,
-        proxyPassword: String? = nil
+        proxyPassword: String? = nil,
+        allowsLocalNetwork: Bool = false
     ) throws {
         self.profileID = profileID
         self.workspace = workspace
         self.userContentController = userContentController
         self.valueStore = UserScriptValueStore(baseDirectory: workspace.userScriptStorageDirectory)
-        self.urlSession = try Self.makeURLSession(proxy: proxy, password: proxyPassword)
+        self.connectStore = UserScriptConnectStore(baseDirectory: workspace.userScriptStorageDirectory)
+        self.allowsLocalNetwork = allowsLocalNetwork
+        self.usesProxy = proxy != nil
+        self.urlSession = try Self.makeURLSession(proxy: proxy, password: proxyPassword, delegate: sessionDelegate)
         super.init()
     }
 
-    private static func makeURLSession(proxy: ProxySettings?, password: String?) throws -> URLSession {
+    deinit {
+        // A session keeps its delegate until it is invalidated.
+        urlSession.invalidateAndCancel()
+    }
+
+    private static func makeURLSession(proxy: ProxySettings?, password: String?, delegate: URLSessionDelegate) throws -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieAcceptPolicy = .never
         config.httpShouldSetCookies = false
         try ProxyConfigurationBuilder.apply(proxy, password: password, to: config)
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
     public static func sanitizedURLForLog(_ url: URL) -> String {
@@ -116,12 +193,31 @@ public final class UserScriptRuntime: NSObject {
         return components.string ?? "<redacted-url>"
     }
 
+    private static let addressExpression = try! NSRegularExpression(pattern: "[a-z][a-z0-9+.-]*://[^\\s\"'<>]+", options: .caseInsensitive)
+
+    /// Text from a script or a page for one log line: addresses lose their query, and a line break cannot start a line
+    /// that looks like ours.
+    static func sanitizedTextForLog(_ text: String) -> String {
+        var line = String(text.prefix(4000))
+        for match in addressExpression.matches(in: line, range: NSRange(line.startIndex..., in: line)).reversed() {
+            guard let range = Range(match.range, in: line) else { continue }
+            line.replaceSubrange(range, with: URL(string: String(line[range])).map { sanitizedURLForLog($0) } ?? "<invalid-url>")
+        }
+        return String(String.UnicodeScalarView(line.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ? " " : $0 }))
+    }
+
     private func invalidateActiveBindings() {
         generation &+= 1
         for binding in activeBindings.values {
             userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: binding.world)
         }
         activeBindings.removeAll()
+        for request in Array(activeRequests.values) { request.cancel() }
+    }
+
+    /// The page in `webView` is gone (closed, crashed, or another one was opened): nobody waits for its requests.
+    public func cancelRequests(in webView: WKWebView) {
+        for request in Array(activeRequests.values) where request.webView === webView || request.webView == nil { request.cancel() }
     }
 
     public func stop() {
@@ -262,14 +358,14 @@ public final class UserScriptRuntime: NSObject {
             return
         }
 
-        guard let frameURL = message.frameInfo.request.url else {
+        guard let page = Self.page(of: message.frameInfo, startedAt: payload["href"] as? String) else {
             log("denied \(action) for \(record.name): missing frame request URL")
             replyHandler(nil, "Missing frame request URL")
             return
         }
 
-        guard UserScriptMatcher.matches(url: frameURL, metadata: record.metadata) else {
-            log("denied \(action) for \(record.name) on unmatched origin \(Self.sanitizedURLForLog(frameURL))")
+        guard UserScriptMatcher.matches(url: page.url, metadata: record.metadata) else {
+            log("denied \(action) for \(record.name) on unmatched origin \(Self.sanitizedURLForLog(page.url))")
             replyHandler(nil, "Page origin does not match script @match/@include rules")
             return
         }
@@ -284,9 +380,9 @@ public final class UserScriptRuntime: NSObject {
 
         switch action {
         case "lifecycle":
-            let event = payload["event"] as? String ?? "unknown"
-            let url = payload["url"] as? String ?? ""
-            let detail = payload["detail"] as? String ?? ""
+            let event = Self.sanitizedTextForLog(payload["event"] as? String ?? "unknown")
+            let url = Self.sanitizedURLForLog(page.url)
+            let detail = Self.sanitizedTextForLog(payload["detail"] as? String ?? "")
             if detail.isEmpty {
                 log("\(event) \(scriptName) on \(url)")
             } else {
@@ -295,7 +391,7 @@ public final class UserScriptRuntime: NSObject {
             replyHandler(["ok": true], nil)
 
         case "log":
-            let text = payload["message"] as? String ?? ""
+            let text = Self.sanitizedTextForLog(payload["message"] as? String ?? "")
             log("log [\(scriptName)]: \(text)")
             replyHandler(["ok": true], nil)
 
@@ -351,109 +447,241 @@ public final class UserScriptRuntime: NSObject {
             }
             let active = payload["active"] as? Bool ?? true
             log("openInTab [\(scriptName)]: \(Self.sanitizedURLForLog(url)) (active=\(active))")
-            onOpenTab?(url, active, frameURL)
+            onOpenTab?(url, active, page.url)
             replyHandler(["ok": true], nil)
 
         case "notification":
-            let title = payload["title"] as? String ?? scriptName
-            let text = payload["text"] as? String ?? ""
+            let title = Self.sanitizedTextForLog(payload["title"] as? String ?? scriptName)
+            let text = Self.sanitizedTextForLog(payload["text"] as? String ?? "")
             log("notification [\(title)]: \(text)")
             replyHandler(["ok": true], nil)
 
         case "xmlhttpRequest":
-            performXMLHttpRequest(scriptName: scriptName, payload: payload, replyHandler: replyHandler)
+            let request = ActiveRequest(
+                record: record,
+                documentID: payload["documentId"] as? String ?? "",
+                pageHost: page.host,
+                webView: message.webView
+            )
+            performXMLHttpRequest(request, payload: payload, replyHandler: replyHandler)
+
+        case "abortRequest":
+            let key = RequestKey(scriptID: scriptID, requestID: payload["requestId"] as? String ?? "")
+            activeRequests[key]?.cancel()
+            replyHandler(["ok": true], nil)
+
+        case "pageHidden":
+            let documentID = payload["documentId"] as? String ?? ""
+            for request in Array(activeRequests.values) where request.scriptID == scriptID && request.documentID == documentID {
+                request.cancel()
+            }
+            replyHandler(["ok": true], nil)
 
         default:
             replyHandler(nil, "Unsupported GM action: \(action)")
         }
     }
 
+    /// The page a message comes from. `startedAt` is the address the script was started for: a page may change its own
+    /// address later (`history.pushState`), and its scripts keep running like in other userscript managers. It only
+    /// counts for the same origin, which WebKit reports.
+    private static func page(of frame: WKFrameInfo, startedAt: String?) -> (url: URL, host: String?)? {
+        guard let current = frame.request.url else { return nil }
+        let host = UserScriptHost.canonical(frame.securityOrigin.host) ?? UserScriptHost.canonical(of: current)
+        guard let start = startedAt.flatMap({ URL(string: $0) }),
+              start.scheme?.lowercased() == current.scheme?.lowercased(),
+              start.host?.lowercased() == current.host?.lowercased(),
+              start.port == current.port else { return (current, host) }
+        return (start, host)
+    }
+
     private func performXMLHttpRequest(
-        scriptName: String,
+        _ active: ActiveRequest,
         payload: [String: Any],
         replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
     ) {
-        guard let rawURL = payload["url"] as? String, let url = URL(string: rawURL) else {
+        let name = active.scriptName
+        guard let url = (payload["url"] as? String).flatMap({ URL(string: $0) }) else {
             replyHandler(nil, "Invalid URL for GM_xmlhttpRequest")
             return
         }
         guard UserScriptRequestPolicy.isWebAddress(url) else {
-            log("denied xhr [\(scriptName)]: not a web address")
+            log("denied xhr [\(name)]: not a web address")
             replyHandler(nil, UserScriptRequestPolicy.Refusal.unsupportedScheme.localizedDescription)
             return
         }
-        let method = (payload["method"] as? String ?? "GET").uppercased()
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        if let timeoutMs = payload["timeout"] as? Double, timeoutMs > 0 {
-            request.timeoutInterval = max(1, timeoutMs / 1000.0)
-        } else {
-            request.timeoutInterval = 30
+        let key = RequestKey(scriptID: active.scriptID, requestID: payload["requestId"] as? String ?? UUID().uuidString)
+        guard let request = UserScriptRequestPolicy.makeRequest(url: url, payload: payload), activeRequests[key] == nil else {
+            replyHandler(nil, UserScriptRequestPolicy.Refusal.invalidRequest.localizedDescription)
+            return
         }
-        if let headers = payload["headers"] as? [String: String] {
-            for (k, v) in headers {
-                request.setValue(v, forHTTPHeaderField: k)
-            }
-        }
-        if let dataStr = payload["data"] as? String {
-            request.httpBody = Data(dataStr.utf8)
-        }
-        let anonymous = payload["anonymous"] as? Bool ?? false
-        if anonymous {
-            request.httpShouldHandleCookies = false
-        }
+        activeRequests[key] = active
+        let method = request.httpMethod ?? "GET"
+        let safeURL = Self.sanitizedURLForLog(url)
         let responseType = (payload["responseType"] as? String ?? "text").lowercased()
         let startedAt = Date()
-
-        let session = self.urlSession
-        let delegate = UserScriptRequestDelegate()
         Task {
-            do {
-                let (data, response) = try await session.data(for: request, delegate: delegate)
-                if let refusal = delegate.refusal { throw refusal }
-                let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
-                let http = response as? HTTPURLResponse
-                let status = http?.statusCode ?? 0
-                let statusText = HTTPURLResponse.localizedString(forStatusCode: status)
-                let finalURL = response.url?.absoluteString ?? rawURL
-                var headerLines: [String] = []
-                if let allHeaders = http?.allHeaderFields {
-                    for (k, v) in allHeaders {
-                        headerLines.append("\(k): \(v)")
-                    }
-                }
-                let responseText = String(decoding: data, as: UTF8.self)
-                var result: [String: Any] = [
-                    "status": status,
-                    "statusText": statusText,
-                    "finalUrl": finalURL,
-                    "responseHeaders": headerLines.joined(separator: "\r\n"),
-                    "responseText": responseText,
-                    "readyState": 4,
-                ]
-                if responseType == "arraybuffer" || responseType == "blob" {
-                    result["responseBase64"] = data.base64EncodedString()
-                }
-                let safeURL = Self.sanitizedURLForLog(url)
-                await MainActor.run {
-                    self.log("xhr [\(scriptName)] \(method) \(safeURL) -> HTTP \(status) (\(elapsedMs)ms)")
-                    replyHandler(result, nil)
-                }
-            } catch let failure {
-                let error: any Error = delegate.refusal ?? failure
-                let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
-                let isTimeout = (error as NSError).code == NSURLErrorTimedOut
-                let safeURL = Self.sanitizedURLForLog(url)
-                await MainActor.run {
-                    self.log("xhr error [\(scriptName)] \(method) \(safeURL) (\(elapsedMs)ms): \(error.localizedDescription)")
-                    if isTimeout {
-                        replyHandler(nil, "TIMEOUT: \(error.localizedDescription)")
-                    } else {
-                        replyHandler(nil, error.localizedDescription)
-                    }
-                }
+            let result = await self.send(request, for: active)
+            self.activeRequests.removeValue(forKey: key)
+            let elapsed = Int(Date().timeIntervalSince(startedAt) * 1000)
+            switch result {
+            case .success(let answer):
+                self.log("xhr [\(name)] \(method) \(safeURL) -> HTTP \(answer.response.statusCode) (\(elapsed)ms)")
+                replyHandler(Self.scriptResponse(answer, responseType: responseType, requestedURL: url), nil)
+            case .failure(let error):
+                self.log("xhr error [\(name)] \(method) \(safeURL) (\(elapsed)ms): \(Self.sanitizedTextForLog(error.localizedDescription))")
+                self.noteRefusal(error, scriptID: active.scriptID)
+                let isTimeout = (error as? URLError)?.code == .timedOut
+                replyHandler(nil, isTimeout ? "TIMEOUT: \(error.localizedDescription)" : error.localizedDescription)
             }
         }
+    }
+
+    private static func scriptResponse(_ answer: UserScriptTransfer.Answer, responseType: String, requestedURL: URL) -> [String: Any] {
+        let status = answer.response.statusCode
+        var result: [String: Any] = [
+            "status": status,
+            "statusText": HTTPURLResponse.localizedString(forStatusCode: status),
+            "finalUrl": (answer.response.url ?? requestedURL).absoluteString,
+            "responseHeaders": answer.response.allHeaderFields.map { "\($0.key): \($0.value)" }.joined(separator: "\r\n"),
+            "responseText": String(decoding: answer.body, as: UTF8.self),
+            "readyState": 4,
+        ]
+        if responseType == "arraybuffer" || responseType == "blob" {
+            result["responseBase64"] = answer.body.base64EncodedString()
+        }
+        return result
+    }
+
+    private func noteRefusal(_ error: any Error, scriptID: UUID) {
+        switch error as? UserScriptRequestPolicy.Refusal {
+        case .localNetwork(let host), .notConnectable(let host):
+            refusedHosts[scriptID] = host
+            onRefusal?()
+        default:
+            break
+        }
+    }
+
+    private func send(_ request: URLRequest, for active: ActiveRequest) async -> Result<UserScriptTransfer.Answer, any Error> {
+        do {
+            guard let url = request.url else { throw UserScriptRequestPolicy.Refusal.invalidRequest }
+            try await authorize(url, for: active)
+        } catch {
+            return .failure(error)
+        }
+        let limit = maximumResponseBytes
+        let localHosts = active.localHosts
+        // The name may resolve to another address by the time the connection is made; the address that really answered
+        // decides. A proxy resolves names itself, and its own address says nothing about the site.
+        let checksAddress = !allowsLocalNetwork && !usesProxy
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<Result<UserScriptTransfer.Answer, any Error>, Never>) in
+            let task = urlSession.dataTask(with: request)
+            let transfer = UserScriptTransfer(
+                limit: limit,
+                accepts: { address, url in
+                    guard checksAddress, LocalNetworkGuard.isLocal(host: address) else { return true }
+                    guard let url else { return false }
+                    return UserScriptHost.canonical(of: url).map(localHosts.contains) == true || UserScriptRequestPolicy.usesSystemProxy(url)
+                },
+                redirect: { [weak self] response, next in
+                    await self?.follow(next, from: response.url, for: active) ?? .failure(.cancelled)
+                },
+                completion: { continuation.resume(returning: $0) }
+            )
+            active.onCancel = { transfer.refuse(.cancelled, task: task) }
+            sessionDelegate.start(task, transfer: transfer)
+        }
+        active.onCancel = nil
+        return result
+    }
+
+    private func follow(_ request: URLRequest, from previous: URL?, for active: ActiveRequest) async -> Result<URLRequest, UserScriptRequestPolicy.Refusal> {
+        guard let url = request.url else { return .failure(.invalidRequest) }
+        do {
+            try await authorize(url, for: active)
+            return .success(UserScriptRequestPolicy.withoutCredentials(request, movedFrom: previous))
+        } catch {
+            return .failure(error as? UserScriptRequestPolicy.Refusal ?? .invalidRequest)
+        }
+    }
+
+    /// Every address a request goes to passes here first, the ones it is redirected to as well.
+    private func authorize(_ url: URL, for active: ActiveRequest) async throws {
+        guard UserScriptRequestPolicy.isWebAddress(url) else { throw UserScriptRequestPolicy.Refusal.unsupportedScheme }
+        guard let host = UserScriptHost.canonical(of: url) else { throw UserScriptRequestPolicy.Refusal.invalidRequest }
+        var isLocal = false
+        if !allowsLocalNetwork {
+            isLocal = LocalNetworkGuard.isLocal(host: host)
+            // Behind a proxy the name must not be resolved here: that would show the site to the local resolver.
+            if !isLocal, !usesProxy, !UserScriptHost.isAddress(host), !UserScriptRequestPolicy.usesSystemProxy(url) {
+                isLocal = await resolveHost(host).contains { LocalNetworkGuard.isLocal(host: $0) }
+            }
+        }
+        let decisions = connectStore.decisions(profileID: profileID, scriptID: active.scriptID)
+        switch UserScriptRequestPolicy.verdict(host: host, pageHost: active.pageHost, isLocal: isLocal, list: active.connects, decisions: decisions) {
+        case .allow: break
+        case .refuse(let reason): throw reason
+        case .ask:
+            let isAllowed = await askUser(about: host, isLocal: isLocal, for: active)
+            guard isAllowed || active.isCancelled else { throw UserScriptRequestPolicy.Refusal.notConnectable(host) }
+        }
+        guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
+        if isLocal || host == active.pageHost { active.localHosts.insert(host) }
+    }
+
+    private func askUser(about host: String, isLocal: Bool, for active: ActiveRequest) async -> Bool {
+        guard let onConnectRequest, !active.isCancelled else { return false }
+        let key = QuestionKey(scriptID: active.scriptID, host: host)
+        guard questions[key] != nil || questions.keys.filter({ $0.scriptID == active.scriptID }).count < Self.maximumQuestions else { return false }
+        let previousCancel = active.onCancel
+        let waiter = UUID()
+        let answer = await withCheckedContinuation { (continuation: CheckedContinuation<UserScriptConnectAnswer, Never>) in
+            let isNew = questions[key] == nil
+            var question = questions[key] ?? Question(id: UUID())
+            question.waiting[waiter] = continuation
+            questions[key] = question
+            active.onCancel = { [weak self] in
+                previousCancel?()
+                self?.stopWaiting(waiter, for: key)
+            }
+            guard isNew else { return }
+            let request = UserScriptConnectRequest(
+                scriptID: active.scriptID, scriptName: active.scriptName, host: host, pageHost: active.pageHost,
+                isLocal: isLocal, offersAllHosts: active.connects.declaresAll && !isLocal, webView: active.webView
+            )
+            let id = question.id
+            onConnectRequest(request) { [weak self] answer in self?.answered(answer, key: key, questionID: id) }
+        }
+        active.onCancel = previousCancel
+        return [.allowOnce, .allowAlways, .allowAllHosts].contains(answer)
+    }
+
+    private func answered(_ answer: UserScriptConnectAnswer, key: QuestionKey, questionID: UUID) {
+        let remembered: (host: String, decision: UserScriptConnectDecision)?
+        switch answer {
+        case .allowAlways: remembered = (key.host, .allow)
+        case .allowAllHosts: remembered = (UserScriptConnectStore.allHosts, .allow)
+        case .deny: remembered = (key.host, .deny)
+        case .allowOnce, .dismissed: remembered = nil
+        }
+        if let remembered {
+            do {
+                try connectStore.set(remembered.decision, host: remembered.host, profileID: profileID, scriptID: key.scriptID)
+            } catch {
+                log("could not save the decision about \(remembered.host): \(error.localizedDescription)")
+            }
+        }
+        guard let question = questions[key], question.id == questionID else { return }
+        questions.removeValue(forKey: key)
+        for continuation in question.waiting.values { continuation.resume(returning: answer) }
+    }
+
+    private func stopWaiting(_ waiter: UUID, for key: QuestionKey) {
+        guard let continuation = questions[key]?.waiting.removeValue(forKey: waiter) else { return }
+        // The question stays on screen, but a later request asks again instead of waiting for it.
+        if questions[key]?.waiting.isEmpty == true { questions.removeValue(forKey: key) }
+        continuation.resume(returning: .dismissed)
     }
 
     // MARK: - JS 包装与 URL 匹配门控
@@ -590,6 +818,8 @@ public final class UserScriptRuntime: NSObject {
           const __sfrScriptId = __sfrMeta.id;
           const __sfrToken = \(serializeJSON(["t": bridgeToken])).t;
           const __sfrListeners = new Map();
+          const __sfrDocument = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join('-');
+          let __sfrRequestSeq = 1;
           let __sfrListenerSeq = 1;
 
           function __sfrBridge(action, extra) {
@@ -597,12 +827,14 @@ public final class UserScriptRuntime: NSObject {
             if (!handler || typeof handler.postMessage !== 'function') {
               return Promise.reject(new Error('Safarier GM bridge unavailable'));
             }
-            return handler.postMessage(Object.assign({
+            // `extra` can hold page data, so it must not replace the fields that say what is asked for.
+            return handler.postMessage(Object.assign({}, extra, {
               token: __sfrToken,
               action,
               scriptId: __sfrScriptId,
-              scriptName: __sfrMeta.name + '@' + __sfrMeta.version
-            }, extra || {}));
+              documentId: __sfrDocument,
+              href: __sfrHref
+            }));
           }
 
           function __sfrNotifyListeners(key, oldVal, newVal) {
@@ -712,8 +944,8 @@ public final class UserScriptRuntime: NSObject {
             __sfrMenus.delete(id);
           }
           function GM_notification(detailsOrText, title) {
-            const payload = typeof detailsOrText === 'string' ? { text: detailsOrText, title: title || __sfrMeta.name } : (detailsOrText || {});
-            __sfrBridge('notification', payload).catch(() => {});
+            const d = typeof detailsOrText === 'string' ? { text: detailsOrText, title } : (detailsOrText || {});
+            __sfrBridge('notification', { text: String(d.text ?? ''), title: String(d.title || __sfrMeta.name) }).catch(() => {});
           }
           function GM_getResourceText() { return ''; }
           function GM_getResourceURL() { return ''; }
@@ -731,21 +963,35 @@ public final class UserScriptRuntime: NSObject {
           }
           function GM_xmlhttpRequest(details) {
             const d = details || {};
+            let address = String(d.url || '');
+            try { address = new URL(address, __sfrHref).href; } catch (_) {}
             const reqPayload = {
-              method: d.method || 'GET',
-              url: String(d.url || ''),
+              requestId: __sfrDocument + ':' + __sfrRequestSeq++,
+              method: String(d.method || 'GET'),
+              url: address,
               headers: d.headers || {},
               data: typeof d.data === 'string' ? d.data : undefined,
               timeout: typeof d.timeout === 'number' ? d.timeout : 30000,
               responseType: d.responseType || 'text',
               anonymous: Boolean(d.anonymous)
             };
-            let aborted = false;
+            let finished = false;
+            if (__sfrRequestSeq === 2) {
+              window.addEventListener('pagehide', () => { __sfrBridge('pageHidden').catch(() => {}); });
+            }
+            function __sfrAborted() {
+              if (finished) return;
+              finished = true;
+              const evt = { context: d.context, error: 'aborted', status: 0, statusText: '', responseText: '', readyState: 4 };
+              if (typeof d.onabort === 'function') d.onabort(evt);
+              if (typeof d.onloadend === 'function') d.onloadend(evt);
+            }
             if (typeof d.onloadstart === 'function') {
               try { d.onloadstart({ context: d.context, readyState: 1 }); } catch (_) {}
             }
             __sfrBridge('xmlhttpRequest', reqPayload).then(res => {
-              if (aborted) return;
+              if (finished) return;
+              finished = true;
               let response = res.responseText;
               if (reqPayload.responseType === 'json') {
                 try { response = JSON.parse(res.responseText); } catch (_) {}
@@ -765,8 +1011,13 @@ public final class UserScriptRuntime: NSObject {
               if (typeof d.onload === 'function') d.onload(evt);
               if (typeof d.onloadend === 'function') d.onloadend(evt);
             }).catch(err => {
-              if (aborted) return;
               const errStr = String(err);
+              if (errStr.includes('ABORTED')) return __sfrAborted();
+              if (finished) {
+                console.error('[Safarier UserScript]', __sfrMeta.name, err);
+                return;
+              }
+              finished = true;
               const evt = { context: d.context, error: errStr, status: 0, statusText: errStr, responseText: '' };
               if (errStr.includes('TIMEOUT:') && typeof d.ontimeout === 'function') {
                 d.ontimeout(evt);
@@ -775,7 +1026,13 @@ public final class UserScriptRuntime: NSObject {
               }
               if (typeof d.onloadend === 'function') d.onloadend(evt);
             });
-            return { abort() { aborted = true; } };
+            return {
+              abort() {
+                if (finished) return;
+                __sfrBridge('abortRequest', { requestId: reqPayload.requestId }).catch(() => {});
+                __sfrAborted();
+              }
+            };
           }
           const GM = {
             info: GM_info,
@@ -881,7 +1138,8 @@ public enum UserScriptSupport {
             workspace: workspace,
             userContentController: configuration.userContentController,
             proxy: proxy,
-            proxyPassword: proxyPassword
+            proxyPassword: proxyPassword,
+            allowsLocalNetwork: profile.allowsLocalNetworkAccess
         )
         let loaded = runtime.reload()
         let state: CapabilityState = loaded.isEmpty

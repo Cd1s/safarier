@@ -282,6 +282,7 @@ public struct SafarierWorkspace: Sendable {
             singboxDirectory.appendingPathComponent("\(id).pid"),
             singboxDirectory.appendingPathComponent("mieru/\(id).json"),
             singboxDirectory.appendingPathComponent("mieru/\(id).pid"),
+            userScriptStorageDirectory.appendingPathComponent(id, isDirectory: true),
         ] {
             try? FileManager.default.removeItem(at: url)
         }

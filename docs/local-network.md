@@ -18,6 +18,19 @@ Once a local page is open, it can make its own requests and follow links to othe
 
 Websites and extensions cannot send a tab or pop-up window to a local address. A redirect from a page, `window.open`, a userscript's `GM_openInTab` on a public page, or a `tabs.create` / `tabs.update` call is refused. Without this rule, a site could detect open ports from whether such a navigation loads or fails.
 
+## Userscripts
+
+Safarier sends `GM_xmlhttpRequest` requests itself, outside WebKit, so the content rules do not see them. The same addresses are blocked there by a separate check, for the first address and for every redirect. Different spellings of an address (`127.1`, `0x7f000001`) count as the address.
+
+A userscript that talks to a tool on this Mac or in the network, such as aria2, still works when both are true:
+
+1. The script names the address in its header, for example `// @connect 127.0.0.1`. `@connect *` is not enough.
+2. You allow that script to contact that address in this environment. Safarier asks the first time and remembers **Always Allow** and **Deny**. To take a decision back, click the network button next to the script in the **Userscripts & Extensions** panel.
+
+An environment that allows local network access skips the second step. A script on a local page can always contact that page's own host.
+
+In an environment that connects directly, Safarier also resolves the name first and treats a name that leads to a local address as local. If the name leads somewhere else by the time the connection is made, the request is sent, but the script does not get the answer. With a proxy, a node or a system proxy, Safarier does not resolve names, because that would reveal them to the local DNS server; the limits below apply.
+
 ## Turning it off
 
 Turn on **Allow Websites to Access the Local Network** under **Privacy & Fingerprint Protection** in the environment editor. You can also run `safarier profile update PROFILE_ID --allow-local-network`. Use `--no-allow-local-network` to block again. Restart the environment to apply the change.
@@ -26,10 +39,9 @@ The start page's privacy report lists **Local network blocking** when the rules 
 
 ## Limits
 
-- The rules match the host in the URL. A public domain that resolves to a local address, such as `127.0.0.1.nip.io`, is not blocked by name:
+- The rules match the host in the URL. A web page or extension can use a public domain that resolves to a local address, such as `127.0.0.1.nip.io`. It is not blocked by name:
   - In a direct environment, it connects locally.
   - With a remote proxy or a subscription node, the proxy resolves the name on its own side, so it cannot reach this Mac.
   - With a proxy running on this Mac, such as Clash, that proxy's own routing decides.
 - A public address that redirects to a local one is blocked, even when you opened it yourself. Sign-ins that return to an app on this Mac (an OAuth callback to `http://127.0.0.1:…`) need local network access allowed for that environment.
-- `GM_xmlhttpRequest` in userscripts is not covered: Safarier sends these requests itself, outside WebKit. Only enable userscripts you trust.
 - WebRTC is not covered. Environments with a proxy or node turn WebRTC off by default.

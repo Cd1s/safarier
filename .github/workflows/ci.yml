@@ -19,11 +19,16 @@ on:
         type: choice
         options: [macos-26, macos-15, xcode-27]
         default: macos-26
+      package:
+        description: "Instead of the tests: build the arm64 package like release.yml and start it on every macOS version."
+        type: boolean
+        default: false
 
 # A focused run proves only the tests it ran, so its name says so. Pushes and pull requests always run everything.
 # A run on another system than usual says so too.
 run-name: >-
-  ${{ inputs.filter && inputs.os != 'macos-26' && format('Partial CI ({0}) on {1}', inputs.filter, inputs.os)
+  ${{ inputs.package && 'Package check'
+  || inputs.filter && inputs.os != 'macos-26' && format('Partial CI ({0}) on {1}', inputs.filter, inputs.os)
   || inputs.filter && format('Partial CI ({0})', inputs.filter)
   || inputs.os && inputs.os != 'macos-26' && format('Full CI on {0}', inputs.os)
   || '' }}
@@ -33,11 +38,12 @@ permissions:
 
 # A newer run replaces the older one for the same branch, system and filter; different ones can run side by side.
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.os || 'macos-26' }}-${{ inputs.filter }}
+  group: ci-${{ github.ref }}-${{ inputs.package && 'package' || 'test' }}-${{ inputs.os || 'macos-26' }}-${{ inputs.filter }}
   cancel-in-progress: true
 
 jobs:
   test:
+    if: ${{ !inputs.package }}
     name: test (${{ matrix.part }})
     runs-on: ${{ inputs.os || 'macos-26' }}
     timeout-minutes: 40
@@ -119,3 +125,61 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/test.log" ] || exit 0  # the build failed
           SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" python3 scripts/ci-crash-summary.py "$RUNNER_TEMP/test.log"
+
+  # What users run is a release build made on macOS 26, not the debug build that the tests make on the system they run on.
+  package:
+    if: ${{ inputs.package }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Restore bundled sing-box
+        id: sing-box
+        uses: actions/cache@v6
+        with:
+          path: out/sing-box
+          key: sing-box-universal-go1.26-${{ hashFiles('scripts/build-singbox.sh') }}
+
+      - uses: actions/setup-go@v6
+        if: steps.sing-box.outputs.cache-hit != 'true'
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Build bundled sing-box
+        if: steps.sing-box.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/build-singbox.sh
+
+      - name: Package
+        run: |
+          scripts/build-mieru.sh
+          SINGBOX_DIR="$PWD/out/sing-box" SAFARIER_ARCH=arm64 scripts/build-app.sh
+          ditto -c -k --sequesterRsrc --keepParent dist/Safarier.app Safarier.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: Safarier.zip
+          retention-days: 3
+
+  package-smoke:
+    name: package on ${{ matrix.os }}
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26, macos-15]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+
+      - name: Start the package
+        run: python3 scripts/smoke-test-package.py Safarier.zip

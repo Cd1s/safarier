@@ -148,12 +148,31 @@ enum AgentPageScript {
           if (!el || !el.isConnected) throw new Error('Stale element reference; take a new snapshot: ' + raw);
           return el;
         }
-        const el = document.querySelector(raw) || this.all(raw)[0];
+        let el = document.querySelector(raw);
+        if (!el || !this.usable(el)) {
+          const all = this.all(raw);
+          el = all.find(other => this.usable(other)) || all[0];
+        }
         if (!el) throw new Error('Element not found: ' + raw);
         return el;
       },
-      has(target) {
-        try { return Boolean(this.resolve(target)); } catch (_) { return false; }
+      isFileInput(el) { return el.localName === 'input' && el.type === 'file'; },
+      // An action needs an element a person could see. A file input is the exception: pages hide it behind their own button.
+      usable(el) { return this.visible(el) || this.isFileInput(el); },
+      describe(el) {
+        const id = el.id ? ' id="' + String(el.id).slice(0, 60) + '"' : '', text = this.clean(el.getAttribute('aria-label') || el.textContent).slice(0, 60);
+        return '<' + el.localName + id + '>' + (text ? ' ' + JSON.stringify(text) : '');
+      },
+      match(target) {
+        try {
+          const el = this.resolve(target);
+          return { usable: this.usable(el), file: this.isFileInput(el), text: this.describe(el) };
+        } catch (_) { return null; }
+      },
+      // The embedded pages that this document shows.
+      framePlacements() {
+        const view = { x: 0, y: 0, scaleX: 1, scaleY: 1, clip: [0, 0, 0, 0] };
+        return this.elementsInOrder('iframe, frame').filter(el => el.contentWindow && this.visible(el)).map(el => ({ ref: '', ...this.framePlacement(el, view) }));
       },
       // Position of a window among the frames of its parent. Both sides can compute it, also across origins.
       frameIndex(child, parent) {
@@ -266,6 +285,7 @@ enum AgentPageScript {
       },
       prepare(target) {
         const el = this.resolve(target);
+        if (!this.usable(el)) throw new Error('Element is hidden: ' + this.describe(el) + '. Use one that a snapshot lists');
         el.scrollIntoView({ block: 'center', inline: 'center' });
         if (el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true') throw new Error('Element is not editable or enabled');
         if (typeof el.focus === 'function') el.focus();

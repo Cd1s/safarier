@@ -222,7 +222,7 @@ final class AgentBridgeServer {
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                let place = try await page.place(target, frame: request.frame)
+                let place = try await page.actionPlace(target, frame: request.frame)
                 return try await act(page, "safarier.click(target)", ["target": target], in: place.frame, done: "clicked \(place.label)")
             case .fill:
                 guard let target = request.target, !target.isEmpty else {
@@ -231,7 +231,7 @@ final class AgentBridgeServer {
                 let value = request.value ?? ""
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                let place = try await page.place(target, frame: request.frame)
+                let place = try await page.actionPlace(target, frame: request.frame)
                 return try await act(page, "safarier.fill(target, value)", ["target": target, "value": value], in: place.frame, done: "filled \(place.label)")
             case .wait:
                 guard let condition = AgentWaitCondition(rawValue: request.condition ?? "visible") else {
@@ -248,7 +248,7 @@ final class AgentBridgeServer {
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                let place = try await page.place(target, frame: request.frame)
+                let place = try await page.actionPlace(target, frame: request.frame)
                 let summary = try await page.helper(
                     "safarier.type(target, value, delay)",
                     ["target": target, "value": request.value ?? "", "delay": request.delayMs ?? 30], in: place.frame
@@ -268,7 +268,7 @@ final class AgentBridgeServer {
                 guard let target = request.target, !target.isEmpty else { throw AgentPageError("Missing target") }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                let place = try await page.place(target, frame: request.frame)
+                let place = try await page.actionPlace(target, frame: request.frame)
                 let upload = try AgentUpload(paths: request.files ?? [], frame: place.frame)
                 guard controller.agentUpload == nil else { throw AgentPageError("Another upload is waiting in this tab") }
                 controller.agentUpload = upload

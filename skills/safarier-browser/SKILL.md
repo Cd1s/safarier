@@ -42,7 +42,7 @@ A snapshot covers the frames that can be seen, cross-origin ones included. Each 
 "$SF" agent eval "Test Space" 'return location.href;' --frame f1
 ```
 
-`click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
+`click`, `fill`, `type`, `wait` and `eval` accept `--frame NAME` (`main` for the main frame). Without it, a selector is looked up in the main frame first and then in the others; if several of them match, the command stops and names them. `click`, `fill` and `type` need an element that is visible, in a visible frame; the error names a hidden match. Only a file input may be hidden, because pages put their own button in front of it. `wait` looks in all frames, `eval` runs in the main one. A reference into a frame that was removed or went to another page fails: take a new snapshot.
 
 ## Dialogs
 

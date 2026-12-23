@@ -188,28 +188,76 @@ struct AgentPage {
         return frame
     }
 
-    /// `f2e5` and `--frame f2` name the frame. A selector without a frame means the main frame, or else the only other
-    /// frame that has a match: acting on one of several would be a guess.
+    /// `f2e5` and `--frame f2` name the frame; without either it is the main one.
     func place(_ target: String, frame requested: String?) async throws -> Place {
         let requested = requested.flatMap { $0.isEmpty ? nil : $0 }
         let named = Self.frameName(inReference: target)
         if let named, let requested, named != requested {
             throw AgentPageError("\(target) is not in frame \(requested)")
         }
-        if let name = named ?? requested, name != "main" {
-            return Place(frame: try await frame(named: name), name: name, target: target)
+        guard let name = named ?? requested, name != "main" else { return Place(frame: nil, name: nil, target: target) }
+        return Place(frame: try await frame(named: name), name: name, target: target)
+    }
+
+    private struct Match: Decodable {
+        var usable: Bool
+        var file: Bool
+        var text: String
+    }
+
+    /// Where to click or type. The element and its frame must be visible, as in a snapshot; only a file input may be hidden.
+    /// A selector without a frame means the main frame, or else the only other frame that has a visible match: acting on
+    /// one of several would be a guess.
+    func actionPlace(_ target: String, frame requested: String?) async throws -> Place {
+        let main = try await place(target, frame: requested)
+        if let frame = main.frame {
+            if try await isShown(frame) { return main }
+            let found = try await match(target, in: frame)
+            if let found, found.file { return main }
+            throw AgentPageError("Frame \(main.name ?? "") is hidden" + (found.map { "; \(target) is \($0.text) in it" } ?? ""))
         }
-        let main = Place(frame: nil, name: nil, target: target)
+        // The helper itself refuses a hidden element here and names it.
         if requested == "main" || Self.isReference(target) { return main }
-        if try await has(target, in: nil) { return main }
+        var hidden: [String] = []
+        if let found = try await match(target, in: nil) {
+            if found.usable { return main }
+            hidden.append(found.text)
+        }
         var matches: [Place] = []
         for frame in try await frames() ?? [] where frame.parent != nil {
-            if (try? await has(target, in: frame)) == true { matches.append(Place(frame: frame, name: names.name(of: frame), target: target)) }
+            guard let name = names.name(of: frame), let found = try? await match(target, in: frame) else { continue }
+            let shown = found.file ? true : found.usable ? (try? await isShown(frame)) == true : false
+            if shown {
+                matches.append(Place(frame: frame, name: name, target: target))
+            } else {
+                hidden.append("\(found.text) in frame \(name)")
+            }
         }
         if matches.count > 1 {
             throw AgentPageError("\(target) matches in several frames (\(matches.compactMap(\.name).joined(separator: ", "))); choose one with --frame")
         }
-        return matches.first ?? main
+        if let only = matches.first { return only }
+        if !hidden.isEmpty { throw AgentPageError("\(target) matches only what is hidden: \(hidden.prefix(5).joined(separator: ", "))") }
+        return main
+    }
+
+    /// Whether a person can see the frame: its element, and every frame around it. A document does not know that by itself.
+    func isShown(_ frame: WebPageFrame) async throws -> Bool {
+        let frames = try await frames() ?? []
+        var next = frames.firstIndex { $0.handle.isEqual(frame.handle) }
+        while let index = next {
+            guard let parent = frames[index].parent else { return true }
+            let siblings = frames.indices.filter { frames[$0].parent == parent }
+            var identities: [Int: FrameIdentity] = [:]
+            for sibling in siblings {
+                identities[sibling] = try? decode(FrameIdentity.self, try await helper("safarier.identify()", in: frames[sibling], limit: 3))
+            }
+            let container = parent == 0 ? nil : frames[parent]
+            let placements = try decode([FramePlacement].self, try await helper("safarier.framePlacements()", in: container, limit: 3))
+            guard Self.match(siblings, identities, placements).contains(where: { $0.child == index && !$0.mayBeHidden }) else { return false }
+            next = parent
+        }
+        return false
     }
 
     /// The main frame and then every other one.
@@ -218,8 +266,8 @@ struct AgentPage {
         return [Place(frame: nil, name: nil, target: target)] + embedded.map { Place(frame: $0, name: names.name(of: $0), target: target) }
     }
 
-    private func has(_ target: String, in frame: WebPageFrame?) async throws -> Bool {
-        try await helper("safarier.has(target)", ["target": target], in: frame, limit: 3) == "true"
+    private func match(_ target: String, in frame: WebPageFrame?) async throws -> Match? {
+        try decode(Match?.self, try await helper("safarier.match(target)", ["target": target], in: frame, limit: 3))
     }
 
     static func isReference(_ target: String) -> Bool {
@@ -307,7 +355,7 @@ struct AgentPage {
             let parent = done[next]
             next += 1
             let children = frames.indices.filter { frames[$0].parent == parent.index }
-            for (child, placement) in Self.match(children, identities, parent.snapshot.frames) {
+            for (child, placement, _) in Self.match(children, identities, parent.snapshot.frames) {
                 guard let name = names.name(of: frames[child]) else { continue }
                 guard infos.count < Self.maximumFrames else {
                     sections.append("More frames are not listed; name one with --frame.")
@@ -358,15 +406,17 @@ struct AgentPage {
     /// Pairs frames with the elements that show them. `window.frames` does not list a frame inside a shadow tree, so those
     /// are paired by size, and only if that is unambiguous: a wrong pair would give wrong coordinates.
     /// Frames that cannot be seen are left out.
-    private static func match(_ children: [Int], _ identities: [Int: FrameIdentity], _ placements: [FramePlacement]) -> [(Int, FramePlacement?)] {
+    private static func match(
+        _ children: [Int], _ identities: [Int: FrameIdentity], _ placements: [FramePlacement]
+    ) -> [(child: Int, placement: FramePlacement?, mayBeHidden: Bool)] {
         children.compactMap { child in
             guard let identity = identities[child] else {
                 // It did not answer: list it, so that the agent knows something is there.
-                return placements.count == children.count ? (child, nil) : nil
+                return placements.count == children.count ? (child, nil, true) : nil
             }
             guard identity.width > 1, identity.height > 1 else { return nil }
             if identity.index >= 0 {
-                return placements.first { $0.index == identity.index }.map { (child, $0) }
+                return placements.first { $0.index == identity.index }.map { (child, $0, false) }
             }
             func fits(_ placement: FramePlacement) -> Bool {
                 placement.index < 0 && abs(placement.width - identity.width) <= 1 && abs(placement.height - identity.height) <= 1
@@ -375,7 +425,8 @@ struct AgentPage {
                 identities[other].map { $0.index < 0 && abs($0.width - identity.width) <= 1 && abs($0.height - identity.height) <= 1 } ?? false
             }
             let candidates = placements.filter(fits)
-            return (child, twins.count == 1 && candidates.count == 1 ? candidates[0] : nil)
+            guard !candidates.isEmpty else { return nil }
+            return (child, twins.count == 1 && candidates.count == 1 ? candidates[0] : nil, candidates.count < twins.count)
         }
     }
 

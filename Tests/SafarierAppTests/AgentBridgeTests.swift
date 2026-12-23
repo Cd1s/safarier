@@ -530,6 +530,34 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertNil(old.protocolVersion)
     }
 
+    func testActionsNeverTouchWhatIsHidden() throws {
+        let trap = "<button id='delete' onclick='document.title=\"hit\"'>Delete all</button>"
+        _ = try loadFixture("""
+        <button id="off" style="display:none" onclick="document.title='hit'">Off</button>
+        <button class="two" style="display:none">First</button><button class="two" onclick="this.textContent='Clicked'">Second</button>
+        \(frame(trap, style: "display:none"))\(frame(trap, style: "visibility:hidden"))\(frame(trap, style: "width:0;height:0;border:0"))
+        \(frame(frame(trap, style: "width:90px;height:50px"), style: "visibility:hidden;width:200px;height:90px"))
+        """)
+        let inFrames = try failure(AgentRequest(action: .click, target: "#delete"))
+        XCTAssertTrue(inFrames.contains("matches only what is hidden") && inFrames.contains("<button id=\"delete\"> \"Delete all\" in frame f1"), inFrames)
+        for name in ["f1", "f2", "f3", "f5"] {
+            let explicit = try failure(AgentRequest(action: .click, target: "#delete", frame: name))
+            XCTAssertTrue(explicit.contains("Frame \(name) is hidden"), explicit)
+            XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return document.title;", frame: name)).evalResultJSON, "\"\"")
+        }
+        for frame in [nil, "main"] {
+            let inMain = try failure(AgentRequest(action: .click, target: "#off", frame: frame))
+            XCTAssertTrue(inMain.contains("hidden") && inMain.contains("<button id=\"off\"> \"Off\""), inMain)
+        }
+        XCTAssertFalse(try AgentIPCClient.send(AgentRequest(action: .eval, script: "safarier.click('#off');"), to: workspace.agentSocketURL(for: profile.id)).ok)
+        XCTAssertEqual(try evaluate("return {title: document.title};")["title"] as? String, "Agent Fixture")
+        _ = try failure(AgentRequest(action: .wait, target: "#delete", timeoutMs: 100))
+        _ = try send(AgentRequest(action: .wait, target: "#delete", timeoutMs: 1000, condition: "gone"))
+
+        _ = try send(AgentRequest(action: .click, target: ".two"))
+        _ = try send(AgentRequest(action: .wait, target: "Clicked", timeoutMs: 1000))
+    }
+
     func testFrameThatRunsNoScriptsDoesNotStopTheOthers() throws {
         _ = try loadFixture("<iframe sandbox srcdoc='<p>Static</p>' style='width:200px;height:60px'></iframe>" + frame("<button>Works</button>", style: "width:200px;height:60px"))
         let snapshot = try XCTUnwrap(try send(AgentRequest(action: .snapshot)).snapshot)

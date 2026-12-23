@@ -103,6 +103,9 @@ final class ProxyLeakMatrixTests: XCTestCase {
                 try await lab.startChannels(["download"])
                 await lab.settle(seconds: 1)
                 printMatrix(lab, "\(variant.name), proxy down")
+                let failure = await lab.browser.load(lab.url(variant.scheme, "next-page", "/page.html"))
+                XCTAssertNotNil(failure, "\(variant.name): a page loaded without the proxy")
+                XCTAssertEqual(lab.observe("next-page"), LeakObservation(), variant.name)
                 for tag in LeakLab.channels { XCTAssertEqual(lab.observe(tag), LeakObservation(), "\(variant.name) \(tag)") }
                 assertNothingDirect(lab, variant.name)
             }

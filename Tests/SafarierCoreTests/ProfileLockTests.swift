@@ -28,6 +28,71 @@ final class ProfileLockTests: XCTestCase {
         XCTAssertNoThrow(try ProfileLock.acquire(profileID: id, in: directory))
     }
 
+    /// The manager looks at every lock every two seconds. However often it looks, the lock has to stay free.
+    func testLookingAtLocksNeverTakesThem() throws {
+        let workspace = SafarierWorkspace(root: directory)
+        let locks = workspace.locksDirectory
+        let id = UUID()
+        try ProfileLock.acquire(profileID: id, in: locks).release()
+        try ManagerLock.acquire(in: locks).release()
+        let watching = DispatchGroup()
+        let deadline = Date().addingTimeInterval(0.5)
+        for _ in 0..<3 {
+            DispatchQueue.global().async(group: watching) {
+                while Date() < deadline { _ = (workspace.isRunning(id), workspace.runnerPID(id), workspace.managerPID()) }
+            }
+        }
+        // Without the patience of `acquire`, which would hide the collision.
+        var refused = 0
+        for url in [locks.appendingPathComponent("\(id.uuidString).lock"), ManagerLock.lockURL(in: locks)] {
+            let fd = open(url.path, O_RDWR)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            defer { close(fd) }
+            for _ in 0..<50_000 {
+                if flock(fd, LOCK_EX | LOCK_NB) == 0 { flock(fd, LOCK_UN) } else { refused += 1 }
+            }
+        }
+        watching.wait()
+        XCTAssertEqual(refused, 0)
+    }
+
+    /// Managers of an older version still take the lock for an instant.
+    func testStartSurvivesShortForeignLock() throws {
+        let id = UUID()
+        let url = try ProfileLock.acquire(profileID: id, in: directory).fileURL
+        let probe = open(url.path, O_RDONLY)
+        XCTAssertEqual(flock(probe, LOCK_SH | LOCK_NB), 0)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.015) { close(probe) }
+        try ProfileLock.acquire(profileID: id, in: directory).release()
+    }
+
+    func testSecondRealStartIsRefusedQuickly() throws {
+        let id = UUID()
+        let lock = try ProfileLock.acquire(profileID: id, in: directory)
+        defer { lock.release() }
+        let start = Date()
+        XCTAssertThrowsError(try ProfileLock.acquire(profileID: id, in: directory)) {
+            XCTAssertEqual($0 as? ProfileLockError, .alreadyRunning(id))
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertTrue(ProfileLock.isHeldByRunner(profileID: id, in: directory))
+    }
+
+    func testStartWaitsForCleanupInsteadOfFailing() throws {
+        let workspace = SafarierWorkspace(root: directory)
+        let id = UUID()
+        let cleanup = try ProfileLock.acquire(profileID: id, in: workspace.locksDirectory, purpose: .cleanup)
+        XCTAssertFalse(workspace.isRunning(id), "nothing runs, so launching must not be refused")
+        XCTAssertNil(workspace.runnerPID(id))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { cleanup.release() }
+        let runner = try ProfileLock.acquire(profileID: id, in: workspace.locksDirectory)
+        defer { runner.release() }
+        XCTAssertTrue(workspace.isRunning(id))
+        XCTAssertEqual(workspace.runnerPID(id), getpid())
+        XCTAssertThrowsError(try ProfileLock.acquire(profileID: id, in: workspace.locksDirectory, purpose: .cleanup),
+                             "a cleanup never waits for a running environment")
+    }
+
     func testDifferentProfilesDoNotBlockEachOther() throws {
         let a = try ProfileLock.acquire(profileID: UUID(), in: directory)
         let b = try ProfileLock.acquire(profileID: UUID(), in: directory)

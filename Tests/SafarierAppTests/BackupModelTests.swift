@@ -66,6 +66,16 @@ final class BackupModelTests: XCTestCase {
             window.orderFrontRegardless()
             try await Task.sleep(nanoseconds: 1_500_000_000)
             XCTAssertGreaterThan(host.fittingSize.height, 300, "\(name): the import is taller once it shows its plan")
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let text = (rep.representation(using: .jpeg, properties: [.compressionFactor: 0.6]) ?? Data()).base64EncodedString()
+                var index = text.startIndex
+                while index < text.endIndex {
+                    let end = text.index(index, offsetBy: 3000, limitedBy: text.endIndex) ?? text.endIndex
+                    print("IMG \(name) \(text[index..<end])")
+                    index = end
+                }
+            }
             window.close()
         }
     }

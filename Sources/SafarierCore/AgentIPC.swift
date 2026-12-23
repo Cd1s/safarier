@@ -23,6 +23,7 @@ public enum AgentCommandAction: String, Codable, Equatable, Sendable {
     case reloadExtensions
     case dialog
     case upload
+    case downloads
 }
 
 public struct AgentRequest: Codable, Equatable, Sendable {
@@ -44,6 +45,9 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     public var answer: String?
     /// Absolute paths for `upload`.
     public var files: [String]?
+    /// For `downloads`: wait until one has ended, the one with this number or the next one not reported by a wait yet.
+    public var waits: Bool?
+    public var download: Int?
 
     public init(
         action: AgentCommandAction,
@@ -60,7 +64,9 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         timeoutMs: Double? = nil,
         frame: String? = nil,
         answer: String? = nil,
-        files: [String]? = nil
+        files: [String]? = nil,
+        waits: Bool? = nil,
+        download: Int? = nil
     ) {
         self.action = action
         self.tab = tab
@@ -77,6 +83,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         self.frame = frame
         self.answer = answer
         self.files = files
+        self.waits = waits
+        self.download = download
     }
 }
 
@@ -84,11 +92,11 @@ public struct AgentRequest: Codable, Equatable, Sendable {
 /// Unknown response fields are ignored on both sides, but an old app would also ignore a request field it does not know, and
 /// then act on the wrong element. So a request that needs something newer is only sent after a look at the app's version.
 extension AgentRequest {
-    /// 1: apps that do not report a version. 2: frames, dialogs, uploads.
+    /// 1: apps that do not report a version. 2: frames, dialogs, uploads, downloads.
     public static let currentProtocol = 2
 
     public var requiredProtocol: Int {
-        frame != nil || [.dialog, .upload].contains(action) ? 2 : 1
+        frame != nil || [.dialog, .upload, .downloads].contains(action) ? 2 : 1
     }
 
     /// The name of the action, if that is what makes a request unreadable.
@@ -121,6 +129,40 @@ public struct AgentDialog: Codable, Equatable, Sendable {
     public var summary: String {
         "\(kind)\(host.flatMap { $0.isEmpty ? nil : " from \($0)" } ?? ""): \"\(message)\"" + (defaultText.map { " default=\"\($0)\"" } ?? "")
             + (needsPerson ? " (for the person: use agent focus, or dismiss it)" : "")
+    }
+}
+
+public struct AgentDownload: Codable, Equatable, Sendable {
+    public enum State: String, Codable, Sendable {
+        case running, finished, failed
+    }
+
+    /// Counts up from 1 while the environment runs.
+    public var number: Int
+    public var name: String
+    public var state: State
+    /// Nil until the server has answered and the file has a place.
+    public var path: String?
+    public var url: String?
+    public var receivedBytes: Int64
+    public var totalBytes: Int64?
+    public var error: String?
+
+    public init(number: Int, name: String, state: State, path: String? = nil, url: String? = nil, receivedBytes: Int64 = 0, totalBytes: Int64? = nil, error: String? = nil) {
+        self.number = number
+        self.name = name
+        self.state = state
+        self.path = path
+        self.url = url
+        self.receivedBytes = receivedBytes
+        self.totalBytes = totalBytes
+        self.error = error
+    }
+
+    public var summary: String {
+        var text = "\(number)  \(state.rawValue)  \(path ?? name)"
+        if state == .running { text += "  \(receivedBytes)" + (totalBytes.map { " of \($0)" } ?? "") + " bytes" }
+        return text + (error.map { "  \($0)" } ?? "")
     }
 }
 
@@ -224,6 +266,7 @@ public struct AgentResponse: Codable, Equatable, Sendable {
     public var protocolVersion: Int?
     /// A dialog that is open over the tab the request was for.
     public var dialog: AgentDialog?
+    public var downloads: [AgentDownload]?
 
     public init(
         ok: Bool,
@@ -236,7 +279,8 @@ public struct AgentResponse: Codable, Equatable, Sendable {
         evalResultJSON: String? = nil,
         screenshotPath: String? = nil,
         protocolVersion: Int? = nil,
-        dialog: AgentDialog? = nil
+        dialog: AgentDialog? = nil,
+        downloads: [AgentDownload]? = nil
     ) {
         self.ok = ok
         self.profileID = profileID
@@ -249,6 +293,7 @@ public struct AgentResponse: Codable, Equatable, Sendable {
         self.screenshotPath = screenshotPath
         self.protocolVersion = protocolVersion
         self.dialog = dialog
+        self.downloads = downloads
     }
 }
 
@@ -556,6 +601,15 @@ public enum AgentSkillGuide {
     ```
 
     `upload` clicks the element and answers the file chooser it opens with exactly the files on the command line. Name the file input, or the button that opens the chooser; a snapshot lists file inputs even when the page hides them. Upload only files the user meant to share.
+
+    ```sh
+    "$SF" agent click "Test Space" e9
+    "$SF" agent downloads "Test Space" --wait --timeout-ms 120000
+    "$SF" agent downloads "Test Space"
+    "$SF" agent downloads "Test Space" 3 --wait
+    ```
+
+    `downloads` lists number, state (`running`, `finished`, `failed`) and path. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
 
     ## Batch execution
 

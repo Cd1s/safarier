@@ -67,6 +67,15 @@ Read the message before you accept it: a `confirm` may delete or buy something. 
 
 `upload` clicks the element and answers the file chooser it opens with exactly the files on the command line. Name the file input, or the button that opens the chooser; a snapshot lists file inputs even when the page hides them. Upload only files the user meant to share.
 
+```sh
+"$SF" agent click "Test Space" e9
+"$SF" agent downloads "Test Space" --wait --timeout-ms 120000
+"$SF" agent downloads "Test Space"
+"$SF" agent downloads "Test Space" 3 --wait
+```
+
+`downloads` lists number, state (`running`, `finished`, `failed`) and path. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
+
 ## Batch execution
 
 ```sh

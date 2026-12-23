@@ -14,6 +14,8 @@ final class AgentBridgeServer {
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
     private let frameNames = NSMapTable<BrowserWindowController, AgentFrameNames>.weakToStrongObjects()
+    /// Downloads whose end a wait has already told the agent.
+    private var reportedDownloads: Set<Int> = []
     private let acceptQueue = DispatchQueue(label: "safarier.agent.accept", qos: .userInitiated)
 
     init(session: BrowserSession, socketURL: URL) {
@@ -291,6 +293,8 @@ final class AgentBridgeServer {
                     message: "gave \(upload.files.map(\.lastPathComponent).joined(separator: ", ")) to \(place.label)",
                     evalResultJSON: summary
                 )
+            case .downloads:
+                return try await handleDownloads(request)
             case .dialog:
                 return try await handleDialog(request)
             case .focus:
@@ -427,6 +431,46 @@ final class AgentBridgeServer {
         let names = frameNames.object(forKey: controller) ?? AgentFrameNames()
         frameNames.setObject(names, forKey: controller)
         return AgentPage(controller: controller, names: names)
+    }
+
+    private func handleDownloads(_ request: AgentRequest) async throws -> AgentResponse {
+        func all() -> [AgentDownload] { session.downloads.items.reversed().map { $0.agentDownload } }
+        func response(_ downloads: [AgentDownload]) -> AgentResponse {
+            AgentResponse(ok: true, profileID: session.profile.id.uuidString, profileName: session.profile.name, downloads: downloads)
+        }
+        if let number = request.download, !all().contains(where: { $0.number == number }) {
+            throw AgentPageError("There is no download \(number)")
+        }
+        guard request.waits == true else {
+            return response(all().filter { request.download == nil || $0.number == request.download })
+        }
+        let limit = request.timeoutMs ?? 60000
+        guard limit.isFinite, (0...600_000).contains(limit) else {
+            throw AgentPageError("The time limit must be between 0 and 600000 milliseconds")
+        }
+        let deadline = Date().addingTimeInterval(limit / 1000)
+        while true {
+            // Without a number: whatever ends first, also if that was before the agent began to wait.
+            let ended = all().first { item in
+                guard item.state != .running else { return false }
+                if let number = request.download { return item.number == number }
+                return !reportedDownloads.contains(item.number)
+            }
+            if let ended {
+                reportedDownloads.insert(ended.number)
+                var result = response([ended])
+                if ended.state == .failed {
+                    result.ok = false
+                    result.error = "The download failed: \(ended.summary)"
+                }
+                return result
+            }
+            if Date() >= deadline { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let running = all().filter { $0.state == .running }
+        throw AgentPageError("No download ended within \(Int(limit)) ms. "
+            + (running.isEmpty ? "None is running" : "Still running: " + running.map(\.summary).joined(separator: "; ")))
     }
 
     private func handleDialog(_ request: AgentRequest) async throws -> AgentResponse {
@@ -616,5 +660,22 @@ final class AgentBridgeServer {
         }
         try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try png.write(to: destinationURL, options: .atomic)
+    }
+}
+
+private extension DownloadsController.Item {
+    var agentDownload: AgentDownload {
+        let progress = download.progress
+        return AgentDownload(
+            number: number,
+            name: name,
+            state: failure != nil ? .failed : finished ? .finished : .running,
+            path: destination?.path,
+            // A data URL is the file itself.
+            url: (download.originalRequest?.url?.absoluteString).map { String($0.prefix(500)) },
+            receivedBytes: progress.completedUnitCount,
+            totalBytes: progress.totalUnitCount > 0 ? progress.totalUnitCount : nil,
+            error: failure
+        )
     }
 }

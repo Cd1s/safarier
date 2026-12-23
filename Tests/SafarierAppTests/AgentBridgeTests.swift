@@ -687,4 +687,34 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertEqual(try evaluate("return {n: document.querySelector('input').files.length};")["n"] as? Int, 0)
     }
 
+    // MARK: - Downloads
+
+    func testDownloadsAreListedAndWaitedFor() throws {
+        session.downloads.directory = tempRoot
+        _ = try loadFixture("""
+        <a id="a" download="a.txt" href="data:application/octet-stream,first">A</a> <a id="b" download="b.txt" href="data:application/octet-stream,second">B</a>
+        """)
+        XCTAssertEqual(try send(AgentRequest(action: .downloads)).downloads, [])
+        XCTAssertTrue(try failure(AgentRequest(action: .downloads, timeoutMs: 100, waits: true)).contains("None is running"))
+
+        for (number, name, content) in [(1, "a", "first"), (2, "b", "second")] {
+            _ = try send(AgentRequest(action: .click, target: "#\(name)"))
+            let download = try XCTUnwrap(try send(AgentRequest(action: .downloads, timeoutMs: 8000, waits: true)).downloads?.first)
+            XCTAssertEqual(download.number, number)
+            XCTAssertEqual(download.state, .finished)
+            XCTAssertEqual(download.path, tempRoot.appendingPathComponent("\(name).txt").path)
+            XCTAssertEqual(try String(contentsOfFile: try XCTUnwrap(download.path), encoding: .utf8), content)
+        }
+        XCTAssertEqual(try send(AgentRequest(action: .downloads)).downloads?.map(\.number), [1, 2])
+        XCTAssertEqual(try send(AgentRequest(action: .downloads, waits: true, download: 1)).downloads?.map(\.number), [1], "by number it can be asked again")
+        XCTAssertTrue(try failure(AgentRequest(action: .downloads, download: 9)).contains("no download 9"))
+
+        let last = try XCTUnwrap(session.downloads.items.first)
+        session.downloads.download(last.download, didFailWithError: URLError(.networkConnectionLost), resumeData: nil)
+        let failed = try AgentIPCClient.send(AgentRequest(action: .downloads, waits: true, download: 2), to: workspace.agentSocketURL(for: profile.id))
+        XCTAssertFalse(failed.ok)
+        XCTAssertEqual(failed.downloads?.first?.state, .failed)
+        XCTAssertTrue(failed.error?.contains("b.txt") == true, failed.error ?? "")
+    }
+
 }

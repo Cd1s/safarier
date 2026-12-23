@@ -68,6 +68,7 @@ enum ManagerCLI {
         + "\n" + L10n.text("agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。")
         + "\n  safarier agent status PROFILE_ID_OR_NAME"
         + "\n  safarier agent upload PROFILE_ID_OR_NAME REF_OR_SELECTOR FILE… [--frame NAME] [--tab N]"
+        + "\n  safarier agent downloads PROFILE_ID_OR_NAME [NUMBER] [--wait [--timeout-ms 60000]]"
         + "\n  safarier agent dialog PROFILE_ID_OR_NAME [accept [TEXT] | dismiss] [--tab N]"
         + "\n" + L10n.text("agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。")
 
@@ -715,6 +716,19 @@ enum ManagerCLI {
             ))
             print(response.message ?? "ok")
             return 0
+        case "downloads":
+            let args = try ParsedArguments(arguments, flags: ["--wait"])
+            let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+            var request = AgentRequest(action: .downloads, waits: args.flag("--wait"))
+            if args.positionals.count > 1 {
+                guard let number = Int(args.positionals[1]) else { throw CLIError(L10n.text("下载编号必须是整数：%@", args.positionals[1])) }
+                request.download = number
+            }
+            request.timeoutMs = try numericOption(args, name: "--timeout-ms", defaultValue: 60000, range: 0...600_000)
+            let timeout = args.flag("--wait") ? (request.timeoutMs ?? 60000) / 1000 + 5 : 15
+            let downloads = try sendAgentRequest(workspace, profile: profile, request: request, timeout: timeout).downloads ?? []
+            print(downloads.isEmpty ? L10n.text("没有下载") : downloads.map(\.summary).joined(separator: "\n"))
+            return 0
         case "dialog":
             let args = try ParsedArguments(arguments)
             let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
@@ -755,7 +769,7 @@ enum ManagerCLI {
             return 0
         default:
             throw CLIError(L10n.text(
-                "未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、upload、tab-list、tab-new、tab-close）",
+                "未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、upload、downloads、tab-list、tab-new、tab-close）",
                 subcommand ?? L10n.text("(空)")
             ))
         }

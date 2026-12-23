@@ -156,6 +156,7 @@
 "上一个" = "Previous";
 "下一个" = "Next";
 "下载" = "Downloads";
+"下载编号必须是整数：%@" = "The download number must be an integer: %@";
 "下载内容的 SHA-256 与发布的校验值不一致，已放弃安装" = "The downloaded SHA-256 doesn't match the published checksum, so installation was cancelled.";
 "下载失败（HTTP %lld）" = "Download failed (HTTP %lld)";
 "不允许" = "Don’t Allow";
@@ -528,7 +529,7 @@
 "未保存的修改" = "Unsaved Changes";
 "未启用" = "Disabled";
 "未找到" = "Not found";
-"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、upload、tab-list、tab-new、tab-close）" = "Unknown agent subcommand: %@ (available: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, upload, tab-list, tab-new, tab-close)";
+"未知 agent 子命令：%@（可用 skill、install-skill、spaces、open、snapshot、click、fill、type、click-xy、wait、focus、eval、screenshot、status、dialog、upload、downloads、tab-list、tab-new、tab-close）" = "Unknown agent subcommand: %@ (available: skill, install-skill, spaces, open, snapshot, click, fill, type, click-xy, wait, focus, eval, screenshot, status, dialog, upload, downloads, tab-list, tab-new, tab-close)";
 "未知" = "Unknown";
 "未知原因" = "Unknown reason";
 "未知命令：%@\n%@" = "Unknown command: %@\n%@";

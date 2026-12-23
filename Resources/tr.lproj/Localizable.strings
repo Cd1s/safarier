@@ -244,6 +244,9 @@
 "没有可更新的脚本。" = "Betik güncellemesi yok.";
 "已更新：%@（刷新网页后生效）" = "Güncellendi: %@ (uygulamak için sayfayı yenileyin)";
 "更新失败：%@" = "Güncelleme başarısız: %@";
+"油猴脚本「%@」· %@" = "“%@” betiği · %@";
+"系统没有允许 Safarier 显示通知，脚本的通知不会出现。可以在「系统设置 → 通知」里打开。" = "macOS, Safarier'ın bildirim göstermesine izin vermiyor; betik bildirimleri görünmez. Sistem Ayarları → Bildirimler bölümünden izin verebilirsiniz.";
+"已取消" = "İptal edildi";
 "下载文件的网站：" = "Dosya indirdiği siteler: ";
 "加载的其他文件：" = "Diğer dosyalar: ";
 "允许" = "İzin Ver";

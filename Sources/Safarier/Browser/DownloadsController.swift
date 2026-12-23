@@ -1,5 +1,6 @@
 import AppKit
 import SafarierCore
+import SafarierWebKit
 import WebKit
 
 /// 一个环境（Runner 进程）里的下载：存到「下载」文件夹，重名自动加序号；走的是这个环境的网络（同一代理）。
@@ -14,18 +15,31 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
         var finished = false
         var failure: String?
         var observation: NSKeyValueObservation?
+        let options: Options?
 
-        init(number: Int, download: WKDownload) {
+        init(number: Int, download: WKDownload, options: Options?) {
             self.number = number
             self.download = download
+            self.options = options
         }
 
         var name: String { destination?.lastPathComponent ?? download.originalRequest?.url?.lastPathComponent ?? L10n.text("下载") }
     }
 
+    /// For downloads a userscript started.
+    struct Options {
+        /// Empty: the name the site suggests.
+        let name: String
+        /// Asks in this window where to save the file.
+        let window: NSWindow?
+        let allowsRedirect: @MainActor (URL) async -> Bool
+        let onEvent: @MainActor (UserScriptDownloadEvent) -> Void
+    }
+
     private(set) var items: [Item] = []
     /// 有新下载或进度变化时通知（窗口据此显示工具栏按钮、刷新列表）。
     var onChange: (() -> Void)?
+    /// Tests save somewhere else.
     var directory: URL
 
     init(directory: URL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -33,14 +47,26 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
         self.directory = directory
     }
 
-    func track(_ download: WKDownload) {
+    func track(_ download: WKDownload, options: Options? = nil) {
         download.delegate = self
-        let item = Item(number: (items.first?.number ?? 0) + 1, download: download)
-        item.observation = download.progress.observe(\.fractionCompleted) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.onChange?() }
+        let item = Item(number: (items.first?.number ?? 0) + 1, download: download, options: options)
+        item.observation = download.progress.observe(\.fractionCompleted) { [weak self, weak item] progress, _ in
+            let received = progress.completedUnitCount, total = progress.totalUnitCount
+            DispatchQueue.main.async {
+                self?.onChange?()
+                if let item, !item.finished, item.failure == nil { item.options?.onEvent(.progress(received: received, total: total)) }
+            }
         }
         items.insert(item, at: 0)
         onChange?()
+    }
+
+    func cancel(_ download: WKDownload) {
+        download.cancel(nil)
+        guard let item = item(for: download), !item.finished, item.failure == nil else { return }
+        item.failure = L10n.text("已取消")
+        onChange?()
+        item.options?.onEvent(.failed(URLError(.cancelled)))
     }
 
     private func item(for download: WKDownload) -> Item? {
@@ -50,8 +76,28 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
     // MARK: - WKDownloadDelegate
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        let url = uniqueDestination(for: suggestedFilename.isEmpty ? "download" : suggestedFilename)
-        item(for: download)?.destination = url
+        let item = self.item(for: download)
+        let name = Self.fileName(item?.options?.name ?? "") ?? (suggestedFilename.isEmpty ? "download" : suggestedFilename)
+        var url = uniqueDestination(for: name)
+        if let window = item?.options?.window {
+            let panel = NSSavePanel()
+            panel.directoryURL = directory
+            panel.nameFieldStringValue = url.lastPathComponent
+            guard await panel.beginSheetModal(for: window) == .OK, let chosen = panel.url else {
+                cancel(download)
+                return nil
+            }
+            url = chosen
+            if FileManager.default.fileExists(atPath: chosen.path) {
+                // The user agreed to replace it, but WebKit only writes to a new file, and this download can still fail.
+                do {
+                    try FileManager.default.trashItem(at: chosen, resultingItemURL: nil)
+                } catch {
+                    url = uniqueDestination(for: chosen.lastPathComponent, in: chosen.deletingLastPathComponent())
+                }
+            }
+        }
+        item?.destination = url
         onChange?()
         return url
     }
@@ -63,15 +109,32 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
         }
         item.finished = true
         onChange?()
+        item.options?.onEvent(.finished)
+    }
+
+    func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void) {
+        guard let options = item(for: download)?.options else { return decisionHandler(.allow) }
+        guard let url = request.url else { return decisionHandler(.cancel) }
+        Task { @MainActor in decisionHandler(await options.allowsRedirect(url) ? .allow : .cancel) }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        guard let item = item(for: download) else { return }
+        guard let item = item(for: download), item.failure == nil else { return }
         item.failure = error.localizedDescription
         onChange?()
+        item.options?.onEvent(.failed(error))
     }
 
-    private func uniqueDestination(for filename: String) -> URL {
+    /// A name a script chose: no folders, no hidden files, no control characters. `nil` when nothing is left.
+    static func fileName(_ name: String) -> String? {
+        let visible = String(String.UnicodeScalarView(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
+        let text = visible.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let result = text.drop { $0 == "." || $0 == " " }
+        return result.isEmpty ? nil : String(result.prefix(200))
+    }
+
+    private func uniqueDestination(for filename: String, in folder: URL? = nil) -> URL {
+        let directory = folder ?? self.directory
         let safe = filename.replacingOccurrences(of: "/", with: "-")
         var candidate = directory.appendingPathComponent(safe)
         let base = (safe as NSString).deletingPathExtension

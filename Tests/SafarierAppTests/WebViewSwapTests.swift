@@ -204,6 +204,47 @@ final class WebViewSwapTests: XCTestCase {
         XCTAssertEqual(scripts.activeRequestCount, 0)
     }
 
+    /// A script keeps the tab it opened when that tab shows an extension's page, and the commands of a page go with it.
+    func testScriptsKeepTheTabTheyOpened() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let site = try await serve("<title>Site</title>")
+        try await makeSession(userScript: """
+        // ==UserScript==
+        // @name Opener
+        // @version 1
+        // @match *://*/*
+        // @grant GM_openInTab
+        // @grant GM_registerMenuCommand
+        // ==/UserScript==
+        if (location.pathname === '/') {
+          GM_registerMenuCommand('Command', () => {});
+          const tab = GM_openInTab(location.origin + '/opened', { active: false });
+          tab.onclose = () => { document.title = 'It was closed'; };
+          window.addEventListener('close-tab', () => tab.close());
+        }
+        """)
+        let scripts = try XCTUnwrap(session.userScriptRuntime)
+        let tab = session.openWindow(url: site)
+        let ready = await waitUntil { self.session.openControllers.count == 2 && scripts.menuItems(in: tab.webView).count == 1 }
+        XCTAssertTrue(ready)
+        let opened = try XCTUnwrap(session.openControllers.first { $0 !== tab })
+        opened.openURL(extensionURL)
+        try await waitForPage("Extension Page", in: opened)
+
+        // Closing some other tab must not look like the end of this one.
+        session.openTab(in: tab, url: nil, background: true).window.close()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(tab.webView.title, "Site")
+        _ = try await tab.webView.evaluateJavaScript("window.dispatchEvent(new Event('close-tab')); 0")
+        let closed = await waitUntil { self.session.openControllers.count == 1 && tab.webView.title == "It was closed" }
+        XCTAssertTrue(closed, "\(session.openControllers.count) tabs, \(tab.webView.title ?? "-")")
+
+        tab.openURL(extensionURL)
+        try await waitForPage("Extension Page", in: tab)
+        XCTAssertTrue(scripts.menuItems(in: tab.webView).isEmpty)
+        XCTAssertTrue(scripts.documents.isEmpty, "nothing is kept about the page that left")
+    }
+
     // MARK: - Proxy
 
     /// Both web views of a tab keep every door around the proxy shut, and so do the pop-ups of an extension's page.

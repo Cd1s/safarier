@@ -76,8 +76,24 @@ public final class UserScriptRuntime: NSObject {
     public let userContentController: WKUserContentController
     public private(set) var loadedScripts: [SafarierUserScriptRecord] = []
     public private(set) var generation: UInt64 = 0
-    /// Address to open, whether to switch to it, and the address of the page the script runs in.
-    public var onOpenTab: (@MainActor (URL, Bool, URL) -> Void)?
+    /// Opens a tab and returns its view, or `nil` when it was refused.
+    public var onOpenTab: (@MainActor (UserScriptTabRequest) -> WKWebView?)?
+    public var onCloseTab: (@MainActor (WKWebView) -> Void)?
+    /// Saves a file through the environment's downloads. Returns what cancels it.
+    public var onDownload: (@MainActor (UserScriptDownload, @escaping @MainActor (UserScriptDownloadEvent) -> Void) -> (@MainActor () -> Void)?)?
+    /// Menu commands were added, changed or removed.
+    public var onMenuItemsChanged: (@MainActor () -> Void)?
+    public weak var notificationPresenter: (any UserScriptNotificationPresenter)?
+    /// The last notification was not shown because System Settings do not allow it.
+    public internal(set) var notificationsRefused = false
+
+    // State of UserScriptPages.swift.
+    var documents: [UserScriptDocument.Key: UserScriptDocument] = [:]
+    var documentCount = 0
+    var menuUpdateScheduled = false
+    var notifications: [String: ShownNotification] = [:]
+    var notificationTimes: [UUID: [Date]] = [:]
+    var openedTabs: [String: OpenedTab] = [:]
 
     /// Asks the user whether a script may contact a host. Without a handler such a request is refused.
     public var onConnectRequest: (@MainActor (UserScriptConnectRequest, @escaping @MainActor (UserScriptConnectAnswer) -> Void) -> Void)?
@@ -118,6 +134,8 @@ public final class UserScriptRuntime: NSObject {
     /// Gives requests the user agent and cookies of the environment's pages. The factory completes it after this runtime
     /// is created, so it is only read when a request is sent.
     private let configuration: WKWebViewConfiguration?
+    /// A temporary environment: nothing a script stores and nothing about the pages it saw is written to disk.
+    let isTemporary: Bool
     static let maximumDownloadBytes = 20 * 1_048_576
 
     /// An answer is held in memory and copied to the page, so it needs a limit.
@@ -145,6 +163,9 @@ public final class UserScriptRuntime: NSObject {
         /// Cookies the script gave for the first origin.
         var scriptCookie: String?
         let isDownload: Bool
+        /// `GM_download`: the file goes to disk and the script does not see it, as with a link on the page. Only the
+        /// local network rules apply.
+        var savesFile = false
         /// Ends whatever the request is waiting for: the user's answer or the network.
         var onCancel: (@MainActor () -> Void)?
 
@@ -178,6 +199,8 @@ public final class UserScriptRuntime: NSObject {
     private var activeRequests: [RequestKey: ActiveRequest] = [:]
     /// Files the browser itself fetches for scripts (source, updates, `@require`). They belong to no page.
     private var downloads: [UUID: ActiveRequest] = [:]
+    /// `GM_download`, by page and the page's own number. They go on when the page is left, like other downloads.
+    private var fileDownloads: [String: ActiveRequest] = [:]
     var activeRequestCount: Int { activeRequests.count }
     static let maximumRunningRequests = 16
     /// Running and waiting ones together. A script that asks for more gets an error.
@@ -207,14 +230,16 @@ public final class UserScriptRuntime: NSObject {
         proxy: ProxySettings? = nil,
         proxyPassword: String? = nil,
         allowsLocalNetwork: Bool = false,
+        isTemporary: Bool = false,
         configuration: WKWebViewConfiguration? = nil
     ) throws {
         self.configuration = configuration
+        self.isTemporary = isTemporary
         self.profileID = profileID
         self.workspace = workspace
         self.userContentController = userContentController
-        self.valueStore = UserScriptValueStore(baseDirectory: workspace.userScriptStorageDirectory)
-        self.connectStore = UserScriptConnectStore(baseDirectory: workspace.userScriptStorageDirectory)
+        self.valueStore = UserScriptValueStore(baseDirectory: isTemporary ? nil : workspace.userScriptStorageDirectory)
+        self.connectStore = UserScriptConnectStore(baseDirectory: isTemporary ? nil : workspace.userScriptStorageDirectory)
         self.allowsLocalNetwork = allowsLocalNetwork
         self.usesProxy = proxy != nil
         self.urlSession = try Self.makeURLSession(proxy: proxy, password: proxyPassword, delegate: sessionDelegate)
@@ -258,6 +283,17 @@ public final class UserScriptRuntime: NSObject {
         return String(String.UnicodeScalarView(line.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ? " " : $0 }))
     }
 
+    private static let hidden = "(not logged in a temporary environment)"
+
+    private func address(_ url: URL) -> String { isTemporary ? Self.hidden : Self.sanitizedURLForLog(url) }
+    private func text(_ text: String) -> String { isTemporary ? Self.hidden : Self.sanitizedTextForLog(text) }
+
+    /// Refusals name the host.
+    private func text(_ error: any Error) -> String {
+        guard isTemporary else { return Self.sanitizedTextForLog(error.localizedDescription) }
+        return "\((error as NSError).domain) \((error as NSError).code)"
+    }
+
     private func invalidateActiveBindings() {
         generation &+= 1
         for binding in activeBindings.values {
@@ -265,11 +301,13 @@ public final class UserScriptRuntime: NSObject {
         }
         activeBindings.removeAll()
         for request in Array(activeRequests.values) { request.cancel() }
+        forgetDocuments { _ in true }
     }
 
     /// The page in `webView` is gone (closed, crashed, or another one was opened): nobody waits for its requests.
     public func cancelRequests(in webView: WKWebView) {
         for request in Array(activeRequests.values) where request.webView === webView || request.webView == nil { request.cancel() }
+        forgetDocuments { $0.webView === webView || $0.webView == nil }
     }
 
     public func stop() {
@@ -277,11 +315,16 @@ public final class UserScriptRuntime: NSObject {
         userContentController.removeAllUserScripts()
         loadedScripts = []
         prepared = []
+        withdrawAllNotifications()
         for request in Array(downloads.values) { request.cancel() }
         urlSession.invalidateAndCancel()
     }
 
+    /// Tests read the log here.
+    var onLog: ((String) -> Void)?
+
     private func log(_ message: String) {
+        onLog?(message)
         let ts = Self.isoTimestamp()
         let line = "[\(ts)] [userscript] \(message)\n"
         FileHandle.standardError.write(Data(line.utf8))
@@ -414,7 +457,7 @@ public final class UserScriptRuntime: NSObject {
         } catch {
             guard expected == generation else { return }
             dependencyStates[record.id] = .failed(error.localizedDescription)
-            log("cannot run \(record.name)@\(record.version): \(Self.sanitizedTextForLog(error.localizedDescription))")
+            log("cannot run \(record.name)@\(record.version): \(text(error))")
         }
         onScriptsChanged?()
     }
@@ -501,7 +544,7 @@ public final class UserScriptRuntime: NSObject {
         }
 
         guard binding.rules.matches(page.url) else {
-            log("denied \(action) for \(record.name) on unmatched origin \(Self.sanitizedURLForLog(page.url))")
+            log("denied \(action) for \(record.name) on unmatched origin \(address(page.url))")
             replyHandler(nil, "Page origin does not match script @match/@include rules")
             return
         }
@@ -513,12 +556,23 @@ public final class UserScriptRuntime: NSObject {
         }
 
         let scriptName = "\(record.name)@\(record.version)"
+        let documentKey = UserScriptDocument.Key(scriptID: scriptID, documentID: payload["documentId"] as? String ?? "")
+        if action == "pageHidden" {
+            for request in Array(activeRequests.values) where request.scriptID == scriptID && request.documentID == documentKey.documentID { request.cancel() }
+            forgetDocuments { $0.key == documentKey }
+            replyHandler(["ok": true], nil)
+            return
+        }
+        guard let document = self.document(documentKey, record: record, url: page.url, message: message) else {
+            replyHandler(nil, "The page is gone")
+            return
+        }
 
         switch action {
         case "lifecycle":
-            let event = Self.sanitizedTextForLog(payload["event"] as? String ?? "unknown")
-            let url = Self.sanitizedURLForLog(page.url)
-            let detail = Self.sanitizedTextForLog(payload["detail"] as? String ?? "")
+            let event = payload["event"] as? String == "matched" ? "matched" : "error"
+            let url = address(page.url)
+            let detail = (payload["detail"] as? String).map { text($0) } ?? ""
             if detail.isEmpty {
                 log("\(event) \(scriptName) on \(url)")
             } else {
@@ -527,8 +581,7 @@ public final class UserScriptRuntime: NSObject {
             replyHandler(["ok": true], nil)
 
         case "log":
-            let text = Self.sanitizedTextForLog(payload["message"] as? String ?? "")
-            log("log [\(scriptName)]: \(text)")
+            log("log [\(scriptName)]: \(text(payload["message"] as? String ?? ""))")
             replyHandler(["ok": true], nil)
 
         case "getValue":
@@ -547,9 +600,14 @@ public final class UserScriptRuntime: NSObject {
                 replyHandler(nil, "Missing key")
                 return
             }
-            let value = payload["value"] ?? NSNull()
+            guard let json = payload["json"] as? String,
+                  let value = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed) else {
+                replyHandler(nil, "The value cannot be stored")
+                return
+            }
             valueStore.setValue(value, profileID: profileID, scriptID: scriptID, key: key)
             valuesChanged = true
+            valueChanged(key, json: json, from: documentKey)
             replyHandler(["ok": true], nil)
 
         case "deleteValue":
@@ -559,6 +617,7 @@ public final class UserScriptRuntime: NSObject {
             }
             valueStore.deleteValue(profileID: profileID, scriptID: scriptID, key: key)
             valuesChanged = true
+            valueChanged(key, json: nil, from: documentKey)
             replyHandler(["ok": true], nil)
 
         case "listValues":
@@ -583,16 +642,41 @@ public final class UserScriptRuntime: NSObject {
                 replyHandler(nil, UserScriptRequestPolicy.Refusal.unsupportedScheme.localizedDescription)
                 return
             }
-            let active = payload["active"] as? Bool ?? true
-            log("openInTab [\(scriptName)]: \(Self.sanitizedURLForLog(url)) (active=\(active))")
-            onOpenTab?(url, active, page.url)
+            log("openInTab [\(scriptName)]: \(address(url))")
+            if let id = openTab(payload, url: url, in: document) {
+                replyHandler(["tab": id], nil)
+            } else {
+                replyHandler(nil, "The tab was not opened")
+            }
+
+        case "closeTab":
+            closeTab(payload["tab"] as? String ?? "", from: document)
+            replyHandler(["ok": true], nil)
+
+        case "menuRegister":
+            let isShown = registerCommand(payload, in: document)
+            replyHandler(isShown ? ["ok": true] : nil, isShown ? nil : "The menu command has no name, or there are too many")
+
+        case "menuUnregister":
+            unregisterCommand(payload["id"] as? String ?? "", in: document)
+            replyHandler(["ok": true], nil)
+
+        case "pageShown":
+            // The page comes out of the back-forward cache with the values it had when it was left.
+            let values = record.allowsGrant("getValue") ? valueStore.allValues(profileID: profileID, scriptID: scriptID) : [:]
+            replyHandler(["json": Self.serializeJSON(values)], nil)
+
+        case "download":
+            startDownload(payload, record: record, document: document, page: page.origin, replyHandler: replyHandler)
+
+        case "abortDownload":
+            fileDownloads["\(documentKey.documentID):\(payload["downloadId"] as? String ?? "")"]?.cancel()
             replyHandler(["ok": true], nil)
 
         case "notification":
-            let title = Self.sanitizedTextForLog(payload["title"] as? String ?? scriptName)
-            let text = Self.sanitizedTextForLog(payload["text"] as? String ?? "")
-            log("notification [\(title)]: \(text)")
-            replyHandler(["ok": true], nil)
+            let problem = showNotification(payload, in: document, record: record)
+            log("notification [\(scriptName)]\(problem.map { ": \($0)" } ?? "")")
+            replyHandler(problem == nil ? ["ok": true] : nil, problem)
 
         case "xmlhttpRequest":
             let request = ActiveRequest(
@@ -609,13 +693,6 @@ public final class UserScriptRuntime: NSObject {
         case "abortRequest":
             let key = RequestKey(scriptID: scriptID, requestID: payload["requestId"] as? String ?? "")
             activeRequests[key]?.cancel()
-            replyHandler(["ok": true], nil)
-
-        case "pageHidden":
-            let documentID = payload["documentId"] as? String ?? ""
-            for request in Array(activeRequests.values) where request.scriptID == scriptID && request.documentID == documentID {
-                request.cancel()
-            }
             replyHandler(["ok": true], nil)
 
         default:
@@ -667,7 +744,7 @@ public final class UserScriptRuntime: NSObject {
         active.scriptCookie = active.cookies == nil ? nil : [request.value(forHTTPHeaderField: "Cookie"), payload["cookie"] as? String]
             .compactMap { $0 }.filter { !$0.isEmpty && UserScriptRequestPolicy.isHeaderValue($0) }.joined(separator: "; ")
         let method = request.httpMethod ?? "GET"
-        let safeURL = Self.sanitizedURLForLog(url)
+        let safeURL = address(url)
         let sent = request
         let responseType = (payload["responseType"] as? String ?? "text").lowercased()
         let mimeType = payload["overrideMimeType"] as? String
@@ -681,7 +758,7 @@ public final class UserScriptRuntime: NSObject {
                 self.log("xhr [\(name)] \(method) \(safeURL) -> HTTP \(answer.response.statusCode) (\(elapsed)ms)")
                 replyHandler(Self.scriptResponse(answer, responseType: responseType, mimeType: mimeType, requestedURL: url), nil)
             case .failure(let error):
-                self.log("xhr error [\(name)] \(method) \(safeURL) (\(elapsed)ms): \(Self.sanitizedTextForLog(error.localizedDescription))")
+                self.log("xhr error [\(name)] \(method) \(safeURL) (\(elapsed)ms): \(self.text(error))")
                 self.noteRefusal(error, scriptID: active.scriptID)
                 let isTimeout = (error as? URLError)?.code == .timedOut
                 replyHandler(nil, isTimeout ? "TIMEOUT: \(error.localizedDescription)" : error.localizedDescription)
@@ -707,6 +784,74 @@ public final class UserScriptRuntime: NSObject {
             result["responseText"] = UserScriptRequestPolicy.text(answer.body, response: answer.response, overrideMimeType: mimeType)
         }
         return result
+    }
+
+    // MARK: - GM_download
+
+    /// Checks the address like a request and leaves the transfer to the environment's own downloads.
+    private func startDownload(
+        _ payload: [String: Any],
+        record: SafarierUserScriptRecord,
+        document: UserScriptDocument,
+        page: UserScriptOrigin?,
+        replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
+    ) {
+        let id = payload["downloadId"] as? String ?? ""
+        let key = "\(document.key.documentID):\(id)"
+        guard let onDownload, !id.isEmpty, fileDownloads[key] == nil,
+              let url = (payload["url"] as? String).flatMap({ URL(string: $0) }), UserScriptRequestPolicy.isWebAddress(url),
+              let request = UserScriptRequestPolicy.makeRequest(url: url, payload: ["headers": payload["headers"] ?? [:]]) else {
+            replyHandler(nil, UserScriptRequestPolicy.Refusal.invalidRequest.localizedDescription)
+            return
+        }
+        let active = ActiveRequest(record: record, documentID: document.key.documentID, page: page, webView: document.webView)
+        active.savesFile = true
+        fileDownloads[key] = active
+        let name = active.scriptName
+        let finish: @MainActor (_ event: String, _ detail: String?) -> Void = { [weak self, weak document] event, detail in
+            guard let self, self.fileDownloads[key] === active else { return }
+            self.fileDownloads[key] = nil
+            var message: [String: Any] = ["type": "download", "id": id, "event": event]
+            message["detail"] = detail
+            document?.send(message)
+        }
+        let fail: @MainActor (any Error) -> Void = { [weak self] error in
+            self?.log("download failed [\(name)]: \(self?.text(error) ?? "")")
+            self?.noteRefusal(error, scriptID: record.id)
+            finish((error as? URLError)?.code == .timedOut || (error as NSError).code == NSURLErrorTimedOut ? "timeout" : "error", error.localizedDescription)
+        }
+        replyHandler(["ok": true], nil)
+        Task { [weak document] in
+            do {
+                try await self.authorize(url, for: active)
+            } catch {
+                return fail(error)
+            }
+            self.log("download [\(name)]: \(self.address(url))")
+            let file = UserScriptDownload(
+                request: request,
+                name: String((payload["name"] as? String ?? "").prefix(200)),
+                asksForLocation: payload["saveAs"] as? Bool ?? false,
+                webView: document?.webView,
+                allowsRedirect: { [weak self] next in
+                    guard let self else { return false }
+                    do { try await self.authorize(next, for: active); return true } catch { fail(error); return false }
+                }
+            )
+            var lastProgress = Date.distantPast
+            let cancel = onDownload(file) { [weak document] event in
+                switch event {
+                case .progress(let received, let total):
+                    guard Date().timeIntervalSince(lastProgress) > 0.25 else { return }
+                    lastProgress = Date()
+                    document?.send(["type": "download", "id": id, "event": "progress", "loaded": received, "total": total])
+                case .finished: finish("load", nil)
+                case .failed(let error): fail(error)
+                }
+            }
+            guard let cancel else { return fail(UserScriptRequestPolicy.Refusal.cancelled) }
+            active.onCancel = { cancel(); finish("abort", nil) }
+        }
     }
 
     private func noteRefusal(_ error: any Error, scriptID: UUID) {
@@ -835,6 +980,10 @@ public final class UserScriptRuntime: NSObject {
             guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
             return
         }
+        if active.savesFile, !isLocal {
+            guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
+            return
+        }
         let decisions = connectStore.decisions(profileID: profileID, scriptID: active.scriptID)
         switch UserScriptRequestPolicy.verdict(origin: origin, page: active.page, isLocal: isLocal, list: active.connects, decisions: decisions) {
         case .allow: break
@@ -886,7 +1035,7 @@ public final class UserScriptRuntime: NSObject {
             do {
                 try connectStore.set(remembered.decision, host: remembered.host, profileID: profileID, scriptID: key.scriptID)
             } catch {
-                log("could not save the decision about \(remembered.host): \(error.localizedDescription)")
+                log("could not save a website permission: \(text(error))")
             }
         }
         guard let question = questions[key], question.id == questionID else { return }
@@ -994,13 +1143,86 @@ public final class UserScriptRuntime: NSObject {
             }));
           }
 
-          function __sfrNotifyListeners(key, oldVal, newVal) {
-            for (const entry of __sfrListeners.values()) {
-              if (entry.key === key) {
-                try { entry.cb(key, oldVal, newVal, false); } catch (_) {}
-              }
+          // For calls the script gets no answer from: a refusal must not go unnoticed.
+          function __sfrReport(err) { console.error('[Safarier UserScript]', __sfrMeta.name, err); }
+          function __sfrCall(fn, ...args) {
+            if (typeof fn !== 'function') return undefined;
+            try { return fn(...args); } catch (err) { __sfrReport(err); return undefined; }
+          }
+          function __sfrNotifyListeners(key, oldVal, newVal, remote) {
+            for (const entry of Array.from(__sfrListeners.values())) {
+              if (entry.key === key) __sfrCall(entry.cb, key, oldVal, newVal, remote);
             }
           }
+          // The same text for equal values, whatever order their keys were written in.
+          function __sfrCanonical(value) {
+            return JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v).sort((a, b) => a[0] < b[0] ? -1 : 1) : v);
+          }
+          function __sfrRemoteValue(key, json) {
+            const old = __sfrStore[key];
+            const known = key in __sfrStore ? __sfrCanonical(old) : undefined;
+            if (known === (json === undefined ? undefined : __sfrCanonical(JSON.parse(json)))) return;
+            if (json === undefined) delete __sfrStore[key]; else __sfrStore[key] = JSON.parse(json);
+            __sfrNotifyListeners(key, old, __sfrStore[key], true);
+          }
+          // Stores what JSON can hold; `undefined` removes the value.
+          function __sfrSetValue(key, value) {
+            const k = String(key);
+            const json = JSON.stringify(value);
+            if (json === undefined) return __sfrDeleteValue(k);
+            const prev = __sfrStore[k];
+            __sfrStore[k] = value;
+            __sfrNotifyListeners(k, prev, value, false);
+            return __sfrBridge('setValue', { key: k, json });
+          }
+          function __sfrDeleteValue(key) {
+            const k = String(key);
+            const prev = __sfrStore[k];
+            delete __sfrStore[k];
+            __sfrNotifyListeners(k, prev, undefined, false);
+            return __sfrBridge('deleteValue', { key: k });
+          }
+
+          // Calls from the browser. The name is only visible in this script's own world.
+          const __sfrHandlers = {
+            value(e) { __sfrRemoteValue(e.key, typeof e.json === 'string' ? e.json : undefined); },
+            menu(e) {
+              const command = __sfrMenus.get(e.id);
+              if (command) __sfrCall(command.callback, new MouseEvent('click'));
+            },
+            notification(e) {
+              const shown = __sfrNotifications.get(e.id);
+              if (!shown) return false;
+              let prevented = false;
+              const clicked = e.event === 'click';
+              if (clicked) __sfrCall(shown.details.onclick, { id: e.id, preventDefault() { prevented = true; }, get defaultPrevented() { return prevented; } });
+              shown.done(clicked);
+              return prevented;
+            },
+            tabClosed(e) {
+              const tab = __sfrTabs.get(e.tab);
+              if (tab) { __sfrTabs.delete(e.tab); tab.ended(); }
+            },
+            download(e) {
+              const file = __sfrDownloads.get(e.id);
+              if (file) file.update(e);
+            }
+          };
+          Object.defineProperty(window, '__sfrEvent', {
+            configurable: true,
+            value(id, e) { return id === __sfrDocument && __sfrHandlers[e.type] ? __sfrHandlers[e.type](e) : null; }
+          });
+          window.addEventListener('pagehide', () => { __sfrBridge('pageHidden').catch(() => {}); });
+          window.addEventListener('pageshow', event => {
+            if (!event.persisted) return;
+            __sfrBridge('pageShown').then(res => {
+              const values = JSON.parse(res.json);
+              for (const key of new Set(Object.keys(values).concat(Object.keys(__sfrStore)))) {
+                __sfrRemoteValue(key, Object.prototype.hasOwnProperty.call(values, key) ? JSON.stringify(values[key]) : undefined);
+              }
+            }).catch(() => {});
+            for (const command of __sfrMenus.values()) __sfrBridge('menuRegister', command.payload).catch(__sfrReport);
+          });
 
           const unsafeWindow = window;
           const GM_info = {
@@ -1030,20 +1252,8 @@ public final class UserScriptRuntime: NSObject {
           function GM_getValue(key, defaultValue) {
             return Object.prototype.hasOwnProperty.call(__sfrStore, key) ? __sfrStore[key] : defaultValue;
           }
-          function GM_setValue(key, value) {
-            const k = String(key);
-            const prev = __sfrStore[k];
-            __sfrStore[k] = value;
-            __sfrNotifyListeners(k, prev, value);
-            __sfrBridge('setValue', { key: k, value }).catch(() => {});
-          }
-          function GM_deleteValue(key) {
-            const k = String(key);
-            const prev = __sfrStore[k];
-            delete __sfrStore[k];
-            __sfrNotifyListeners(k, prev, undefined);
-            __sfrBridge('deleteValue', { key: k }).catch(() => {});
-          }
+          function GM_setValue(key, value) { __sfrSetValue(key, value).catch(__sfrReport); }
+          function GM_deleteValue(key) { __sfrDeleteValue(key).catch(__sfrReport); }
           function GM_listValues() {
             return Object.keys(__sfrStore);
           }
@@ -1088,25 +1298,93 @@ public final class UserScriptRuntime: NSObject {
           function GM_setClipboard(text) {
             __sfrBridge('setClipboard', { text: String(text ?? '') }).catch(() => {});
           }
+          const __sfrTabs = new Map();
+          // Resolves once the tab is open; the returned object works before that.
+          function __sfrOpenTab(url, options) {
+            const o = typeof options === 'boolean' ? { active: !options } : (options || {});
+            let id = null, wantsClose = false;
+            const tab = {
+              closed: false,
+              onclose: null,
+              close() {
+                wantsClose = true;
+                if (id && !tab.closed) __sfrBridge('closeTab', { tab: id }).catch(__sfrReport);
+              }
+            };
+            const ended = () => {
+              if (tab.closed) return;
+              tab.closed = true;
+              __sfrCall(tab.onclose);
+            };
+            let opened;
+            if (o.incognito) {
+              opened = Promise.reject(new Error('GM_openInTab: incognito is not supported; use a temporary environment'));
+            } else {
+              let address = String(url);
+              try { address = new URL(address, __sfrHref).href; } catch (_) {}
+              opened = __sfrBridge('openInTab', {
+                url: address,
+                active: typeof o.active === 'boolean' ? o.active : (typeof o.loadInBackground === 'boolean' ? !o.loadInBackground : false),
+                insertAfter: o.insert === true,
+                insertIndex: typeof o.insert === 'number' && isFinite(o.insert) ? Math.trunc(o.insert) : undefined,
+                setParent: Boolean(o.setParent)
+              });
+            }
+            const ready = opened.then(res => {
+              id = res.tab;
+              __sfrTabs.set(id, { ended });
+              if (wantsClose) tab.close();
+              return tab;
+            });
+            ready.catch(ended);
+            return { tab, ready };
+          }
           function GM_openInTab(url, options) {
-            const active = typeof options === 'boolean' ? !options : (options && typeof options.active === 'boolean' ? options.active : true);
-            __sfrBridge('openInTab', { url: String(url), active }).catch(() => {});
-            return { closed: false, close() {} };
+            const { tab, ready } = __sfrOpenTab(url, options);
+            ready.catch(__sfrReport);
+            return tab;
           }
           const __sfrMenus = new Map();
           let __sfrMenuSeq = 1;
-          function GM_registerMenuCommand(name, callback) {
-            const id = __sfrMenuSeq++;
-            __sfrMenus.set(id, { name, callback });
+          function GM_registerMenuCommand(name, callback, options) {
+            const o = typeof options === 'string' ? { accessKey: options } : (options || {});
+            let id = o.id;
+            if (id === undefined || id === null) {
+              while (__sfrMenus.has(String(__sfrMenuSeq))) __sfrMenuSeq++;
+              id = __sfrMenuSeq++;
+            }
+            const payload = {
+              id: String(id), name: String(name ?? ''), title: String(o.title ?? ''), accessKey: String(o.accessKey ?? ''), autoClose: o.autoClose !== false
+            };
+            __sfrMenus.set(String(id), { callback, payload });
+            __sfrBridge('menuRegister', payload).catch(__sfrReport);
             return id;
           }
           function GM_unregisterMenuCommand(id) {
-            __sfrMenus.delete(id);
+            if (__sfrMenus.delete(String(id))) __sfrBridge('menuUnregister', { id: String(id) }).catch(__sfrReport);
           }
-          function GM_notification(detailsOrText, title) {
-            const d = typeof detailsOrText === 'string' ? { text: detailsOrText, title } : (detailsOrText || {});
-            __sfrBridge('notification', { text: String(d.text ?? ''), title: String(d.title || __sfrMeta.name) }).catch(() => {});
+          const __sfrNotifications = new Map();
+          let __sfrNotificationSeq = 1;
+          // Resolves with whether it was clicked.
+          function __sfrNotify(first, second, image, onclick) {
+            const d = first && typeof first === 'object'
+              ? Object.assign({}, first, typeof second === 'function' ? { ondone: second } : {})
+              : { text: first, title: second, image, onclick };
+            const id = __sfrDocument + ':' + __sfrNotificationSeq++;
+            return new Promise(resolve => {
+              const done = clicked => {
+                if (!__sfrNotifications.delete(id)) return;
+                __sfrCall(d.ondone, clicked);
+                resolve(clicked);
+              };
+              __sfrNotifications.set(id, { details: d, done });
+              __sfrBridge('notification', {
+                notificationId: id, text: String(d.text ?? ''), title: String(d.title || __sfrMeta.name), tag: String(d.tag ?? ''), url: String(d.url ?? ''),
+                silent: Boolean(d.silent), timeout: typeof d.timeout === 'number' ? d.timeout : undefined
+              }).catch(err => { __sfrReport(err); done(false); });
+            });
           }
+          function GM_notification(first, second, image, onclick) { __sfrNotify(first, second, image, onclick); }
           const __sfrResources = Object.assign(Object.create(null), JSON.parse(\(stringLiteral(serializeJSON(resources)))));
           function __sfrBytes(base64) {
             const binary = atob(base64);
@@ -1122,17 +1400,59 @@ public final class UserScriptRuntime: NSObject {
             const file = __sfrResources[String(name)];
             return file ? 'data:' + file.m + ';base64,' + file.d : undefined;
           }
+          const __sfrDownloads = new Map();
+          let __sfrDownloadSeq = 1;
+          function __sfrDownload(urlOrDetails, name) {
+            const d = typeof urlOrDetails === 'string' || urlOrDetails instanceof Blob ? { url: urlOrDetails, name } : (urlOrDetails || {});
+            const isBlob = d.url instanceof Blob;
+            let address = isBlob ? URL.createObjectURL(d.url) : String(d.url || '');
+            try { address = new URL(address, __sfrHref).href; } catch (_) {}
+            let finish;
+            const result = new Promise((resolve, reject) => { finish = { resolve, reject }; });
+            result.catch(() => {});
+            if (/^(blob|data):/i.test(address)) {
+              // The content is already in this page: saved like a link on it. The browser does not report how that ends.
+              const a = document.createElement('a');
+              a.href = address;
+              a.download = String(d.name || '');
+              a.style.display = 'none';
+              (document.body || document.documentElement).appendChild(a);
+              a.click();
+              a.remove();
+              if (isBlob) setTimeout(() => URL.revokeObjectURL(address), 60000);
+              setTimeout(() => { __sfrCall(d.onload, { url: address, name: d.name }); finish.resolve(d); }, 0);
+              return { result, abort() {} };
+            }
+            const id = String(__sfrDownloadSeq++);
+            const failed = (callback, detail) => {
+              if (!__sfrDownloads.delete(id)) return;
+              const error = { error: 'not_succeeded', details: detail || '' };
+              __sfrCall(callback, error);
+              finish.reject(error);
+            };
+            __sfrDownloads.set(id, {
+              update(e) {
+                if (e.event === 'progress') {
+                  __sfrCall(d.onprogress, { loaded: e.loaded, total: e.total, lengthComputable: e.total > 0, done: e.loaded });
+                } else if (e.event === 'load') {
+                  __sfrDownloads.delete(id);
+                  __sfrCall(d.onload, { url: address, name: d.name });
+                  finish.resolve(d);
+                } else if (e.event === 'timeout') {
+                  failed(typeof d.ontimeout === 'function' ? d.ontimeout : d.onerror, e.detail);
+                } else {
+                  failed(d.onerror, e.event === 'abort' ? 'aborted' : e.detail);
+                }
+              }
+            });
+            __sfrBridge('download', {
+              downloadId: id, url: address, name: String(d.name || ''), headers: d.headers || {}, saveAs: d.saveAs === true || d.conflictAction === 'prompt'
+            }).catch(err => failed(d.onerror, String(err)));
+            return { result, abort() { __sfrBridge('abortDownload', { downloadId: id }).catch(__sfrReport); } };
+          }
           function GM_download(urlOrDetails, name) {
-            const d = typeof urlOrDetails === 'string' ? { url: urlOrDetails, name } : (urlOrDetails || {});
-            const a = document.createElement('a');
-            a.href = String(d.url || '');
-            if (d.name) a.download = String(d.name);
-            a.style.display = 'none';
-            (document.body || document.documentElement).appendChild(a);
-            a.click();
-            a.remove();
-            if (typeof d.onload === 'function') d.onload();
-            return { abort() {} };
+            const { abort } = __sfrDownload(urlOrDetails, name);
+            return { abort };
           }
           // Everything a browser's own request can send, except a stream.
           async function __sfrBody(data) {
@@ -1160,9 +1480,6 @@ public final class UserScriptRuntime: NSObject {
               anonymous: Boolean(d.anonymous)
             };
             let finished = false;
-            if (__sfrRequestSeq === 2) {
-              window.addEventListener('pagehide', () => { __sfrBridge('pageHidden').catch(() => {}); });
-            }
             function __sfrAborted() {
               if (finished) return;
               finished = true;
@@ -1221,29 +1538,14 @@ public final class UserScriptRuntime: NSObject {
             async getValue(key, defaultValue) {
               try {
                 const res = await __sfrBridge('getValue', { key: String(key) });
-                if (res && res.found) {
-                  __sfrStore[key] = res.value;
-                  return res.value;
-                }
+                if (res && res.found) return res.value;
                 return defaultValue;
               } catch (_) {
                 return GM_getValue(key, defaultValue);
               }
             },
-            async setValue(key, value) {
-              const k = String(key);
-              const prev = __sfrStore[k];
-              __sfrStore[k] = value;
-              __sfrNotifyListeners(k, prev, value);
-              await __sfrBridge('setValue', { key: k, value });
-            },
-            async deleteValue(key) {
-              const k = String(key);
-              const prev = __sfrStore[k];
-              delete __sfrStore[k];
-              __sfrNotifyListeners(k, prev, undefined);
-              await __sfrBridge('deleteValue', { key: k });
-            },
+            async setValue(key, value) { await __sfrSetValue(key, value); },
+            async deleteValue(key) { await __sfrDeleteValue(key); },
             async listValues() {
               try {
                 const res = await __sfrBridge('listValues', {});
@@ -1255,18 +1557,21 @@ public final class UserScriptRuntime: NSObject {
             async getValues(keysOrDefaults) { return GM_getValues(keysOrDefaults); },
             async setValues(values) { GM_setValues(values); },
             async deleteValues(keys) { GM_deleteValues(keys); },
-            addValueChangeListener: GM_addValueChangeListener,
-            removeValueChangeListener: GM_removeValueChangeListener,
+            async addValueChangeListener(key, callback) { return GM_addValueChangeListener(key, callback); },
+            async removeValueChangeListener(id) { GM_removeValueChangeListener(id); },
             addStyle: GM_addStyle,
             setClipboard: GM_setClipboard,
-            openInTab: GM_openInTab,
-            registerMenuCommand: GM_registerMenuCommand,
-            unregisterMenuCommand: GM_unregisterMenuCommand,
-            notification: GM_notification,
+            openInTab(url, options) { return __sfrOpenTab(url, options).ready; },
+            async registerMenuCommand(name, callback, options) { return GM_registerMenuCommand(name, callback, options); },
+            async unregisterMenuCommand(id) { GM_unregisterMenuCommand(id); },
+            notification: __sfrNotify,
             async getResourceText(name) { return GM_getResourceText(name); },
             async getResourceURL(name) { return GM_getResourceURL(name); },
             async getResourceUrl(name) { return GM_getResourceURL(name); },
-            download: GM_download,
+            download(urlOrDetails, name) {
+              const { result, abort } = __sfrDownload(urlOrDetails, name);
+              return Object.assign(result, { abort });
+            },
             xmlHttpRequest: GM_xmlhttpRequest
           };
 
@@ -1327,8 +1632,13 @@ public enum UserScriptSupport {
             proxy: proxy,
             proxyPassword: proxyPassword,
             allowsLocalNetwork: profile.allowsLocalNetworkAccess,
+            isTemporary: profile.mode == .ephemeral,
             configuration: configuration
         )
+        if profile.mode == .ephemeral {
+            // Version 1.7.0 wrote the values of temporary environments to disk.
+            try? FileManager.default.removeItem(at: workspace.userScriptStorageDirectory.appendingPathComponent(profile.id.uuidString, isDirectory: true))
+        }
         let loaded = runtime.reload()
         let state: CapabilityState = loaded.isEmpty
             ? .notRequested

@@ -141,12 +141,15 @@ final class LocalNetworkNavigationTests: XCTestCase {
     /// `GM_openInTab` acts for the page the userscript runs in: a public page gets no local address this way.
     func testUserScriptTabsFollowTheirPage() throws {
         let session = try makeSession(userScripts: true)
-        _ = publicPage(in: session)
-        let open = try XCTUnwrap(session.userScriptRuntime?.onOpenTab)
+        let tab = publicPage(in: session)
+        let onOpenTab = try XCTUnwrap(session.userScriptRuntime?.onOpenTab)
+        func open(_ url: URL, _ isActive: Bool, _ source: URL) -> WKWebView? {
+            onOpenTab(UserScriptTabRequest(url: url, isActive: isActive, position: .end, returnsToParent: false, source: source, webView: tab.webView))
+        }
         let local = try XCTUnwrap(URL(string: "\(base)/userscript"))
-        open(local, false, try XCTUnwrap(URL(string: "https://public.example.invalid/")))
+        XCTAssertNil(open(local, false, try XCTUnwrap(URL(string: "https://public.example.invalid/"))))
         assertNoConnection("a userscript on a public page opened a local address")
-        open(local, false, try XCTUnwrap(URL(string: "\(base)/router")))
+        XCTAssertNotNil(open(local, false, try XCTUnwrap(URL(string: "\(base)/router"))))
         XCTAssertTrue(spin { self.target.paths.contains("/userscript") }, "a userscript on a local page keeps working")
     }
 

@@ -274,6 +274,8 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         // 放到下一个 runloop，等 SwiftUI 把主菜单建好。
         DispatchQueue.main.async { LanguageMenuController.shared.install() }
         NSApp.activate(ignoringOtherApps: true)
+        // The system may hand a click on an environment's notification to the manager.
+        UserScriptNotificationRelay.shared.start()
         if let workspace = ManagerApp.workspace {
             startObservingWakeup(scope: workspace.managerWakeupScope)
         }

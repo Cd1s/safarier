@@ -22,6 +22,7 @@ final class UserScriptsPopoverController: NSViewController {
     private var scriptSwitchMap: [ObjectIdentifier: SafarierUserScriptRecord] = [:]
     private var extensionSwitchMap: [ObjectIdentifier: SafarierExtensionRecord] = [:]
     private var connectButtonMap: [ObjectIdentifier: UUID] = [:]
+    private var commandButtonMap: [ObjectIdentifier: UserScriptMenuItem] = [:]
 
     init(windowController: BrowserWindowController) {
         self.windowController = windowController
@@ -199,6 +200,8 @@ final class UserScriptsPopoverController: NSViewController {
         scriptSwitchMap.removeAll()
         extensionSwitchMap.removeAll()
         connectButtonMap.removeAll()
+        commandButtonMap.removeAll()
+        let commands = session.userScriptRuntime?.menuItems(in: windowController.webView) ?? []
 
         let scripts = (try? session.workspace.userScriptRecords()) ?? []
         let extensions = (try? session.workspace.extensionRecords()) ?? []
@@ -249,6 +252,18 @@ final class UserScriptsPopoverController: NSViewController {
                 )
                 listStack.addArrangedSubview(row)
                 row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+                for item in commands where item.scriptID == script.id {
+                    let button = makeCommandButton(item)
+                    listStack.addArrangedSubview(button)
+                    button.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+                }
+            }
+            if session.userScriptRuntime?.notificationsRefused == true {
+                let hint = NSTextField(wrappingLabelWithString: L10n.text("系统没有允许 Safarier 显示通知，脚本的通知不会出现。可以在「系统设置 → 通知」里打开。"))
+                hint.font = .systemFont(ofSize: 11)
+                hint.textColor = .systemOrange
+                hint.preferredMaxLayoutWidth = Self.popoverWidth - 28
+                listStack.addArrangedSubview(hint)
             }
         }
 
@@ -279,6 +294,30 @@ final class UserScriptsPopoverController: NSViewController {
         rootStack.layoutSubtreeIfNeeded()
         let totalHeight = max(180, rootStack.fittingSize.height)
         preferredContentSize = NSSize(width: Self.popoverWidth, height: totalHeight)
+    }
+
+    /// A command the script registered for this page (`GM_registerMenuCommand`).
+    private func makeCommandButton(_ item: UserScriptMenuItem) -> NSButton {
+        let button = NSButton(title: item.name, target: self, action: #selector(commandClicked(_:)))
+        button.isBordered = false
+        button.alignment = .left
+        button.font = .systemFont(ofSize: 12)
+        button.image = NSImage(systemSymbolName: "chevron.right.circle", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.lineBreakMode = .byTruncatingTail
+        button.toolTip = item.title.isEmpty ? item.name : item.title
+        button.keyEquivalent = item.accessKey
+        button.keyEquivalentModifierMask = []
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        commandButtonMap[ObjectIdentifier(button)] = item
+        return button
+    }
+
+    @objc private func commandClicked(_ sender: NSButton) {
+        guard let item = commandButtonMap[ObjectIdentifier(sender)] else { return }
+        session?.userScriptRuntime?.run(item)
+        // While the panel is shown, this closes it.
+        if item.closesPanel { windowController?.showUserScriptsPopover(nil) }
     }
 
     private func makeSectionHeader(_ title: String) -> NSTextField {

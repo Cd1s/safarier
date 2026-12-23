@@ -686,7 +686,8 @@ final class ManagerModel: ObservableObject {
             return
         }
         let logURL = workspace.runnerLogURL(for: profile.id)
-        let logOffset = (try? FileManager.default.attributesOfItem(atPath: logURL.path)[.size] as? UInt64) ?? 0
+        // Starting a temporary environment begins a new log.
+        let logOffset = profile.mode == .ephemeral ? 0 : (try? FileManager.default.attributesOfItem(atPath: logURL.path)[.size] as? UInt64) ?? 0
         let spawner = FoundationProcessSpawner { [weak self] exit in
             Task { @MainActor in
                 self?.runnerExited(profile, exit, logURL: logURL, logOffset: logOffset)

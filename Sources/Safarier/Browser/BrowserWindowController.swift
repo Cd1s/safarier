@@ -288,6 +288,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         old.removeFromSuperview()
 
         webView = next.webView
+        session.userScriptRuntime?.tabChangedWebView(from: old, to: webView)
         extensionOwner = next.owner
         committedURL = next.committedURL
         pendingLoad = nil
@@ -299,6 +300,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if let startPage { pinToWebView(startPage) }
         if let historyPage { pinToWebView(historyPage) }
         if hadFocus { window.makeFirstResponder(webView) }
+        // It lists the commands that scripts registered in the page.
+        refreshUserScriptsPopoverIfShown()
         window.toolbar?.validateVisibleItems()
     }
 
@@ -839,6 +842,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// The user chose to see the source of this `.user.js` address, so its next answer is shown instead of offered.
     var userScriptSourceToShow: URL?
+    /// The tab whose script opened this one with `setParent`.
+    weak var userScriptParent: BrowserWindowController?
     var isOfferingUserScript = false
 
     @objc func loadUserScript(_ sender: Any?) {
@@ -1571,7 +1576,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         observations.removeAll()
         dropSetAsidePage()
         webView.stopLoading()
-        session.userScriptRuntime?.cancelRequests(in: webView)
+        returnToUserScriptParent()
+        session.userScriptRuntime?.tabClosed(webView)
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         session.controllerClosed(self)
@@ -2041,7 +2047,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if Self.endsWithoutPage(nsError) { return }
         navigationDiagnostics.lastErrorDomain = nsError.domain
         navigationDiagnostics.lastErrorCode = nsError.code
-        FileHandle.standardError.write(Data("[load-error] \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)\n".utf8))
+        // The description can name the website (certificate errors); a temporary environment leaves no trace of it.
+        let detail = session.isPrivate ? "" : " \(nsError.localizedDescription)"
+        FileHandle.standardError.write(Data("[load-error] \(nsError.domain) \(nsError.code)\(detail)\n".utf8))
         if isLoadingErrorPage {
             // 出错页自己没载入成功：不再生成新的出错页。
             isLoadingErrorPage = false

@@ -1170,6 +1170,9 @@
 "没有可更新的脚本。" = "No script updates available.";
 "已更新：%@（刷新网页后生效）" = "Updated: %@ (reload the page to apply)";
 "更新失败：%@" = "Update failed: %@";
+"油猴脚本「%@」· %@" = "Userscript “%@” · %@";
+"系统没有允许 Safarier 显示通知，脚本的通知不会出现。可以在「系统设置 → 通知」里打开。" = "macOS does not let Safarier show notifications, so notifications from scripts do not appear. You can allow them in System Settings → Notifications.";
+"已取消" = "Canceled";
 "下载文件的网站：" = "Downloads files from: ";
 "加载的其他文件：" = "Other files: ";
 "匹配当前页" = "Matches page";

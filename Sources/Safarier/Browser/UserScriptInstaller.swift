@@ -3,8 +3,66 @@ import SafarierCore
 import SafarierWebKit
 import WebKit
 
+/// What userscripts ask the browser to do for them.
+extension BrowserSession {
+    /// A userscript acts for the page it runs in, not for the user: the local network rules judge that page.
+    func openTab(for request: UserScriptTabRequest) -> WKWebView? {
+        if blocksLocalNetwork, !LocalNetworkGuard.allowsTopLevelNavigation(to: request.url, from: request.source, browserInitiated: false, revisitsHistory: false) {
+            FileHandle.standardError.write(Data(LocalNetworkGuard.blockedNavigationLog.utf8))
+            return nil
+        }
+        guard let own = openControllers.first(where: { $0.webView === request.webView }) ?? frontmostController else { return nil }
+        let windows = own.window.tabGroup?.windows ?? [own.window]
+        func controller(_ window: NSWindow?) -> BrowserWindowController? { openControllers.first { $0.window === window } }
+        let neighbor: BrowserWindowController?
+        switch request.position {
+        case .afterCurrent: neighbor = own
+        case .end: neighbor = controller(windows.last)
+        // The first place would need the tab before it; the second is the closest there is.
+        case .index(let index): neighbor = controller(windows[min(max(index - 1, 0), windows.count - 1)])
+        }
+        // The script's tab may be in the background itself: opening another one there must not switch to it.
+        let selected = controller(own.window.tabGroup?.selectedWindow) ?? own
+        let opened = openTab(in: selected, url: request.url, background: !request.isActive, initiator: .content(source: request.source), after: neighbor ?? own)
+        if request.returnsToParent { opened.userScriptParent = own }
+        return opened.webView
+    }
+
+    /// `GM_download` uses the tab's own view, so the file comes through the environment's proxy and with its cookies.
+    func startDownload(for file: UserScriptDownload, onEvent: @escaping @MainActor (UserScriptDownloadEvent) -> Void) -> (@MainActor () -> Void)? {
+        guard let host = openControllers.first(where: { $0.webView === file.webView }) else { return nil }
+        let state = UserScriptDownloadState()
+        host.webView.startDownload(using: file.request) { [weak self, weak host] download in
+            guard let self, !state.isCancelled else { return download.cancel(nil) }
+            state.download = download
+            self.downloads.track(download, options: DownloadsController.Options(
+                name: file.name, window: file.asksForLocation ? host?.window : nil, allowsRedirect: file.allowsRedirect, onEvent: onEvent
+            ))
+        }
+        return { [weak self] in
+            state.isCancelled = true
+            if let download = state.download { self?.downloads.cancel(download) }
+        }
+    }
+}
+
+@MainActor
+private final class UserScriptDownloadState {
+    var isCancelled = false
+    var download: WKDownload?
+}
+
 /// Installing userscripts from a link and updating installed ones, in the tab's own environment.
 extension BrowserWindowController {
+    /// Called before this tab goes away. Without this, AppKit selects the tab next to it.
+    func returnToUserScriptParent() {
+        guard let parent = userScriptParent, window.tabGroup?.selectedWindow === window || window.isKeyWindow else { return }
+        DispatchQueue.main.async { [weak parent] in
+            guard let parent, parent.session.openControllers.contains(where: { $0 === parent }) else { return }
+            parent.window.tabGroup?.selectedWindow = parent.window
+        }
+    }
+
     /// Called for the answer to a top-level navigation. `true`: a script is offered for installation, do not show it.
     func offersUserScript(for response: URLResponse) -> Bool {
         guard session.userScriptRuntime != nil, let url = response.url, UserScriptRuntime.isUserScript(response) else { return false }

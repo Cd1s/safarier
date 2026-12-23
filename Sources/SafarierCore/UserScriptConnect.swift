@@ -116,15 +116,17 @@ public final class UserScriptConnectStore: @unchecked Sendable {
     /// Key for "allow every host". Never covers local addresses.
     public static let allHosts = "*"
 
-    private let baseDirectory: URL
+    /// `nil` keeps the decisions in memory: they name websites, and a temporary environment leaves no trace of those.
+    private let baseDirectory: URL?
+    private var memory: [URL: [String: UserScriptConnectDecision]] = [:]
     private let lock = NSLock()
 
-    public init(baseDirectory: URL) {
+    public init(baseDirectory: URL?) {
         self.baseDirectory = baseDirectory
     }
 
-    static func fileURL(in baseDirectory: URL, profileID: UUID, scriptID: UUID) -> URL {
-        baseDirectory
+    private func fileURL(profileID: UUID, scriptID: UUID) -> URL {
+        (baseDirectory ?? URL(fileURLWithPath: "/", isDirectory: true))
             .appendingPathComponent(profileID.uuidString, isDirectory: true)
             .appendingPathComponent("\(scriptID.uuidString).connect.json")
     }
@@ -139,13 +141,16 @@ public final class UserScriptConnectStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var all = read(profileID: profileID, scriptID: scriptID)
         all[host] = decision
-        let url = Self.fileURL(in: baseDirectory, profileID: profileID, scriptID: scriptID)
+        let url = fileURL(profileID: profileID, scriptID: scriptID)
+        guard baseDirectory != nil else { memory[url] = all; return }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(all).write(to: url, options: .atomic)
     }
 
     private func read(profileID: UUID, scriptID: UUID) -> [String: UserScriptConnectDecision] {
-        guard let data = try? Data(contentsOf: Self.fileURL(in: baseDirectory, profileID: profileID, scriptID: scriptID)) else { return [:] }
+        let url = fileURL(profileID: profileID, scriptID: scriptID)
+        guard baseDirectory != nil else { return memory[url] ?? [:] }
+        guard let data = try? Data(contentsOf: url) else { return [:] }
         return (try? JSONDecoder().decode([String: UserScriptConnectDecision].self, from: data)) ?? [:]
     }
 }

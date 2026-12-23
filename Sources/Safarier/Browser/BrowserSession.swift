@@ -138,9 +138,10 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.startPageDetails = details
         super.init()
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
-        self.userScriptRuntime?.onOpenTab = { [weak self] url, active in
+        self.userScriptRuntime?.onOpenTab = { [weak self] url, active, source in
             guard let self else { return }
-            self.openTab(in: self.frontmostController, url: url, background: !active)
+            // A userscript acts for the page it runs in, not for the user.
+            self.openTab(in: self.frontmostController, url: url, background: !active, initiator: .content(source: source))
         }
         if #available(macOS 15.4, *), let runtime = self.extensionRuntime as? WebExtensionRuntime {
             self.extensionHooks = WebExtensionBridge(session: self, runtime: runtime)
@@ -227,8 +228,11 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     // MARK: - 窗口与标签
 
+    /// 谁让标签打开网址。本地网络拦截只信任浏览器自己的操作。
     enum NavigationInitiator {
+        /// 用户在浏览器里的操作：地址栏、历史、启动页签、Agent。
         case browser
+        /// 网页（⌘点按、中键点按链接开新标签）、油猴脚本或扩展；`source` 是发起它的网页地址，扩展为 nil。
         case content(source: URL?)
     }
 
@@ -334,9 +338,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     @discardableResult
     func openTab(in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false, initiator: NavigationInitiator = .browser) -> BrowserWindowController {
         guard let host else {
-            let controller = openWindow(url: nil, configuration: popupConfiguration, background: background)
-            _ = controller.load(url, initiator: initiator)
-            return controller
+            return openWindow(url: url, configuration: popupConfiguration, background: background, initiator: initiator)
         }
         let controller = makeController(configuration: popupConfiguration, contentSize: host.window.contentLayoutRect.size)
         attachTab(controller, after: host)

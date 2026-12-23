@@ -14,6 +14,9 @@ enum RunnerMain {
     /// 绑定订阅节点时由这个 Runner 拉起的 sing-box。atexit 和信号处理里要用，所以不隔离到主线程。
     nonisolated(unsafe) private static var singbox: (manager: SingboxProcessManager, profileID: UUID)?
 
+    /// Set for a temporary environment. A start that fails keeps its log: the manager shows the reason from it.
+    nonisolated(unsafe) private static var temporary: (workspace: SafarierWorkspace, profile: Profile)?
+
     static func start(arguments: [String]) -> Never {
         // Manager 把 stdout 重定向到日志文件；改成行缓冲，否则进程被结束时最后的输出会丢。
         setvbuf(stdout, nil, _IOLBF, 0)
@@ -25,6 +28,7 @@ enum RunnerMain {
             }
             try profile.validate()
             lock = try ProfileLock.acquire(profileID: profile.id, in: workspace.locksDirectory)
+            if !spec.probe { temporary = (workspace, profile) }
             installTerminationCleanup()
             let diagnostics = SPIDiagnostics.standardError()
 
@@ -275,6 +279,7 @@ enum RunnerMain {
             let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
             source.setEventHandler {
                 RunnerMain.stopSingbox()
+                if let temporary = RunnerMain.temporary { temporary.workspace.removeTemporaryTraces(of: temporary.profile) }
                 signal(signalNumber, SIG_DFL)
                 raise(signalNumber)
             }

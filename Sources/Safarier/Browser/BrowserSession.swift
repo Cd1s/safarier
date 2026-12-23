@@ -1048,6 +1048,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         userScriptRuntime?.stop()
         stopAgentBridge()
         RunnerMain.stopSingbox()
+        workspace.removeTemporaryTraces(of: profile)
     }
 }
 

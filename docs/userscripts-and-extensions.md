@@ -38,7 +38,9 @@ Parsed from `// ==UserScript==` ... `// ==/UserScript==`:
 - **`GM_addValueChangeListener`** also hears changes from other tabs of the same environment, with `remote` set to `true`.
 
 ### Temporary Environments
-Values from `GM_setValue` and website permissions of a temporary environment are kept in memory and end with the session. Its log names no websites and contains no text from scripts, and it is deleted at the next start. Files that version 1.7.0 stored for temporary environments are deleted when that environment starts. Downloaded `@require` and `@resource` files stay: they belong to the installed scripts, not to websites that were visited.
+Values from `GM_setValue` and website permissions of a temporary environment are kept in memory and end with the session. Lines about scripts in its log name no websites and contain no text from scripts. Other lines can name one, for example when a connection through a node fails, so the log is deleted when the environment ends. After a crash, and for files that version 1.7.0 stored, this happens at the next start.
+
+Two things stay on purpose: files you downloaded, and the cached `@require` and `@resource` files, which show the installed scripts but not the websites you visited.
 
 ### Which Hosts a Script May Contact (`@connect`)
 `GM_xmlhttpRequest` follows Tampermonkey's rules:

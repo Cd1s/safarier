@@ -291,6 +291,19 @@ public struct SafarierWorkspace: Sendable {
         }
     }
 
+    /// Deletes what a session of a temporary environment wrote that can name websites: its log (sing-box names the host of
+    /// a connection that failed) and userscript data. Does nothing for a persistent environment. A Runner calls this
+    /// when it ends; it may still write to the deleted log until then.
+    public func removeTemporaryTraces(of profile: Profile) {
+        guard profile.mode == .ephemeral else { return }
+        for url in [
+            runnerLogURL(for: profile.id),
+            userScriptStorageDirectory.appendingPathComponent(profile.id.uuidString, isDirectory: true),
+        ] {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     /// 显式网址覆盖本次启动列表；否则按顺序打开启用项，探针只取第一项。
     public func runnerSpec(
         for profile: Profile,
@@ -323,10 +336,8 @@ public struct SafarierWorkspace: Sendable {
     ) throws -> Int32 {
         guard !isRunning(profile.id) else { throw WorkspaceError.alreadyRunning(profile.id) }
         let launcher = launcher ?? RunnerLauncher(logDirectory: logsDirectory)
-        // Load errors and older versions' script lines name websites; a temporary environment leaves none behind.
-        if profile.mode == .ephemeral, let log = launcher.logDirectory?.appendingPathComponent("\(profile.id.uuidString).log") {
-            try? FileManager.default.removeItem(at: log)
-        }
+        // Normally gone already; a crash or an older version leaves them.
+        removeTemporaryTraces(of: profile)
         return try launcher.launch(runnerSpec(for: profile, url: url, spiOverride: spiOverride, background: background))
     }
 }

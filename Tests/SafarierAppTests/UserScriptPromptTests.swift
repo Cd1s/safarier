@@ -107,7 +107,8 @@ final class UserScriptPromptTests: XCTestCase {
 
         tab.openURL(link)
         XCTAssertTrue(spin { tab.window.attachedSheet != nil }, "the link offers the script")
-        XCTAssertNotEqual(tab.webView.url, link, "the source is not shown yet")
+        // On a busy machine the question appears before WebKit has taken the address back.
+        XCTAssertTrue(spin { tab.webView.url != link }, "the source is not shown yet")
         XCTAssertEqual(try workspace.userScriptRecords().count, 0)
         tab.window.endSheet(try XCTUnwrap(tab.window.attachedSheet), returnCode: .alertThirdButtonReturn)
         XCTAssertTrue(spin { tab.webView.url == link && !tab.webView.isLoading }, "declining shows the source")

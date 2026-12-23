@@ -195,7 +195,7 @@ enum ClashSubscriptionParser {
                 throw SubscriptionParseError.invalidClash
             }
             if let serviceName = grpc?.serviceName { parameters["serviceName"] = serviceName }
-            let node = SubscriptionNode(name: name, type: nodeType, server: server,
+            let node = SubscriptionNode(name: name, type: nodeType, server: server.withoutIPv6Brackets,
                                         serverPort: firstPort, uuid: uuid, username: username, password: password,
                                         method: cipher.map { nodeType == .shadowsocks ? SubscriptionNode.normalizedShadowsocksMethod($0) : $0 },
                                         tls: [.trojan, .anytls, .hysteria2].contains(nodeType) || type.lowercased() == "https" || tls == true,

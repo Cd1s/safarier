@@ -29,7 +29,7 @@ Capabilities that require runtime lookup belong in the Native Engine Bridge (`Sa
 
 1. **Verify runtime signatures and capabilities first.** Check method availability, type encodings and the ABI on each supported macOS / WebKit version. Use runtime signature checks and record capability results in the PR.
 2. **Be called through `SafarierObjCSupport` only.** It checks `respondsToSelector:` and the type encoding, calls inside `@try`, and returns a status instead of crashing. Read the value back after writing it.
-3. **Degrade safely.** Unknown macOS / WebKit versions must report `unavailable` or `degraded` and keep public behavior. Version-gated features such as `fontlist` keep an explicit allowlist of verified WebKit versions.
+3. **Degrade safely.** Unknown macOS / WebKit versions must report `unavailable` or `degraded` and keep public behavior. Version-gated features such as `fontlist` keep an explicit allowlist of verified WebKit versions. List a new interface in [docs/compatibility.md](docs/compatibility.md) and in `EngineInterfaceTests`.
 
 ### Proxy fail-closed and credential safety
 

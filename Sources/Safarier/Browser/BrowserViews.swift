@@ -116,7 +116,7 @@ final class StartPageView: NSView {
             let following = profile.followProxyLanguages || profile.followProxyTimeZone
             let languagePrefix = L10n.text("语言："), timeZonePrefix = L10n.text("时区：")
             region = details.first { $0.hasPrefix(languagePrefix) || $0.hasPrefix(timeZonePrefix) }
-                ?? (following ? L10n.text("语言和时区跟随代理出口") : L10n.text("语言和时区跟随系统"))
+                ?? (following ? L10n.text("语言和时区跟随出口 IP") : L10n.text("语言和时区跟随系统"))
             let named: [(SPIFeatures, String)] = [
                 (.fingerprintingProtections, L10n.text("高级隐私保护")), (.engineTimeZone, L10n.text("引擎层时区")), (.disableWebRTC, L10n.text("关闭 WebRTC")),
                 (.safariAPIs, L10n.text("Safari 专有接口")), (.fontAllowlist, L10n.text("字体白名单")),

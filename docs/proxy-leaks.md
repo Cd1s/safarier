@@ -66,7 +66,7 @@ Everything the browser process of an environment does on the network:
 | What | Route |
 |---|---|
 | Userscript requests (`GM_xmlhttpRequest`) | `URLSession` with the environment's proxy, no fallback (measured) |
-| Finding the exit region for "follow proxy" | `curl` through the environment's proxy with remote DNS; skipped without a proxy |
+| Finding the exit region for "follow proxy" | `curl` through the environment's proxy with remote DNS. An environment with a direct connection asks over the Mac's own connection, and only if you chose "Follow Exit IP" |
 | sing-box and Mieru helpers | Connect to the node. If the node's address is a host name, this Mac looks it up |
 | DNS probing for Force Local Network | Direct, only in environments without a proxy |
 | Browser control for agents | A local socket, no network |

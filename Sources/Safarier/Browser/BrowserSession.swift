@@ -137,7 +137,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             profile.timeZoneIdentifier.map { L10n.text("时区：") + $0 },
         ].compactMap { $0 }
         if !region.isEmpty {
-            let source = profile.followProxyLanguages || profile.followProxyTimeZone ? L10n.text("（跟随代理出口）") : ""
+            let source = profile.followProxyLanguages || profile.followProxyTimeZone ? L10n.text("（跟随出口 IP）") : ""
             details.append(region.joined(separator: " · ") + source)
         }
         self.startPageDetails = details

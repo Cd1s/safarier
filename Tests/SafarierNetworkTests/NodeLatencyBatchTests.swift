@@ -120,8 +120,8 @@ final class NodeLatencyBatchTests: XCTestCase {
         let transport = SubscriptionNode(name: "xhttp", type: .vless, server: "192.0.2.1", serverPort: 443, uuid: uuid, transport: "xhttp")
         let fingerprint = SubscriptionNode(name: "fp", type: .trojan, server: "192.0.2.1", serverPort: 443, password: "swordfish", tls: true,
                                            parameters: ["fp": "swordfish"])
-        let carrier = SubscriptionNode(name: "st", type: .shadowsocks, server: "192.0.2.1", serverPort: 443, password: "p", method: "aes-128-gcm",
-                                       parameters: ["plugin": "shadow-tls", "shadow-tls-host": "example.com", "shadow-tls-password": "p",
+        let carrier = SubscriptionNode(name: "st", type: .shadowsocks, server: "192.0.2.1", serverPort: 443, password: "inner-secret", method: "aes-128-gcm",
+                                       parameters: ["plugin": "shadow-tls", "shadow-tls-host": "example.com", "shadow-tls-password": "outer-secret",
                                                     "shadow-tls-version": "3", "fp": "unknown-print"])
         nodes = [flow, nodes[0], carrier, transport, nodes[1], fingerprint]
         let results = Results()

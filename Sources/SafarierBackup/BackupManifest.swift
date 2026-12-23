@@ -42,6 +42,15 @@ public struct BackupManifest: Codable, Equatable, Sendable {
         }
         guard total == payloadSize else { throw BackupError.damaged("length") }
     }
+
+    /// Why a record with a correct checksum cannot be read. A later version may use a value this one does not have, such as
+    /// a new kind of node or Mac model; calling that damage would send the user looking for the wrong problem.
+    func unreadable(_ path: String, by version: String? = currentAppVersion) -> BackupError {
+        guard let version, let appVersion, appVersion.compare(version, options: .numeric) == .orderedDescending else { return .damaged(path) }
+        return .newerVersion
+    }
+
+    static var currentAppVersion: String? { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String }
 }
 
 /// The names of entries become file names, so they may not lead anywhere but down, and no two may be the same file.

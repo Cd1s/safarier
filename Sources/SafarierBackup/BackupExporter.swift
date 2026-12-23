@@ -121,7 +121,7 @@ public struct BackupExporter: Sendable {
             self.folder = folder
             let system = ProcessInfo.processInfo.operatingSystemVersion
             manifest = BackupManifest(
-                createdAt: Date(), appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                createdAt: Date(), appVersion: BackupManifest.currentAppVersion,
                 systemVersion: "\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)",
                 containsPasswords: options.includesPasswords, containsWebsiteData: options.includesWebsiteData,
                 isCredentialFree: options.passphrase == nil, notes: [], requiredFeatures: [], entries: []

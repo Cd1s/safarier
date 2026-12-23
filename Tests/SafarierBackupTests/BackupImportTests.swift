@@ -366,6 +366,21 @@ final class BackupImportTests: XCTestCase {
         assertThrows(.newerVersion, try open([(BackupPath.profiles, profileDocument(version: 99))]))
     }
 
+    func testAValueOfALaterAppIsNotCalledDamage() {
+        var manifest = BackupManifest.empty()
+        XCTAssertEqual(manifest.unreadable("a", by: "1.8.0"), .damaged("a"))
+        for (version, expected) in [("1.10.0", BackupError.newerVersion), ("1.8.0", .damaged("a")), ("1.7.9", .damaged("a"))] {
+            manifest.appVersion = version
+            XCTAssertEqual(manifest.unreadable("a", by: "1.8.0"), expected, version)
+        }
+    }
+
+    func testOnePasswordPerProxy() throws {
+        let id = UUID().uuidString
+        let passwords = try JSONEncoder().encode([id: "a", id.lowercased(): "b"])
+        assertThrows(.damaged(BackupPath.passwords), try open([(BackupPath.profiles, profileDocument()), (BackupPath.passwords, passwords)]))
+    }
+
     /// Additions of a later version are named and left out; the rest can be imported.
     func testUnknownFieldsAndFoldersAreReported() async throws {
         let archive = try open([

@@ -41,10 +41,11 @@ public final class BackupArchive: @unchecked Sendable {
             return settings
         }
         let passwords: [String: String] = try Self.value(reader, BackupPath.passwords) ?? [:]
-        self.passwords = try Dictionary(uniqueKeysWithValues: passwords.map { key, value in
-            guard let id = UUID(uuidString: key) else { throw BackupError.damaged(BackupPath.passwords) }
-            return (id, value)
-        })
+        self.passwords = try passwords.reduce(into: [:]) { result, item in
+            // Two spellings of one ID are two keys in the file.
+            guard let id = UUID(uuidString: item.key), result[id] == nil else { throw BackupError.damaged(BackupPath.passwords) }
+            result[id] = item.value
+        }
         guard !profiles.isEmpty else { throw BackupError.damaged(BackupPath.profiles) }
         let ids: [[UUID]] = [profiles.map(\.id), proxies.map(\.id), subscriptions.map(\.id), groups.map(\.id), extensions.map(\.id), scripts.map(\.id)]
         try Self.requireUnique(ids.flatMap { $0 })
@@ -63,10 +64,10 @@ public final class BackupArchive: @unchecked Sendable {
         } catch JSONDocumentStore<Record>.StoreError.unsupportedVersion {
             throw BackupError.newerVersion
         } catch {
-            throw BackupError.damaged(path)
+            throw reader.manifest.unreadable(path)
         }
         for record in records {
-            do { try record.validate() } catch { throw BackupError.damaged(path) }
+            do { try record.validate() } catch { throw reader.manifest.unreadable(path) }
         }
         try addUnknownFields(of: records, in: data, to: &unknown)
         return records
@@ -81,7 +82,7 @@ public final class BackupArchive: @unchecked Sendable {
     private static func value<T: Decodable>(_ reader: BackupReader, _ path: String) throws -> T? {
         guard reader.has(path) else { return nil }
         let data = try reader.data(path)
-        do { return try JSONDecoder().decode(T.self, from: data) } catch { throw BackupError.damaged(path) }
+        do { return try JSONDecoder().decode(T.self, from: data) } catch { throw reader.manifest.unreadable(path) }
     }
 
     private static func addUnknownFields<Record: Codable>(of records: [Record], in data: Data, to unknown: inout Set<String>) throws {

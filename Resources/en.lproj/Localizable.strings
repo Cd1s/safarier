@@ -371,6 +371,12 @@
 "已恢复默认收藏" = "Default favorites restored";
 "已更新 %@" = "Updated %@";
 "已更新「%@」" = "“%@” Updated";
+"环境「%@」" = "Environment “%@”";
+"代理「%@」的前置" = "Upstream of proxy “%@”";
+"同一服务器和账号的节点：%@。" = " Nodes with the same server and account: %@.";
+"%@：节点「%@」改名为「%@」，已跟随。" = "%@: node “%@” was renamed to “%@” and is still used.";
+"%@：节点「%@」已不在订阅里，连接会被阻止，请重新选择。" = "%@: node “%@” is no longer in the subscription. Connections are blocked; choose a node again.";
+"%@：节点「%@」现在是另一个服务器或账号，下次启动时生效。" = "%@: node “%@” now leads to another server or account, from the next launch on.";
 "已更新 %@：%lld nodes" = "Updated %@: %lld nodes";
 "已更新 %@；关联环境重启后生效" = "Updated %@; linked environments pick it up after a restart";
 "已更新 %@；它正在运行，重启后生效" = "Updated %@; it is running, so the changes take effect after a restart";

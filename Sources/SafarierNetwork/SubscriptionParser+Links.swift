@@ -78,6 +78,16 @@ extension SubscriptionParser {
         parameters["obfs-password"] = password
     }
 
+    /// Parameters of `vless://`, `trojan://`, `vmess://` and `anytls://` links that pin the certificate or key of the server
+    /// (`pinSHA256`, `pcs`, `pqv`), check another name in it (`vcn`), or encrypt the server name (`ech`). sing-box cannot apply them
+    /// as written. These nodes were always imported, so they stay, and the import result names the parameters.
+    /// https://github.com/XTLS/Xray-core/discussions/716
+    static func ignoredLinkSettings(of node: SubscriptionNode) -> [String] {
+        guard [.vless, .vmess, .trojan, .anytls].contains(node.type), node.tls else { return [] }
+        let names: Set<String> = ["pinsha256", "pcs", "pinnedpeercertsha256", "pqv", "vcn", "verifypeercertbyname", "ech", "echconfiglist"]
+        return node.parameters.filter { names.contains($0.key.lowercased()) && nonEmpty($0.value) != nil }.keys.sorted()
+    }
+
     /// Hysteria v1 could disguise its packets as WeChat calls or TCP. sing-box speaks plain UDP only.
     static func requireHysteriaUDP(_ transport: String?) throws {
         guard let transport, !transport.isEmpty, transport.lowercased() != "udp" else { return }

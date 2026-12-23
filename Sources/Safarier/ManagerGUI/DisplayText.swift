@@ -243,6 +243,27 @@ enum DisplayText {
         }
     }
 
+    static func nodeReferenceChange(_ change: NodeReferenceChange) -> String {
+        let owner: String
+        switch change.owner {
+        case .environment(let name): owner = L10n.text("环境「%@」", name)
+        case .proxy(let name): owner = L10n.text("代理「%@」的前置", name)
+        }
+        func text(_ message: String, _ candidates: [String]) -> String {
+            guard !candidates.isEmpty else { return message }
+            let names = candidates.prefix(10).joined(separator: L10n.text("、")) + (candidates.count > 10 ? "…" : "")
+            return message + L10n.text("同一服务器和账号的节点：%@。", names)
+        }
+        switch change.outcome {
+        case .unchanged: return owner
+        case .moved(let name): return L10n.text("%@：节点「%@」改名为「%@」，已跟随。", owner, change.node, name)
+        case .missing(let candidates):
+            return text(L10n.text("%@：节点「%@」已不在订阅里，连接会被阻止，请重新选择。", owner, change.node), candidates)
+        case .replaced(let candidates):
+            return text(L10n.text("%@：节点「%@」现在是另一个服务器或账号，下次启动时生效。", owner, change.node), candidates)
+        }
+    }
+
     private static func supportedSummary(_ result: SubscriptionParseResult) -> String {
         guard result.skippedCount > 0 else {
             return L10n.text("导入 %lld 个节点。", result.nodes.count)

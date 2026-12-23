@@ -301,7 +301,7 @@ enum ManagerCLI {
             subscriptions = [subscription]
         }
         var updated = 0
-        for var subscription in subscriptions {
+        for subscription in subscriptions {
             var result = SubscriptionParseResult(nodes: [])
             try waitForMainActorTask {
                 result = try await SubscriptionFetcher().fetchResult(from: subscription.url)
@@ -311,12 +311,11 @@ enum ManagerCLI {
                 printError(L10n.text("%@：这次没有拿到节点，保留原来的 %lld 个节点", subscription.name, subscription.nodes.count))
                 continue
             }
-            subscription.nodes = result.nodes
-            subscription.updatedAt = Date()
-            try workspace.subscriptions.update(subscription)
+            let changes = try workspace.saveRefreshedNodes(result.nodes, for: subscription.id)
             updated += 1
             let skipped = result.isIncomplete ? L10n.text("（%@）", DisplayText.importSummary(result, limit: .max)) : ""
             print(L10n.text("已更新 %@：%lld nodes", subscription.name, result.nodes.count) + skipped)
+            for change in changes { print(DisplayText.nodeReferenceChange(change)) }
         }
         if subscriptions.isEmpty { print(L10n.text("（空）")) }
         return updated == 0 && !subscriptions.isEmpty ? 1 : 0

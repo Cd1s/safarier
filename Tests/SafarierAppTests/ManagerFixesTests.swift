@@ -127,6 +127,27 @@ final class ManagerFixesTests: XCTestCase {
         XCTAssertEqual(model.subscriptions.first?.nodes.map(\.name), ["A", "B", "C"])
     }
 
+    func testRefreshMovesTheEnvironmentToTheRenamedNodeAndSaysSo() throws {
+        func trojan(_ server: String, _ name: String) -> String { "trojan://p@\(server):443#\(name)" }
+        XCTAssertEqual(ManagerCLI.run(["sub", "add", "--name", "s", "--url", trojan("192.0.2.1", "US-9GB") + "\n" + trojan("192.0.2.2", "JP")]), 0)
+        let subscription = try XCTUnwrap(workspace.subscriptions.all().first)
+        var profile = Profile(name: "Shop", mode: .persistent)
+        profile.setOutbound(.subscriptionNode(subscriptionID: subscription.id, nodeName: "US-9GB"))
+        try workspace.profiles.insert(profile)
+
+        try Data((trojan("192.0.2.1", "US-8GB") + "\n" + trojan("192.0.2.2", "JP")).utf8).write(to: subscription.url)
+        let model = ManagerModel(workspace: workspace)
+        model.refresh(subscription)
+        spin(until: { model.message != nil })
+        XCTAssertEqual(model.message?.detail, "导入 2 个节点。\n环境「Shop」：节点「US-9GB」改名为「US-8GB」，已跟随。")
+        XCTAssertEqual(model.profiles.first?.nodeName, "US-8GB")
+
+        try Data((trojan("192.0.2.1", "US-7GB") + "\n" + trojan("192.0.2.2", "JP")).utf8).write(to: subscription.url)
+        XCTAssertEqual(ManagerCLI.run(["sub", "update", subscription.id.uuidString]), 0)
+        let updated = try XCTUnwrap(workspace.profiles.record(id: profile.id))
+        XCTAssertEqual(try workspace.boundNode(for: updated)?.node.name, "US-7GB")
+    }
+
     func testCredentialsInNewLinkSchemesAreRedacted() {
         for link in ["hysteria://proxy.example.com:443?auth=top-secret&obfsParam=top-secret", "ssh://root:top-secret@proxy.example.com:22",
                      "tuic://00000000-0000-0000-0000-000000000001:top-secret@proxy.example.com:443"] {

@@ -21,7 +21,7 @@ Only the `proxies` list is read. Global DNS, routing, groups, listeners, and con
 
 These options are refused, because sing-box cannot express them or because ignoring them would weaken the node: TUIC v4 tokens, Hysteria `faketcp` and `wechat-video`, Reality over QUIC, pinned certificates, client certificates, ECH, `dialer-proxy` on the new protocols, and paths to private key files. Options that only tune performance, such as receive windows and `fast-open`, are ignored. 
 
-On the other Clash protocols, `fingerprint` (a pinned certificate), `name-cert-verify`, `certificate`, `ech-opts`, `plugin-opts.fingerprint`, and `dialer-proxy` cannot be applied either. These nodes are imported, and the import result lists each ignored setting with the names of its nodes. Without the pin, only the normal certificate check protects the connection, or none at all with `skip-cert-verify`. Without `dialer-proxy`, this Mac connects to the node directly.
+On the other Clash protocols, `fingerprint` (a pinned certificate), `name-cert-verify`, `certificate`, `ech-opts`, `plugin-opts.fingerprint`, and `dialer-proxy` cannot be applied either. These nodes are imported, and the import result lists each ignored setting with the names of its nodes. Without the pin, only the normal certificate check protects the connection, or none at all with `skip-cert-verify`. Without `dialer-proxy`, this Mac connects to the node directly. The same notice covers `pinSHA256`, `pcs`, `pqv`, `vcn`, and `ech` in `vless://`, `trojan://`, `vmess://`, and `anytls://` links.
 
 An SSH node without `host-key` accepts any server key, as in mihomo and sing-box.
 
@@ -36,6 +36,17 @@ The format is recognized by the content of the subscription, not by its file nam
 Before a latency test starts, `sing-box check` finds the outbounds it does not accept. Those nodes show the reason, and the others are tested.
 
 `ip-version` is retained. sing-box nodes map it to a local resolver's address-family strategy for the proxy server only. Mieru uses its native system resolver; the official CLI does not expose Clash's address-family preference. Website destinations continue through the proxy. The browser feature covers TCP web traffic, as before.
+
+## Refreshing and renamed nodes
+
+Environments and proxy chains refer to a node by its name. When a refresh changes names, the reference follows the connection data: protocol, server, port or port set, and credentials. Transport, TLS settings, and the name do not count.
+
+- One new name has the same connection data: the reference moves to it, together with saving the subscription.
+- Several names have it: only a clearly closest name counts, after removing flags, traffic, dates, and multipliers. Different numbers or flags never match. Otherwise the old name stays, the environment does not start, and the message lists the candidates.
+- Two nodes swapped their names, or a name now belongs to another server while the old server is still in the list: the reference follows the old server.
+- The name is still there, but its server or account changed and the old one is gone: the name stays valid, because providers replace servers behind a name. The message says so.
+
+The refresh message names every environment and upstream concerned. Running environments keep their connection until they are started again. Safarier never switches to a direct connection.
 
 ## Mieru lifecycle and packaging
 

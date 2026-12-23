@@ -904,19 +904,18 @@ final class ManagerModel: ObservableObject {
                 let result = try await SubscriptionFetcher().fetchResult(from: subscription.url)
                 let nodes = result.nodes
                 // 拉取期间记录可能在别处被改动或删除：以文件里的最新记录为准，只换节点。
-                guard var latest = try workspace.subscriptions.record(id: subscription.id) else { return }
+                guard let latest = try workspace.subscriptions.record(id: subscription.id) else { return }
                 // 订阅这次返回的内容里没有节点（服务器偶尔返回空内容）：不拿空列表覆盖已有节点，否则绑定它们的环境全部失效。
                 if nodes.isEmpty, !latest.nodes.isEmpty {
                     message = Message(title: L10n.text("刷新「%@」没有拿到节点", subscription.name),
                                       detail: L10n.text("订阅这次返回的内容里没有可用节点，保留原来的 %lld 个节点。", latest.nodes.count))
                     return
                 }
-                latest.nodes = nodes
-                latest.updatedAt = Date()
-                try workspace.subscriptions.update(latest)
+                let changes = try workspace.saveRefreshedNodes(nodes, for: latest.id)
                 reload()
-                if result.isIncomplete {
-                    message = Message(title: L10n.text("已更新「%@」", latest.name), detail: DisplayText.importSummary(result))
+                if result.isIncomplete || !changes.isEmpty {
+                    let detail = [DisplayText.importSummary(result)] + changes.map(DisplayText.nodeReferenceChange)
+                    message = Message(title: L10n.text("已更新「%@」", latest.name), detail: detail.joined(separator: "\n"))
                 }
             } catch {
                 report(L10n.text("刷新「%@」失败", subscription.name), error)

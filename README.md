@@ -88,7 +88,7 @@ The app is ad-hoc signed rather than signed with an Apple Developer ID and notar
 
 [Clash YAML subscriptions and local files](docs/clash-upstream-proxies.md) support **HTTP / HTTPS, SOCKS5, Shadowsocks / SS2022 / ShadowTLS, VMess, Trojan, AnyTLS, VLESS / Reality, Mieru, Hysteria, Hysteria2, TUIC v5, and SSH** (including port hopping). **sing-box JSON** and **SIP008** files, and `tuic://`, `hysteria://`, `hysteria2://`, and `ssh://` links work too. A node that cannot be used is listed with the reason and never blocks the others. All can be bound to environments or selected as upstreams. Only nodes are imported; Clash DNS, rules, and listeners are not applied.
 
-Adding or refreshing a subscription uses the system network settings and automatically retries once without the system proxy after an HTTP 403 response. This retry applies only to subscription downloads.
+Adding or refreshing a subscription uses the system network settings and automatically retries once without the system proxy after an HTTP 403 response. This retry applies only to subscription downloads. When a provider renames a node, environments and proxy chains [follow it by its connection data](docs/clash-upstream-proxies.md#refreshing-and-renamed-nodes), and the refresh message says so.
 
 If a remote subscription contains Hysteria2 links that cannot be used directly, for example because of a pinned certificate, Safarier automatically requests Clash format from the same URL. It uses the more complete response when it also preserves the existing usable nodes and their names.
 

@@ -317,6 +317,35 @@ final class NodeProtocolTests: XCTestCase {
         XCTAssertTrue(try SubscriptionParser.parseResult(Self.clash).ignored.isEmpty)
     }
 
+    func testIgnoredPinsAndECHInLinksAreNamed() throws {
+        let vmess = #"{"ps":"VMess","add":"192.0.2.1","port":"443","id":"\#(Self.uuid)","net":"ws","tls":"tls","pcs":"ab"}"#
+        let result = try SubscriptionParser.parseResult([
+            "vless://\(Self.uuid)@192.0.2.1:443?security=tls&pcs=ab&ech=AAAA&vcn=a.example.com#VLESS",
+            "trojan://p@192.0.2.1:443?pinSHA256=ab#Trojan",
+            "anytls://p@192.0.2.1:443?ech=AAAA#AnyTLS",
+            "vmess://" + Data(vmess.utf8).base64EncodedString(),
+            "vless://\(Self.uuid)@192.0.2.1:443?security=reality&pbk=\(SingboxConfigBuilderTests.realityKey)&pqv=ab#Reality",
+            "trojan://p@192.0.2.1:443?ech=&fp=chrome&sni=a.example.com#unset",
+            "vless://\(Self.uuid)@192.0.2.1:80?security=none&pcs=ab#plain",
+        ].joined(separator: "\n"))
+        XCTAssertEqual(result.nodes.count, 7)
+        XCTAssertEqual(result.ignored, [
+            NodeWithIgnoredSettings(position: 1, name: "VLESS", type: "vless", settings: ["ech", "pcs", "vcn"]),
+            NodeWithIgnoredSettings(position: 2, name: "Trojan", type: "trojan", settings: ["pinSHA256"]),
+            NodeWithIgnoredSettings(position: 3, name: "AnyTLS", type: "anytls", settings: ["ech"]),
+            NodeWithIgnoredSettings(position: 4, name: "VMess", type: "vmess", settings: ["pcs"]),
+            NodeWithIgnoredSettings(position: 5, name: "Reality", type: "vless", settings: ["pqv"]),
+        ])
+    }
+
+    /// The update that reads hysteria2 links directly must not lose environments bound to the Clash name.
+    func testNodeKeepsItsIdentityBetweenClashAndLink() throws {
+        let clash = try SubscriptionParser.parse(
+            "proxies: [{name: HK 01, type: hysteria2, server: Example.com, ports: '5000-6000,123', password: 'user:pw', sni: a.example.com}]")
+        let link = try SubscriptionParser.parse("hysteria2://user:pw@example.com:123,5000-6000?sni=b.example.com#%F0%9F%87%AD%F0%9F%87%B0%20Hong%20Kong")
+        XCTAssertEqual(SubscriptionNodeMatcher(old: clash, new: link).outcome(for: "HK 01"), .moved(to: "🇭🇰 Hong Kong"))
+    }
+
     // MARK: - sing-box JSON
 
     func testSingboxFileImportsNodesOnly() throws {

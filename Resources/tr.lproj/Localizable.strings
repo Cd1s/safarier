@@ -368,6 +368,12 @@
 "已恢复默认收藏" = "Varsayılan favoriler geri yüklendi";
 "已更新 %@" = "%@ güncellendi";
 "已更新「%@」" = "“%@” Güncellendi";
+"环境「%@」" = "“%@” ortamı";
+"代理「%@」的前置" = "“%@” proxy'sinin ön bağlantısı";
+"同一服务器和账号的节点：%@。" = " Aynı sunucu ve hesaba sahip düğümler: %@.";
+"%@：节点「%@」改名为「%@」，已跟随。" = "%@: “%@” düğümünün adı “%@” oldu ve kullanılmaya devam ediyor.";
+"%@：节点「%@」已不在订阅里，连接会被阻止，请重新选择。" = "%@: “%@” düğümü artık abonelikte yok. Bağlantılar engellenir; yeniden bir düğüm seçin.";
+"%@：节点「%@」现在是另一个服务器或账号，下次启动时生效。" = "%@: “%@” düğümü bir sonraki başlatmadan itibaren başka bir sunucuya veya hesaba gidiyor.";
 "已更新 %@：%lld nodes" = "%@ güncellendi: %lld düğüm";
 "已更新 %@；关联环境重启后生效" = "%@ güncellendi; bağlı ortamlar yeniden başlatılınca değişikliği alır";
 "已更新 %@；它正在运行，重启后生效" = "%@ güncellendi; çalıştığı için değişiklikler yeniden başlatılınca uygulanır";

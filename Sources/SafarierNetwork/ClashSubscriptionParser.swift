@@ -26,7 +26,7 @@ enum ClashSubscriptionParser {
             let document = try YAMLDecoder().decode(Document.self, from: text)
             var collector = SubscriptionCollector()
             for entry in document.proxies {
-                collector.add(name: entry.name, type: entry.type, ignored: entry.ignored) { try entry.node.get() }
+                collector.add(name: entry.name, type: entry.type, ignored: { _ in entry.ignored }) { try entry.node.get() }
             }
             return collector
         } catch let error as SubscriptionParseError {

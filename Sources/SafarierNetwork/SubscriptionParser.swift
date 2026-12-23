@@ -82,7 +82,8 @@ struct SubscriptionCollector {
     private var firstUnsupported: String?
 
     /// `node` returns `nil` for an entry that is no node, such as a selector group.
-    mutating func add(name: String?, type: String, ignored: [String] = [], _ node: () throws -> SubscriptionNode?) {
+    mutating func add(name: String?, type: String, ignored: (SubscriptionNode) -> [String] = { _ in [] },
+                      _ node: () throws -> SubscriptionNode?) {
         position += 1
         do {
             guard let node = try node() else {
@@ -91,8 +92,9 @@ struct SubscriptionCollector {
             }
             try node.validate()
             result.nodes.append(node)
-            if !ignored.isEmpty {
-                result.ignored.append(NodeWithIgnoredSettings(position: position, name: node.name, type: type, settings: ignored))
+            let settings = ignored(node)
+            if !settings.isEmpty {
+                result.ignored.append(NodeWithIgnoredSettings(position: position, name: node.name, type: type, settings: settings))
             }
         } catch SubscriptionParseError.unsupportedScheme(let scheme) {
             result.skippedSchemes[scheme, default: 0] += 1
@@ -170,7 +172,7 @@ public enum SubscriptionParser {
             let scheme = displayableScheme(link.lowercased())
             let name = line.firstIndex(of: "#").flatMap { decodedName(String(line[line.index(after: $0)...])) }
             // With an unescaped `#` in the password, its rest and the server look like the name.
-            collector.add(name: name?.contains("@") == true ? nil : name, type: scheme) { try parseLine(line) }
+            collector.add(name: name?.contains("@") == true ? nil : name, type: scheme, ignored: ignoredLinkSettings) { try parseLine(line) }
         }
         return collector
     }

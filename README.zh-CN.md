@@ -88,7 +88,7 @@ Cask 会自动选择 Apple Silicon 或 Intel 版本，后续用 `brew upgrade --
 
 支持 [Clash YAML 订阅及本地文件](docs/clash-upstream-proxies.md)中的 **HTTP / HTTPS、SOCKS5、Shadowsocks / SS2022 / ShadowTLS、VMess、Trojan、AnyTLS、VLESS / Reality、Mieru、Hysteria、Hysteria2、TUIC v5 和 SSH**（含端口跳跃），也支持 **sing-box JSON**、**SIP008** 文件，以及 `tuic://`、`hysteria://`、`hysteria2://`、`ssh://` 链接。不能使用的节点会列出原因，不影响其它节点。这些节点均可直接绑定环境或用作前置；只导入节点，不应用 Clash 的 DNS、路由规则和监听配置。
 
-添加和刷新订阅默认跟随系统网络设置；遇到 HTTP 403 时会自动直连重试一次。自动重试仅用于下载订阅。
+添加和刷新订阅默认跟随系统网络设置；遇到 HTTP 403 时会自动直连重试一次。自动重试仅用于下载订阅。服务商给节点改名后，环境和代理链会按连接信息[继续跟随原来的节点](docs/clash-upstream-proxies.md#refreshing-and-renamed-nodes)，并在刷新结果里说明。
 
 远程订阅中的 Hysteria2 链接无法直接使用时（例如固定了证书），Safarier 会自动向同一地址请求 Clash 格式；在补齐节点并保留已有可用节点及名称后，采用更完整的结果。
 

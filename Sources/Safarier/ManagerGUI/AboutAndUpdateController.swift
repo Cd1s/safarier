@@ -111,123 +111,61 @@ enum AboutAndUpdateController {
 
     // MARK: - 下载、校验、替换并重启
 
-    enum InstallError: LocalizedError {
-        case checksumMismatch
-        case checksumDownloadFailed
-        case downloadFailed(Int)
-        case commandFailed(String, String)
-        case appMissing
-
-        var errorDescription: String? {
-            switch self {
-            case .checksumMismatch: return L10n.text("下载内容的 SHA-256 与发布的校验值不一致，已放弃安装")
-            case .checksumDownloadFailed: return L10n.text("无法获取 SHA-256 校验文件，已放弃安装")
-            case .downloadFailed(let code): return L10n.text("下载失败（HTTP %lld）", code)
-            case .commandFailed(let tool, let detail): return L10n.text("%@ 执行失败：%@", tool, detail)
-            case .appMissing: return L10n.text("更新包里没有 Safarier.app")
-            }
-        }
-    }
-
     #if arch(arm64)
     static let currentArch = "arm64"
     #else
     static let currentArch = "x86_64"
     #endif
 
-    /// 下载当前架构的 zip → 核对 SHA-256 → 解压 → 去隔离属性并验签 → 替换正在运行的 .app → 重新打开并退出。
-    /// 只在管理器进程里调用（直连 GitHub，和「检查更新」一样）。没有可用的 zip 时退回打开 Release 页面。
-    /// 有 `.sha256` 资产就必须校验通过；不匹配一律抛错，不会安装。
+    private static var isInstalling = false
+
+    /// 下载当前架构的 zip → 核对 SHA-256 → 解压 → 核对 App 身份和版本 → 验签 → 替换正在运行的 .app → 重新打开并退出（见 `UpdateInstaller`）。
+    /// 只在管理器进程里调用（直连 GitHub，和「检查更新」一样）。没有可用的 zip，或当前不是从 .app 运行时，退回打开 Release 页面。
+    /// 没有 `.sha256` 资产或校验不通过一律抛错，不会安装。
     static func installUpdateAndRelaunch(_ release: ReleaseInfo, onProgress: ((String) -> Void)? = nil) async throws {
-        guard let zipAsset = release.preferredZipAsset(arch: currentArch) else {
+        let target = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        guard target.pathExtension == "app", let zipAsset = release.preferredZipAsset(arch: currentArch) else {
             NSWorkspace.shared.open(release.htmlURL)
             return
         }
-        let session = URLSession(configuration: .ephemeral)
+        // 横幅和「检查更新…」是两个入口，同时安装会互相替换。
+        guard !isInstalling else { return }
+        isInstalling = true
+        defer { isInstalling = false }
+
+        let session = UpdateChecker.makeSession()
         defer { session.finishTasksAndInvalidate() }
-
-        onProgress?(L10n.text("正在下载 %@…", zipAsset.name))
-        let zipData = try await download(zipAsset.downloadURL, session: session)
-        if let shaAsset = release.sha256Asset(for: zipAsset) {
-            onProgress?(L10n.text("正在校验 SHA-256…"))
-            guard let shaData = try? await download(shaAsset.downloadURL, session: session),
-                  let shaText = String(data: shaData, encoding: .utf8) else { throw InstallError.checksumDownloadFailed }
-            guard UpdateChecker.verifySHA256(data: zipData, expectedFileText: shaText) else { throw InstallError.checksumMismatch }
-        }
-
-        let workDir = URL(fileURLWithPath: "/private/tmp/safarier-update-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: workDir) }
-        let zipURL = workDir.appendingPathComponent("update.zip")
-        try zipData.write(to: zipURL, options: .atomic)
-
-        onProgress?(L10n.text("正在解压并验证签名…"))
-        let extracted = workDir.appendingPathComponent("extracted", isDirectory: true)
-        try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: false)
-        try await run("/usr/bin/ditto", ["-x", "-k", zipURL.path, extracted.path])
-        let newApp = extracted.appendingPathComponent("Safarier.app", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: newApp.path) else { throw InstallError.appMissing }
-        // Archives may preserve read-only resource files, which prevents xattr removal.
-        try await run("/bin/chmod", ["-R", "u+w", newApp.path])
-        try await run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", newApp.path])
-        try await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path])
-
-        onProgress?(L10n.text("正在替换并重启…"))
-        let target = Bundle.main.bundleURL.pathExtension == "app"
-            ? Bundle.main.bundleURL
-            : URL(fileURLWithPath: "/Applications/Safarier.app", isDirectory: true)
-        // 先在同一目录里摆好新包再原子替换，中途失败不会丢掉旧版本。
-        let staged = target.deletingLastPathComponent().appendingPathComponent(".Safarier-update-\(UUID().uuidString).app", isDirectory: true)
-        try FileManager.default.copyItem(at: newApp, to: staged)
-        do {
-            _ = try FileManager.default.replaceItemAt(target, withItemAt: staged)
-        } catch {
-            try? FileManager.default.removeItem(at: staged)
-            throw error
-        }
-
-        let relaunch = Process()
-        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
-        relaunch.arguments = ["-c", "(sleep 0.5; /usr/bin/open -n \"$1\") >/dev/null 2>&1 &", "sh", target.path]
-        // 先释放单实例锁再启动新版，避免新版启动时撞到旧进程持有的 manager.lock。
-        try ManagerGUI.withLockReleasedForRelaunch(workspace: ManagerApp.workspace) {
-            try relaunch.run()
+        let installer = UpdateInstaller(
+            target: target,
+            runningVersion: currentVersion,
+            download: { try await download($0, session: session) },
+            runningEnvironments: { runningEnvironmentCount(appURL: target) }
+        )
+        try await installer.install(release, zip: zipAsset, onProgress: onProgress) { app in
+            let relaunch = Process()
+            relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+            relaunch.arguments = ["-c", "(sleep 0.5; /usr/bin/open -n \"$1\") >/dev/null 2>&1 &", "sh", app.path]
+            // 先释放单实例锁再启动新版，避免新版启动时撞到旧进程持有的 manager.lock。
+            try ManagerGUI.withLockReleasedForRelaunch(workspace: ManagerApp.workspace) {
+                try relaunch.run()
+            }
         }
         NSApp.terminate(nil)
+    }
+
+    /// 从这个 .app 启动的其它进程，加上当前工作目录里持有环境锁的 Runner；取两者中较大的数。
+    private static func runningEnvironmentCount(appURL: URL) -> Int {
+        let processes = NSWorkspace.shared.runningApplications.filter {
+            $0.processIdentifier != getpid() && !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath().path == appURL.path
+        }
+        return max(processes.count, ManagerApp.workspace?.runningProfileIDs().count ?? 0)
     }
 
     private static func download(_ url: URL, session: URLSession) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: 120)
         request.setValue("Safarier/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw InstallError.downloadFailed(http.statusCode) }
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw UpdateInstaller.InstallError.downloadFailed(http.statusCode) }
         return data
-    }
-
-    /// 在后台线程跑系统工具，非 0 退出就把 stderr 带进错误里。
-    private static func run(_ tool: String, _ arguments: [String]) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            DispatchQueue.global().async {
-                let process = Process()
-                let stderr = Pipe()
-                process.executableURL = URL(fileURLWithPath: tool)
-                process.arguments = arguments
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = stderr
-                do {
-                    try process.run()
-                    let output = stderr.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    if process.terminationStatus == 0 {
-                        continuation.resume()
-                    } else {
-                        let detail = String(data: output, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        continuation.resume(throwing: InstallError.commandFailed((tool as NSString).lastPathComponent, detail.isEmpty ? L10n.text("退出码 %lld", Int(process.terminationStatus)) : detail))
-                    }
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
     }
 }

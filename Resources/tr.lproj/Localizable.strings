@@ -464,6 +464,7 @@
 "无法打开页面" = "Sayfa Açılamıyor";
 "无法核验 sing-box 进程 %lld 的身份，已停止启动。" = "%lld numaralı sing-box sürecinin kimliği doğrulanamadı; başlatma iptal edildi.";
 "无法获取 SHA-256 校验文件，已放弃安装" = "SHA-256 sağlama toplamı dosyası alınamadığından kurulum iptal edildi.";
+"这个版本没有发布 SHA-256 校验文件，无法确认下载内容，已放弃安装" = "Bu sürüm için SHA-256 dosyası yayımlanmamış, indirme doğrulanamıyor; kurulum iptal edildi.";
 "无法解析 Agent 响应：%@" = "Ajan yanıtı ayrıştırılamadı: %@";
 "无法解析代理服务器地址。" = "Proxy sunucu adresi çözümlenemedi.";
 "无法解析测试站点地址。" = "Test sitesi adresi çözümlenemedi.";
@@ -498,6 +499,14 @@
 "智能防跟踪没有确认开启（%@）" = "ITP'nin etkin olduğu doğrulanamadı (%@)";
 "智能防跟踪（ITP）开启（回读一致）" = "Akıllı Takip Engelleme (ITP) etkin (geri okuma doğrulandı)";
 "更新包里没有 Safarier.app" = "Güncelleme paketi Safarier.app içermiyor.";
+"更新包里有不该出现的内容（%@），已放弃安装" = "Güncelleme paketinde olmaması gereken bir öğe var (%@); kurulum iptal edildi.";
+"更新包里的 App 不是 Safarier，已放弃安装" = "Güncelleme paketindeki uygulama Safarier değil; kurulum iptal edildi.";
+"更新包里的版本是 %@，不是发布的 %@，已放弃安装" = "Güncelleme paketi %@ sürümünü içeriyor, yayımlanan sürüm ise %@; kurulum iptal edildi.";
+"更新包的版本 %@ 不高于已安装的 %@，已放弃安装" = "Paketteki %@ sürümü yüklü olan %@ sürümünden yeni değil; kurulum iptal edildi.";
+"新版本需要 macOS %@ 或更高版本，已保留当前版本" = "Yeni sürüm macOS %@ veya üstünü gerektiriyor. Geçerli sürüm korundu.";
+"Safarier 正在从系统的临时位置运行，无法更新。请退出后把 Safarier.app 移到「应用程序」文件夹再打开" = "Safarier geçici bir sistem konumundan çalışıyor ve güncellenemiyor. Uygulamadan çıkın, Safarier.app'i Uygulamalar klasörüne taşıyıp yeniden açın.";
+"没有权限写入 %@，无法更新。请把 Safarier.app 移到「应用程序」文件夹，或手动下载安装" = "Güncellenemiyor: %@ konumuna yazma izni yok. Safarier.app'i Uygulamalar klasörüne taşıyın veya güncellemeyi elle yükleyin.";
+"还有 %lld 个环境正在运行。请先关闭它们的浏览器窗口再更新" = "Çalışan ortam sayısı: %lld. Güncellemeden önce tarayıcı pencerelerini kapatın.";
 "更新失败" = "Güncelleme Başarısız";
 "更早" = "Daha Eski";
 "最小化" = "Simge Durumuna Küçült";

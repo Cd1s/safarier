@@ -80,4 +80,33 @@ final class PopupPrivacyTests: XCTestCase {
         XCTAssertEqual(evaluate(probe, in: popup.webView) as? String, openerSees, "弹窗和打开它的网页看到的 Safari 接口、WebRTC、时区一致")
         XCTAssertTrue(openerSees.hasSuffix("|Asia/Tokyo"), openerSees)
     }
+
+    /// Force-click previews and the share menu's own preview load pages outside the environment's proxy.
+    func testProxiedWindowsDoNotLetTheSystemLoadPages() throws {
+        _ = NSApplication.shared
+        let proxy = ProxySettings(name: "x", kind: .socks5, host: "127.0.0.1", port: 20001)
+        let page = try XCTUnwrap(URL(string: "https://shared.example.invalid/"))
+        for proxied in [true, false] {
+            let profile = Profile(name: "share", mode: .ephemeral, proxyID: proxied ? proxy.id : nil)
+            let output = try WebViewConfigurationFactory(credentials: InMemoryCredentialStore())
+                .make(profile: profile, proxy: proxied ? proxy : nil, processLanguages: [])
+            let session = BrowserSession(profile: profile, output: output, outboundDescription: "x", diagnostics: SPIDiagnostics())
+            self.session = session
+            let controller = session.openWindow(url: nil)
+            XCTAssertEqual(controller.webView.allowsLinkPreview, !proxied)
+
+            controller.webView.loadHTMLString("<!doctype html><title>Shared</title>", baseURL: page)
+            XCTAssertTrue(spin { controller.displayURL == page && controller.webView.title == "Shared" })
+            let items = controller.items(for: NSSharingServicePickerToolbarItem(itemIdentifier: .init("share")))
+            XCTAssertEqual(items.count, 1)
+            if proxied {
+                let item = try XCTUnwrap(items.first as? NSPreviewRepresentingActivityItem, "a bare link makes macOS load the page")
+                XCTAssertEqual(item.item as? URL, page)
+                XCTAssertEqual(item.title, "Shared")
+            } else {
+                XCTAssertEqual(items.first as? URL, page)
+            }
+            controller.window.close()
+        }
+    }
 }

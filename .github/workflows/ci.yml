@@ -21,14 +21,25 @@ run-name: ${{ inputs.filter && format('Partial CI ({0})', inputs.filter) || '' }
 permissions:
   contents: read
 
+# A newer run replaces the older one for the same branch and filter; different filters can run side by side.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ inputs.filter }}
   cancel-in-progress: true
 
 jobs:
   test:
+    name: test (${{ matrix.part }})
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 40
+    # Three independent parts at the same time, so a crash in one does not hide the others. `rest` is defined by what the
+    # other two leave out: a new suite or test target always runs without touching this file.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ inputs.filter && fromJSON('["filter"]') || fromJSON('["core-network-webkit", "live-agent-behavior", "rest"]') }}
+    env:
+      LIBRARIES: '^Safarier(Core|Network|WebKit)Tests\.'
+      SLOW_APP_SUITES: '^SafarierAppTests\.(LiveMachineVerificationTests|AgentBridgeTests|SafariBehaviorTests)/'
     steps:
       - uses: actions/checkout@v5
 
@@ -70,7 +81,12 @@ jobs:
         run: |
           out/sing-box/sing-box-arm64 version
           args=(--skip-build --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise')
-          if [ -n "$TEST_FILTER" ]; then args+=(--filter "$TEST_FILTER"); fi
+          case "${{ matrix.part }}" in
+            filter) args+=(--filter "$TEST_FILTER") ;;
+            core-network-webkit) args+=(--filter "$LIBRARIES") ;;
+            live-agent-behavior) args+=(--filter "$SLOW_APP_SUITES") ;;
+            rest) args+=(--skip "$LIBRARIES" --skip "$SLOW_APP_SUITES") ;;
+          esac
           SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}"
 
       # A Swift trap ends the whole test process with only "unexpected signal code 5" in the log.

@@ -25,10 +25,20 @@ Parsed from `// ==UserScript==` ... `// ==/UserScript==`:
   - Promise equivalents: `GM.getValue`, `GM.setValue`, `GM.deleteValue`, `GM.listValues`, `GM.getValues`, `GM.setValues`, `GM.deleteValues`
 - **Cross-origin HTTP**: `GM_xmlhttpRequest` / `GM.xmlHttpRequest` (native `URLSession` bridge routed through the profile's fail-closed `ProxyConfiguration` with `allowFailover = false`, supporting `method`, `headers`, `data`, `timeout`, `anonymous`, `cookie`, `overrideMimeType`, `responseType`: `text` / `json` / `arraybuffer` / `blob`, `onload` / `onerror` / `ontimeout` / `onabort` / `onloadstart` / `onreadystatechange` / `onloadend`)
 - **Files from the header**: `GM_getResourceText`, `GM_getResourceURL` (a `data:` address)
-- **DOM / Browser Helpers**: `GM_addStyle`, `GM_openInTab`, `GM_setClipboard`, `GM_registerMenuCommand`, `GM_unregisterMenuCommand`, `GM_notification`, `GM_download`, `GM_log`, `GM_info`, `unsafeWindow`
+- **DOM / Browser Helpers**: `GM_addStyle`, `GM_setClipboard`, `GM_log`, `GM_info`, `unsafeWindow`
 - **World Isolation & `@grant` Enforcement**:
   - `@grant none` scripts execute in `.page` so they can directly interact with host page state, without registering or exposing the native `safarierGM` bridge.
   - Privileged userscripts each execute in their own isolated `WKContentWorld` (`com.safarier.userscript.<script ID>`). `unsafeWindow` is that world's `window`, so it does not show the page's own variables; use `@grant none` for that. Page scripts cannot reach that world or `window.webkit.messageHandlers.safarierGM`. Native handlers verify content world, script enablement, `@noframes` main-frame requirement, frame request origin against `@match`/`@include`, and explicit `@grant` declarations.
+
+### Menus, Notifications, Tabs and Downloads
+- **`GM_registerMenuCommand`**: the commands for the current tab appear under the script in the **Userscripts & Extensions** panel and run in the frame that registered them. The same name in several frames is one entry and runs in all of them. `id`, `title`, `accessKey` (while the panel is open) and `autoClose` work. A page can have 40 commands per script; names are cut at 80 characters.
+- **`GM_notification`**: a macOS notification that names the script and the environment. macOS asks for the permission when a script first uses it; if it is refused, the callbacks still run and the panel says so. `onclick`, `ondone`, `timeout`, `silent`, `tag` and `url` work; `image` and `highlight` do not. A script can post 10 notifications per minute. Without `tag` and `url`, a notification ends with its page. All of them are removed when the environment closes.
+- **`GM_openInTab`**: opens in the background unless `active` is `true`, as Tampermonkey documents it. `insert` takes `true` (next to the script's tab) or a position, `setParent` returns to the script's tab when the new one closes. The result has `close()`, `closed` and `onclose`. `incognito` is refused; use a temporary environment.
+- **`GM_download`**: saves through the environment's own downloads, with its proxy, cookies and local network rules. `headers`, `saveAs` (or `conflictAction: "prompt"`), `onload`, `onerror`, `onprogress`, `ontimeout` and `abort()` work. An existing file is only replaced when you choose so in the save panel; the old one goes to the Trash.
+- **`GM_addValueChangeListener`** also hears changes from other tabs of the same environment, with `remote` set to `true`.
+
+### Temporary Environments
+Values from `GM_setValue` and website permissions of a temporary environment are kept in memory and end with the session. Its log names no websites and contains no text from scripts, and it is deleted at the next start. Files that version 1.7.0 stored for temporary environments are deleted when that environment starts. Downloaded `@require` and `@resource` files stay: they belong to the installed scripts, not to websites that were visited.
 
 ### Which Hosts a Script May Contact (`@connect`)
 `GM_xmlhttpRequest` follows Tampermonkey's rules:

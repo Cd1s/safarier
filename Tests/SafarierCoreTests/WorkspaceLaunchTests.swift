@@ -48,6 +48,18 @@ final class WorkspaceLaunchTests: XCTestCase {
         XCTAssertEqual(call.logURL, workspace.runnerLogURL(for: profile.id))
     }
 
+    /// The log can name websites (load errors); a temporary environment keeps it only until its next start.
+    func testLaunchClearsTheLogOfTemporaryEnvironments() throws {
+        try FileManager.default.createDirectory(at: workspace.logsDirectory, withIntermediateDirectories: true)
+        for (mode, remains) in [(ProfileMode.ephemeral, false), (.persistent, true)] {
+            let profile = Profile(name: "log", mode: mode)
+            let log = workspace.runnerLogURL(for: profile.id)
+            try Data("[load-error] example.com".utf8).write(to: log)
+            try workspace.launch(profile, launcher: launcher(RecordingSpawner()))
+            XCTAssertEqual(FileManager.default.fileExists(atPath: log.path), remains, "\(mode)")
+        }
+    }
+
     func testURLAndSPIOverrideOnlyAffectThisRun() throws {
         let profile = Profile(name: "a", mode: .ephemeral, startURL: URL(string: "https://example.com"), spi: .all)
         let spawner = RecordingSpawner()

@@ -410,7 +410,7 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
     /// - 若声明了具体 `@grant`，仅放行对应 `GM_*` 或 `GM.*` 权限。
     public func allowsGrant(_ action: String) -> Bool {
         if isGrantNone { return false }
-        if action == "lifecycle" || action == "log" { return true }
+        if ["lifecycle", "log", "pageHidden", "pageShown"].contains(action) { return true }
         let normalized = Set(grants.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
         let nonNone = normalized.filter { $0.lowercased() != "none" }
         if nonNone.isEmpty {
@@ -433,8 +433,14 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
             required = ["GM_openInTab", "GM.openInTab"]
         case "getResource":
             required = ["GM_getResourceText", "GM.getResourceText", "GM_getResourceURL", "GM.getResourceURL", "GM.getResourceUrl"]
-        case "abortRequest", "pageHidden":
+        case "abortRequest":
             required = ["GM_xmlhttpRequest", "GM.xmlHttpRequest"]
+        case "closeTab":
+            required = ["GM_openInTab", "GM.openInTab"]
+        case "menuRegister", "menuUnregister":
+            required = ["GM_registerMenuCommand", "GM.registerMenuCommand", "GM_unregisterMenuCommand", "GM.unregisterMenuCommand"]
+        case "download", "abortDownload":
+            required = ["GM_download", "GM.download"]
         case "notification":
             required = ["GM_notification", "GM.notification"]
         case "xmlhttpRequest":
@@ -448,15 +454,17 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
 
 /// 每个 Profile、每个油猴脚本独立的持久化 KV 存储，供 `GM_getValue` / `GM_setValue` / `GM_deleteValue` / `GM_listValues` 使用。
 public final class UserScriptValueStore: @unchecked Sendable {
-    private let baseDirectory: URL
+    /// `nil` keeps the values in memory: they end with the session of a temporary environment.
+    private let baseDirectory: URL?
+    private var memory: [URL: [String: Any]] = [:]
     private let lock = NSLock()
 
-    public init(baseDirectory: URL) {
+    public init(baseDirectory: URL?) {
         self.baseDirectory = baseDirectory
     }
 
     private func fileURL(profileID: UUID, scriptID: UUID) -> URL {
-        baseDirectory
+        (baseDirectory ?? URL(fileURLWithPath: "/", isDirectory: true))
             .appendingPathComponent(profileID.uuidString, isDirectory: true)
             .appendingPathComponent("\(scriptID.uuidString).json")
     }
@@ -497,6 +505,7 @@ public final class UserScriptValueStore: @unchecked Sendable {
 
     private func readLocked(profileID: UUID, scriptID: UUID) -> [String: Any] {
         let url = fileURL(profileID: profileID, scriptID: scriptID)
+        guard baseDirectory != nil else { return memory[url] ?? [:] }
         guard let data = try? Data(contentsOf: url),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return [:]
@@ -506,6 +515,7 @@ public final class UserScriptValueStore: @unchecked Sendable {
 
     private func writeLocked(_ dict: [String: Any], profileID: UUID, scriptID: UUID) {
         let url = fileURL(profileID: profileID, scriptID: scriptID)
+        guard baseDirectory != nil else { memory[url] = dict; return }
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         guard JSONSerialization.isValidJSONObject(dict),

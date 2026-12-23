@@ -79,6 +79,102 @@ final class UserScriptPromptTests: XCTestCase {
         return condition()
     }
 
+    /// A session whose pages come from `server`, with these scripts enabled.
+    private func makeSession(root: URL, scripts: [String]) throws -> BrowserSession {
+        _ = NSApplication.shared
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let workspace = SafarierWorkspace(root: root.appendingPathComponent("workspace", isDirectory: true))
+        let profile = Profile(name: "pages", mode: .ephemeral)
+        for script in scripts { try workspace.enableUserScript(workspace.importUserScript(code: script).record.id, for: profile.id) }
+        let rules = try LocalNetworkGuard.loadBlocking(from: try XCTUnwrap(WKContentRuleListStore(url: root)))
+        let output = try WebViewConfigurationFactory(credentials: InMemoryCredentialStore(), safariApplicationName: nil, extensionWorkspace: workspace, localNetworkRules: rules)
+            .make(profile: profile, proxy: nil, processLanguages: [])
+        return BrowserSession(profile: profile, output: output, outboundDescription: "直连", diagnostics: SPIDiagnostics(), workspace: workspace)
+    }
+
+    func testCommandsDownloadsAndTabsInTheBrowser() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("userscript-pages-\(UUID().uuidString)", isDirectory: true)
+        let script = """
+        // ==UserScript==
+        // @name Pages
+        // @version 1
+        // @match http://127.0.0.1/start
+        // @grant GM_registerMenuCommand
+        // @grant GM_download
+        // ==/UserScript==
+        GM_registerMenuCommand('Save the file', () => GM_download({
+          url: '/file.txt', name: '../.saved.txt', onload: () => { document.title = 'saved'; }, onerror: e => { document.title = 'failed ' + e.details; }
+        }), { title: 'Tip' });
+        """
+        let server = try ScriptServer(pages: [
+            "/start": ("text/html", "<!doctype html><title>start</title>"), "/other": ("text/html", "<!doctype html><title>other</title>"),
+            "/file.txt": ("text/plain", "file content"),
+        ])
+        let session = try makeSession(root: root, scripts: [script])
+        let folder = root.appendingPathComponent("downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        session.downloads.directory = folder
+        defer {
+            for controller in session.openControllers { controller.window.close() }
+            server.stop()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let tab = session.openWindow(url: URL(string: "http://127.0.0.1:\(server.port)/start"))
+        let runtime = try XCTUnwrap(session.userScriptRuntime)
+        XCTAssertTrue(spin { runtime.menuItems(in: tab.webView).count == 1 }, "the command is registered")
+
+        let panel = UserScriptsPopoverController(windowController: tab)
+        _ = panel.view
+        func buttons(in view: NSView) -> [NSButton] { view.subviews.flatMap { ([$0 as? NSButton].compactMap { $0 }) + buttons(in: $0) } }
+        let button = try XCTUnwrap(buttons(in: panel.view).first { $0.title == "Save the file" }, "the panel shows the command")
+        XCTAssertEqual(button.toolTip, "Tip")
+        // Only the command itself: closing the panel needs the real popover.
+        runtime.run(try XCTUnwrap(runtime.menuItems(in: tab.webView).first))
+        XCTAssertTrue(spin { tab.webView.title == "saved" }, "\(String(describing: tab.webView.title))")
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(files, ["-.saved.txt"], "no other folder and no hidden file")
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("-.saved.txt"), encoding: .utf8), "file content")
+
+        // Tabs: where they go, which one is selected, and where closing leads.
+        let last = session.openTab(in: tab, url: nil, background: true)
+        let other = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/other"))
+        let source = try XCTUnwrap(tab.webView.url)
+        func open(active: Bool, _ position: UserScriptTabRequest.Position, parent: Bool = false) throws -> BrowserWindowController {
+            let view = try XCTUnwrap(session.openTab(for: UserScriptTabRequest(url: other, isActive: active, position: position, returnsToParent: parent, source: source, webView: tab.webView)))
+            return try XCTUnwrap(session.openControllers.first { $0.webView === view })
+        }
+        let atEnd = try open(active: false, .end)
+        let next = try open(active: false, .afterCurrent)
+        let child = try open(active: true, .index(3), parent: true)
+        let group = try XCTUnwrap(tab.window.tabGroup)
+        XCTAssertEqual(group.windows.map(ObjectIdentifier.init), [tab, next, last, child, atEnd].map { ObjectIdentifier($0.window) })
+        XCTAssertTrue(group.selectedWindow === child.window)
+        child.window.close()
+        XCTAssertTrue(spin { group.selectedWindow === tab.window }, "closing the child returns to its parent")
+
+        let elsewhere = UserScriptTabRequest(url: other, isActive: true, position: .end, returnsToParent: false, source: try XCTUnwrap(URL(string: "https://public.example/")), webView: tab.webView)
+        let count = session.openControllers.count
+        XCTAssertNil(session.openTab(for: elsewhere), "a public page cannot open a local address")
+        XCTAssertEqual(session.openControllers.count, count, "and leaves no empty tab")
+    }
+
+    func testDownloadNames() {
+        for (name, expected) in ["a.txt": "a.txt", "dir/a.txt": "dir-a.txt", "../../x": "-..-x", ".hidden": "hidden", "a\u{0}b\nc": "abc", "": nil, "..": nil] as [String: String?] {
+            XCTAssertEqual(DownloadsController.fileName(name), expected, name)
+        }
+    }
+
+    func testNotificationsSayWhoSentThem() {
+        let note = UserScriptNotification(id: "x", scriptName: "Tool", title: "Your bank", text: "Hello", isSilent: true)
+        let content = UserScriptNotifications.content(note, environmentName: "Work")
+        XCTAssertEqual([content.title, content.body], ["Your bank", "Hello"])
+        XCTAssertTrue(content.subtitle.contains("Tool") && content.subtitle.contains("Work"), content.subtitle)
+        XCTAssertNil(content.sound)
+        var event: UserScriptNotificationEvent?
+        UserScriptNotifications(environmentName: "Work").post(note) { event = $0 }
+        XCTAssertEqual(event, .refused, "without an app bundle there are no notifications, and no crash")
+    }
+
     func testScriptLinkOffersInstallation() throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("userscript-install-\(UUID().uuidString)", isDirectory: true)
@@ -107,7 +203,9 @@ final class UserScriptPromptTests: XCTestCase {
 
         tab.openURL(link)
         XCTAssertTrue(spin { tab.window.attachedSheet != nil }, "the link offers the script")
-        XCTAssertNotEqual(tab.webView.url, link, "the source is not shown yet")
+        XCTAssertEqual(tab.webView.title, "frame", "the source is not shown yet")
+        // WebKit takes the refused address back on its own time, which can be after the question appeared.
+        XCTAssertTrue(spin { tab.webView.url != link })
         XCTAssertEqual(try workspace.userScriptRecords().count, 0)
         tab.window.endSheet(try XCTUnwrap(tab.window.attachedSheet), returnCode: .alertThirdButtonReturn)
         XCTAssertTrue(spin { tab.webView.url == link && !tab.webView.isLoading }, "declining shows the source")

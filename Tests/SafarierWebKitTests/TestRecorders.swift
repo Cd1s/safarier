@@ -122,8 +122,9 @@ final class RecordingServer: @unchecked Sendable {
         if holds(request) { return }
         let body = Data(reply(request).utf8)
         let answer = self.head(request)
+        let type = answer.headers.contains { $0.lowercased().hasPrefix("content-type:") } ? "" : "Content-Type: application/json\r\n"
         let extra = answer.headers.map { $0 + "\r\n" }.joined()
-        let response = "HTTP/1.1 \(answer.status)\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n\(extra)Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        let response = "HTTP/1.1 \(answer.status)\r\n\(type)Access-Control-Allow-Origin: *\r\n\(extra)Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(response.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
     }
 }

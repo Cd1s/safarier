@@ -92,6 +92,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     }
     /// 当前会话脚本热重载代数，用来判断已打开的页面是否在最近一次热重载之后才提交导航。
     private(set) var userScriptReloadGeneration: UInt64 = 0
+    private var userScriptNotifications: UserScriptNotifications?
     private var profilesSyncObserver: NSObjectProtocol?
     private var activeExtensionSyncTask: Task<WebExtensionSyncReport, Never>?
     private var scheduledExtensionSyncTask: Task<Void, Never>?
@@ -141,10 +142,15 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.startPageDetails = details
         super.init()
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
-        self.userScriptRuntime?.onOpenTab = { [weak self] url, active, source in
-            guard let self else { return }
-            // A userscript acts for the page it runs in, not for the user.
-            self.openTab(in: self.frontmostController, url: url, background: !active, initiator: .content(source: source))
+        self.userScriptRuntime?.onOpenTab = { [weak self] request in self?.openTab(for: request) }
+        self.userScriptRuntime?.onCloseTab = { [weak self] webView in
+            self?.controllers.first { $0.webView === webView }?.window.close()
+        }
+        self.userScriptRuntime?.onDownload = { [weak self] file, onEvent in self?.startDownload(for: file, onEvent: onEvent) }
+        self.userScriptRuntime?.onMenuItemsChanged = { [weak self] in self?.refreshOpenUserScriptsPopovers() }
+        if let runtime = self.userScriptRuntime {
+            userScriptNotifications = UserScriptNotifications(environmentName: profile.name)
+            runtime.notificationPresenter = userScriptNotifications
         }
         self.userScriptRuntime?.onConnectRequest = { [weak self] request, answer in
             guard let self, let host = self.controllers.first(where: { $0.webView === request.webView }) else { return answer(.dismissed) }
@@ -363,12 +369,12 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 在 `host` 所在窗口里加一个标签。`background` 为 true 时不切过去（⌘点按链接）。
     @discardableResult
-    func openTab(in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false, initiator: NavigationInitiator = .browser) -> BrowserWindowController {
+    func openTab(in host: BrowserWindowController?, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false, initiator: NavigationInitiator = .browser, after neighbor: BrowserWindowController? = nil) -> BrowserWindowController {
         guard let host else {
             return openWindow(url: url, configuration: popupConfiguration, background: background, initiator: initiator)
         }
         let controller = makeController(configuration: popupConfiguration, contentSize: host.window.contentLayoutRect.size)
-        attachTab(controller, after: host)
+        attachTab(controller, after: neighbor ?? host)
         // 显式设选中的标签：后台打开时留在原标签，前台打开时切到新标签。
         host.window.tabGroup?.selectedWindow = background ? host.window : controller.window
         registerExtensionController(controller, activate: !background)

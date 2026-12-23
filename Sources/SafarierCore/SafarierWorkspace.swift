@@ -320,6 +320,10 @@ public struct SafarierWorkspace: Sendable {
     ) throws -> Int32 {
         guard !isRunning(profile.id) else { throw WorkspaceError.alreadyRunning(profile.id) }
         let launcher = launcher ?? RunnerLauncher(logDirectory: logsDirectory)
+        // Load errors and older versions' script lines name websites; a temporary environment leaves none behind.
+        if profile.mode == .ephemeral, let log = launcher.logDirectory?.appendingPathComponent("\(profile.id.uuidString).log") {
+            try? FileManager.default.removeItem(at: log)
+        }
         return try launcher.launch(runnerSpec(for: profile, url: url, spiOverride: spiOverride, background: background))
     }
 }

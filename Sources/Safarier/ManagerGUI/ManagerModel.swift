@@ -53,6 +53,8 @@ final class ManagerModel: ObservableObject {
         case newProxy
         case editProxy(ProxySettings)
         case importCookies(Profile)
+        case exportBackup(Set<UUID>)
+        case importBackup(URL)
 
         var id: String {
             switch self {
@@ -62,6 +64,8 @@ final class ManagerModel: ObservableObject {
             case .newProxy: return "new-proxy"
             case .editProxy(let proxy): return "edit-proxy-\(proxy.id.uuidString)"
             case .importCookies(let profile): return "import-cookies-\(profile.id.uuidString)"
+            case .exportBackup: return "export-backup"
+            case .importBackup(let url): return "import-backup-\(url.path)"
             }
         }
     }

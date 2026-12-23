@@ -64,11 +64,12 @@ enum ManagerCLI {
     前置连接：本机 → 前置代理/节点 → 当前代理 → 网站。仅支持两跳；--upstream-proxy none 清除前置。
            自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
-    """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("profile create/update 的 --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。") + "\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE --page-world [--tab N]"
+    """) + "\n" + L10n.text("profile create/update 的 --url 可重复，按顺序替换启动页签列表；--url none 清空列表，省略时保留原配置。launch --url 只覆盖本次启动。") + "\n" + L10n.text("profile create/update 的 --bypass-system-proxy 可在直连模式下强制使用本机网络（绕过系统代理与 TUN），与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭该选项。") + "\n" + L10n.text("profile create/update 的 --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。") + "\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE --page-world [--tab N]" + "\n" + backupUsage
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
             let workspace = try SafarierWorkspace.default()
+            recoverInterruptedImport(workspace)
             switch (arguments.first, arguments.dropFirst().first) {
             case ("profile", "list"): return try listProfiles(workspace)
             case ("profile", "create"): return try createProfile(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--bypass-system-proxy", "--allow-local-network"]))
@@ -98,6 +99,7 @@ enum ManagerCLI {
             case ("script", "remove"): return try removeUserScript(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("script", "logs"): return try showFeatureLogs(workspace, try ParsedArguments(arguments.dropFirst(2)), tag: "[userscript]")
             case ("agent", let sub): return try runAgent(workspace, subcommand: sub, arguments: Array(arguments.dropFirst(2)))
+            case ("backup", let sub): return try runBackup(workspace, subcommand: sub, arguments: Array(arguments.dropFirst(2)))
             case ("launch", _): return try launch(workspace, try ParsedArguments(arguments.dropFirst(), flags: ["--background"]), probe: false)
             case ("probe", _): return try launch(workspace, try ParsedArguments(arguments.dropFirst()), probe: true)
             case ("help", _), ("--help", _), ("-h", _), (nil, _):
@@ -805,7 +807,7 @@ enum ManagerCLI {
         return 0
     }
 
-    private static func resolveProfile(_ workspace: SafarierWorkspace, _ identifierOrName: String) throws -> Profile {
+    static func resolveProfile(_ workspace: SafarierWorkspace, _ identifierOrName: String) throws -> Profile {
         if let id = UUID(uuidString: identifierOrName), let profile = try workspace.profiles.record(id: id) {
             return profile
         }

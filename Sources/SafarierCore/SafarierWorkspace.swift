@@ -47,11 +47,16 @@ public struct SafarierWorkspace: Sendable {
         try importExtension(from: source, replaceExisting: replaceExisting) { try FileManager.default.copyItem(at: $0, to: $1) }
     }
 
+    /// Installs a copy under an ID the caller has chosen, so that an interrupted import knows what to remove again.
+    @discardableResult
+    public func importExtension(from source: URL, as id: UUID) throws -> SafarierExtensionRecord {
+        try importExtension(from: source, replaceExisting: false, id: id) { try FileManager.default.copyItem(at: $0, to: $1) }
+    }
+
     /// The source can change at any time, so everything that is recorded or trusted comes from the finished copy.
-    func importExtension(from source: URL, replaceExisting: Bool, copy: (URL, URL) throws -> Void) throws -> SafarierExtensionRecord {
+    func importExtension(from source: URL, replaceExisting: Bool, id: UUID = UUID(), copy: (URL, URL) throws -> Void) throws -> SafarierExtensionRecord {
         let resourceRoot = try Self.extensionResourceRoot(source)
         try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
-        let id = UUID()
         let staging = extensionsDirectory.appendingPathComponent(".\(id.uuidString).staging", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: staging) }
         try copy(resourceRoot, staging)

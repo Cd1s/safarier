@@ -26,12 +26,15 @@ let package = Package(
         // 公开 WebKit/Network API：DataStore、代理配置、WKWebViewConfiguration 组装。
         // 私有接口只出现在可选的 SPIPrivacyAdapter 里，经 SafarierObjCSupport 动态探测、失败降级。
         .target(name: "SafarierWebKit", dependencies: ["SafarierCore", "SafarierObjCSupport"]),
+        // Encrypted export and import of environments.
+        .target(name: "SafarierBackup", dependencies: ["SafarierCore", "SafarierNetwork", "SafarierWebKit"]),
         // 命令行 Manager + AppKit Runner（同一个二进制，`run` 子命令进入 Runner 模式）。
-        .executableTarget(name: "Safarier", dependencies: ["SafarierCore", "SafarierNetwork", "SafarierWebKit"]),
+        .executableTarget(name: "Safarier", dependencies: ["SafarierCore", "SafarierNetwork", "SafarierWebKit", "SafarierBackup"]),
         .testTarget(name: "SafarierCoreTests", dependencies: ["SafarierCore"]),
         .testTarget(name: "SafarierNetworkTests", dependencies: ["SafarierNetwork", "SafarierCore"]),
         .testTarget(name: "SafarierWebKitTests", dependencies: ["SafarierWebKit", "SafarierObjCSupport"]),
+        .testTarget(name: "SafarierBackupTests", dependencies: ["SafarierBackup", "SafarierCore", "SafarierNetwork", "SafarierWebKit"]),
         // 浏览窗口（可执行目标里的 AppKit 代码）：多标签 / 多窗口释放、窗口尺寸回调、地址栏焦点。
-        .testTarget(name: "SafarierAppTests", dependencies: ["Safarier", "SafarierCore", "SafarierWebKit"]),
+        .testTarget(name: "SafarierAppTests", dependencies: ["Safarier", "SafarierCore", "SafarierWebKit", "SafarierBackup"]),
     ]
 )

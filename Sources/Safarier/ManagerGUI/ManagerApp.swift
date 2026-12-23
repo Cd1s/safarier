@@ -25,6 +25,7 @@ enum ManagerGUI {
         }) else {
             exit(0)
         }
+        ManagerCLI.recoverInterruptedImport(workspace)
         // 保存的界面语言要在建窗口前套用：没按它启动过就带 -AppleLanguages 重启自己。
         // After the lock check, so that a second start only wakes the running manager instead of relaunching first.
         guard UILanguage.applyAtLaunch(workspace: workspace) else { exit(0) }
@@ -142,6 +143,20 @@ struct ManagerApp: App {
                 Button("添加订阅…") { model.sheet = .newSubscription }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("添加代理…") { model.sheet = .newProxy }
+            }
+            CommandGroup(replacing: .importExport) {
+                Button("导出备份…") {
+                    appDelegate.registerOpenWindow { openWindow(id: Self.mainWindowID) }
+                    appDelegate.showMainWindow()
+                    model.sheet = .exportBackup(Set(model.profiles.map(\.id)))
+                }
+                    .disabled(model.profiles.isEmpty || model.sheet != nil)
+                Button("导入备份…") {
+                    appDelegate.registerOpenWindow { openWindow(id: Self.mainWindowID) }
+                    appDelegate.showMainWindow()
+                    model.chooseBackupToImport()
+                }
+                    .disabled(model.sheet != nil)
             }
             CommandGroup(after: .pasteboard) {
                 Divider()

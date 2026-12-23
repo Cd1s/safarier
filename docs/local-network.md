@@ -31,4 +31,4 @@ The start page's privacy report lists **Local network blocking** when the rules 
   - With a remote proxy or a subscription node, the proxy resolves the name on its own side, so it cannot reach this Mac.
   - With a proxy running on this Mac, such as Clash, that proxy's own routing decides.
 - A public address that redirects to a local one is blocked, even when you opened it yourself. Sign-ins that return to an app on this Mac (an OAuth callback to `http://127.0.0.1:…`) need local network access allowed for that environment.
-- WebRTC is not covered. Environments with a proxy or node turn WebRTC off by default.
+- WebRTC is not covered. Environments with a proxy or node turn WebRTC off by default. See [WebRTC and proxies](webrtc.md).

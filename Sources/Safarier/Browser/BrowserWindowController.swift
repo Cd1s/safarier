@@ -15,12 +15,25 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     unowned let session: BrowserSession
     let window: NSWindow
-    let webView: BrowserWebView
+    /// The web view on screen. It changes when the tab goes from an ordinary page to an extension's page or back, see `useWebView(for:)`.
+    private(set) var webView: BrowserWebView
     /// 网页打开的视图（window.open、target=_blank、右键新标签 / 新窗口）：由 WebKit 载入，不显示起始页、不抢地址栏焦点。
     let isPopup: Bool
-    /// web view 用扩展专属配置建（扩展打开的自己页面，见 `WebExtensionBridge.pageConfiguration`）：WebKit 不让它载入
-    /// 普通网页，去网页时换成普通标签（`BrowserSession.replaceTab`）。
-    var isExtensionPage = false
+    /// The extension (`ExtensionPage.owner`) whose configuration `webView` was built from; nil for an ordinary web view.
+    private(set) var extensionOwner: AnyObject?
+    var isExtensionPage: Bool { extensionOwner != nil }
+    /// The page a swap took off the screen. It comes back when the load that replaced it ends without a page (stopped, turned
+    /// into a download, redirect refused), as a page does when a navigation in one web view ends like that.
+    private struct SetAsidePage {
+        let webView: BrowserWebView
+        let owner: AnyObject?
+        let committedURL: URL?
+    }
+    private var setAside: SetAsidePage?
+    /// An extension address that no running extension owned. It is tried again when extensions change.
+    private var refusedExtensionLoad: (url: URL, initiator: BrowserSession.NavigationInitiator)?
+    /// The extension closed this page itself.
+    private var closedByExtension = false
     private(set) var addressBar: AddressBar
     private let findBar = FindBar()
     /// 起始页按需惰性创建：直接打开网址、弹窗或恢复历史标签时不构建起始页子视图树。
@@ -114,10 +127,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         static let tabOverview = NSToolbarItem.Identifier("tabOverview")
     }
 
-    init(session: BrowserSession, webView: BrowserWebView, contentSize: NSSize, isPopup: Bool = false) {
+    init(session: BrowserSession, webView: BrowserWebView, contentSize: NSSize, isPopup: Bool = false, extensionOwner: AnyObject? = nil) {
         self.session = session
         self.webView = webView
         self.isPopup = isPopup
+        self.extensionOwner = extensionOwner
         addressBar = AddressBar(isPrivate: session.isPrivate)
         window = NSWindow(
             contentRect: NSRect(origin: .zero, size: contentSize),
@@ -151,17 +165,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         toolbar.centeredItemIdentifiers = [Item.address]
         window.toolbar = toolbar
 
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-
         findBar.isHidden = true
         findBar.onFind = { [weak self] text, backwards in self?.find(text, backwards: backwards) }
         findBar.onClose = { [weak self] in self?.hideFind() }
-
-        webView.onSearchWeb = { [weak self] url in
-            guard let self else { return }
-            self.session.openTab(in: self, url: url)
-        }
 
         addressBar.onSubmit = { [weak self] text in self?.navigate(to: text) }
         addressBar.onReload = { [weak self] in self?.reloadPage(nil) }
@@ -174,9 +180,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
         // 网页放在普通容器里，按 autoresizing 铺满。WebKit 停靠网页检查器时把检查器视图加进 webView 的父视图，
         // 再自己分配两者的 frame；父视图要是 NSStackView，检查器视图画不出来（窗口里一片空白），关掉后也排不回去。
-        webView.frame = pageArea.bounds
-        webView.autoresizingMask = [.width, .height]
-        pageArea.addSubview(webView)
+        attachWebView()
 
         content.orientation = .vertical
         content.spacing = 0
@@ -204,16 +208,117 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         page.translatesAutoresizingMaskIntoConstraints = false
         if let container = window.contentView {
             container.addSubview(page, positioned: .above, relativeTo: content)
-            NSLayoutConstraint.activate([
-                page.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
-                page.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
-                page.topAnchor.constraint(equalTo: webView.topAnchor),
-                page.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
-            ])
+            pinToWebView(page)
             container.layoutSubtreeIfNeeded()
         }
         startPage = page
         return page
+    }
+
+    private func pinToWebView(_ overlay: NSView) {
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: webView.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
+        ])
+    }
+
+    private func attachWebView() {
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.onSearchWeb = { [weak self] url in
+            guard let self else { return }
+            self.session.openTab(in: self, url: url)
+        }
+        webView.frame = pageArea.bounds
+        webView.autoresizingMask = [.width, .height]
+        pageArea.addSubview(webView)
+    }
+
+    // MARK: - Web views for extension pages
+
+    /// Puts a web view in the tab that can load `page` (nil: any ordinary page). The tab itself stays, so its place, focus,
+    /// window and its identity for extensions do not change. The back and forward list belongs to the web view and does not
+    /// carry over.
+    private func useWebView(for page: ExtensionPage?) {
+        guard page?.owner !== extensionOwner else { return }
+        if let kept = setAside, kept.owner === page?.owner {
+            setAside = nil
+            let abandoned = webView
+            replaceWebView(with: kept)
+            abandoned.stopLoading()
+            return
+        }
+        let previous = SetAsidePage(webView: webView, owner: extensionOwner, committedURL: committedURL)
+        replaceWebView(with: SetAsidePage(webView: session.makeWebView(for: page), owner: page?.owner, committedURL: nil))
+        webView.pageZoom = previous.webView.pageZoom
+        if let zoom = WebViewSPI.textZoomFactor(of: previous.webView), zoom != 1 { WebViewSPI.setTextZoomFactor(zoom, on: webView) }
+        // A web view that never showed a page is not worth keeping; an older page set aside before it still is.
+        if previous.committedURL != nil {
+            setAside = previous
+        } else {
+            previous.webView.stopLoading()
+        }
+    }
+
+    private func replaceWebView(with next: SetAsidePage) {
+        let old = webView
+        let hadFocus = (window.firstResponder as? NSView)?.isDescendant(of: old) ?? false
+        if WebViewSPI.isInspectorVisible(old) { _ = WebViewSPI.inspector(.close, on: old) }
+        observations.removeAll()
+        old.navigationDelegate = OffScreenPageDelegate.shared
+        old.uiDelegate = nil
+        old.onSearchWeb = nil
+        old.removeFromSuperview()
+
+        webView = next.webView
+        extensionOwner = next.owner
+        committedURL = next.committedURL
+        pendingLoad = nil
+        pendingNavigationURL = nil
+        isLoadingErrorPage = false
+        attachWebView()
+        observe()
+        // Removing the old web view removed the constraints that held these in place.
+        if let startPage { pinToWebView(startPage) }
+        if let historyPage { pinToWebView(historyPage) }
+        if hadFocus { window.makeFirstResponder(webView) }
+        window.toolbar?.validateVisibleItems()
+    }
+
+    /// The load that swapped the web view ended without a page.
+    private func restoreSetAsidePage() {
+        guard let kept = setAside else { return }
+        setAside = nil
+        let abandoned = webView
+        replaceWebView(with: kept)
+        abandoned.stopLoading()
+        requestedURL = webView.url
+        updateState()
+        session.notifyExtensionTabChanged(url: true, title: true, loading: true, for: self)
+    }
+
+    /// A page stops with its extension. A tab that showed one, or that asked for one that was not there, finds it again when
+    /// the extension is back.
+    func extensionsChanged() {
+        if let owner = setAside?.owner, session.extensionHooks?.isRunning(owner) != true { setAside = nil }
+        if let owner = extensionOwner, session.extensionHooks?.isRunning(owner) != true {
+            let address = failedURL ?? webView.url ?? requestedURL
+            // Not to be set aside: the extension was turned off, and this page would go on running.
+            committedURL = nil
+            clearPendingPageState()
+            if let address, BrowserSession.isExtensionURL(address) {
+                start(URLRequest(url: address), url: address, initiator: .browser)
+            } else {
+                useWebView(for: nil)
+                updateState()
+            }
+        } else if let refused = refusedExtensionLoad, failedURL == refused.url,
+                  case .extensionPage = session.pageKind(for: refused.url, initiator: refused.initiator) {
+            failedURL = nil
+            start(URLRequest(url: refused.url), url: refused.url, initiator: refused.initiator)
+        }
     }
 
     private func observe() {
@@ -267,9 +372,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     /// 关闭标签或窗口时记入关闭栈的网址：保留底层有效网页，忽略起始页与 about:。
-    /// 扩展页面不记：重新打开时用的是普通标签，载不了它。
+    /// A page its extension closed itself (an answered prompt) is not worth reopening either.
     var closableURL: URL? {
-        isExtensionPage ? nil : currentPageURL.flatMap { ClosedItemStack.isRecordableURL($0) ? $0 : nil }
+        closedByExtension ? nil : currentPageURL.flatMap { ClosedItemStack.isRecordableURL($0) ? $0 : nil }
     }
 
     func updateKnownTabGroup(_ group: NSWindowTabGroup?) {
@@ -403,8 +508,28 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     /// Every load the browser starts itself goes through here, so that `pendingLoad` never describes an older one.
+    /// It also puts the kind of web view in the tab that can load `url`.
     private func start(_ request: URLRequest, url: URL, initiator: BrowserSession.NavigationInitiator) {
-        pendingLoad = PendingLoad(navigation: webView.load(request), url: url, initiator: initiator)
+        refusedExtensionLoad = nil
+        var request = request, address = url
+        switch session.pageKind(for: url, initiator: initiator) {
+        case .ordinary:
+            useWebView(for: nil)
+        case .extensionPage(let page):
+            useWebView(for: page)
+            if page.url != url {
+                address = page.url
+                request.url = address
+                requestedURL = address
+            }
+        case .noExtension:
+            useWebView(for: nil)
+            refusedExtensionLoad = (url, initiator)
+            isLoadingErrorPage = false
+            showErrorPage(NSError(domain: NSURLErrorDomain, code: NSURLErrorResourceUnavailable, userInfo: [NSURLErrorFailingURLErrorKey: url]), provisional: true)
+            return
+        }
+        pendingLoad = PendingLoad(navigation: webView.load(request), url: address, initiator: initiator)
     }
 
     private func loadBlankPage() {
@@ -760,6 +885,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         // Stopped before WebKit asked for a decision, a load ends without any callback. Its trust must end here, or the page
         // that stays in the tab could use it to reach the same local address.
         pendingLoad = nil
+        restoreSetAsidePage()
     }
     @objc func reloadPage(_ sender: Any?) {
         hideHistory()
@@ -990,12 +1116,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         page.translatesAutoresizingMaskIntoConstraints = false
         page.isHidden = true
         window.contentView?.addSubview(page)
-        NSLayoutConstraint.activate([
-            page.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
-            page.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
-            page.topAnchor.constraint(equalTo: webView.topAnchor),
-            page.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
-        ])
+        pinToWebView(page)
         historyPage = page
         return page
     }
@@ -1420,6 +1541,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         dismissStartupTabToast()
         session.recordClosingController(self)
         observations.removeAll()
+        setAside = nil
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -1474,7 +1596,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         } else {
             opened = session.openTab(in: self, url: nil, configuration: configuration, background: background)
         }
-        opened.isExtensionPage = isExtensionPage
+        opened.extensionOwner = extensionOwner
         return opened.webView
     }
 
@@ -1488,9 +1610,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         (request.httpMethod ?? "GET").uppercased() == "GET"
     }
 
-    static let refusedExtensionPostLog = "[extension] 扩展页面向网页提交表单，换成普通标签会丢掉提交的内容，已拒绝\n"
+    static let refusedExtensionPostLog = "[extension] 扩展页面向网页提交表单，换成普通网页视图会丢掉提交的内容，已拒绝\n"
 
     func webViewDidClose(_ webView: WKWebView) {
+        closeFromContent()
+    }
+
+    /// Closed by the page (`window.close()`) or by an extension, not by the user.
+    func closeFromContent() {
+        closedByExtension = isExtensionPage
         window.close()
     }
 
@@ -1626,15 +1754,18 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             }
         }
         if isExtensionPage, navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url, Self.isWebPage(url) {
-            // 地址栏、历史经 load(_:) 记下 requestedURL，算浏览器发起；其它（页面里的链接、脚本跳转）算这个扩展页发起。
-            let initiator: BrowserSession.NavigationInitiator = requestedURL.map { LocalNetworkGuard.continues(loading: $0, at: url) } == true
-                ? .browser : .content(source: webView.url)
+            // Loads the browser starts choose their web view in `start`, so this is the page's own link, script or frame. The guard
+            // has judged it above by the same source; the new web view's decisions, redirects included, are judged by it again.
+            let source: WKFrameInfo? = navigationAction.sourceFrame
+            let initiator = BrowserSession.NavigationInitiator.content(source: source?.request.url)
             decisionHandler(.cancel)
             guard Self.isPlainGet(navigationAction.request) else {
                 FileHandle.standardError.write(Data(Self.refusedExtensionPostLog.utf8))
                 return
             }
-            session.replaceTab(self, url: url, initiator: initiator)
+            clearPendingPageState()
+            requestedURL = url
+            start(URLRequest(url: url), url: url, initiator: initiator)
             return
         }
         if navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url {
@@ -1729,6 +1860,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // 别的导航先提交了也说明我们那次已经结束；还没对上决策的载入只认自己的提交。
         if pendingLoad?.navigation === navigation || pendingLoad?.matched == true { pendingLoad = nil }
+        setAside = nil
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
         committedURL = webView.url
         committedScriptGeneration = session.userScriptReloadGeneration
@@ -1745,7 +1877,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         // 只认自己的那次：新载入打断旧导航时，旧导航的失败回调可能晚于新载入到达。
-        if pendingLoad?.navigation === navigation { pendingLoad = nil }
+        if pendingLoad?.navigation === navigation {
+            pendingLoad = nil
+            if setAside != nil, Self.endsWithoutPage(error as NSError) { return restoreSetAsidePage() }
+        }
         showErrorPage(error, provisional: true)
     }
 
@@ -1758,14 +1893,17 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         reload(fromOrigin: false, initiator: .browser)
     }
 
+    /// 被取消，或者被下载等策略变化打断（102）：不算出错，标签里原来的页面留着。
+    private static func endsWithoutPage(_ error: NSError) -> Bool {
+        (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled) || (error.domain == "WebKitErrorDomain" && error.code == 102)
+    }
+
     /// 和 Safari 一样在页面里显示出错原因（不弹窗）。代理连不上时也走这里，不会改走直连。
     private func showErrorPage(_ error: Error, provisional: Bool) {
         let nsError = error as NSError
         let pending = pendingNavigationURL
         if provisional { pendingNavigationURL = nil }
-        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-        // 102 = 下载等策略变化打断了这次载入。
-        if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
+        if Self.endsWithoutPage(nsError) { return }
         navigationDiagnostics.lastErrorDomain = nsError.domain
         navigationDiagnostics.lastErrorCode = nsError.code
         FileHandle.standardError.write(Data("[load-error] \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)\n".utf8))
@@ -1784,7 +1922,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         isLoadingErrorPage = true
         let pageTitle = Self.escape(L10n.text("无法打开页面"))
         let heading = Self.escape(L10n.text("无法打开该页面"))
-        let message = Self.escape(L10n.text("无法打开“%@”，因为：%@", url.host ?? url.absoluteString, Self.errorReason(nsError)))
+        // An extension's host is a random identifier that tells the user nothing.
+        let refusedExtensionPage = BrowserSession.isExtensionURL(url) && nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorResourceUnavailable
+        let message = Self.escape(refusedExtensionPage
+            ? L10n.text("这是扩展的页面。只有扩展在这个环境里启用时，才能由你或扩展自己打开。")
+            : L10n.text("无法打开“%@”，因为：%@", url.host ?? url.absoluteString, Self.errorReason(nsError)))
         let html = """
         <!doctype html><html><head><meta charset="utf-8"><title>\(pageTitle)</title><style>
         :root { color-scheme: light dark; }
@@ -2059,6 +2201,17 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
 
 
+}
+
+/// Keeps a page that is off screen where it is: without a delegate WebKit would let it navigate anywhere, past the local
+/// network guard.
+@MainActor
+private final class OffScreenPageDelegate: NSObject, WKNavigationDelegate {
+    static let shared = OffScreenPageDelegate()
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(navigationAction.targetFrame?.isMainFrame == false ? .allow : .cancel)
+    }
 }
 
 /// 工具栏左侧的环境标识：彩色首字母 + 环境名；无痕环境像 Safari 一样标「私密浏览」。

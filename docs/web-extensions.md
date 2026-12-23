@@ -26,7 +26,13 @@ Changes apply to running environments right away, wherever you make them; refres
 
 Environments with at least one extension show an **Extensions** toolbar button; choose an extension there to open its popup.
 
-Pages an extension opens itself in a tab or window, such as a pop-out popup, an unlock prompt or a password manager's passkey prompt, load in that environment like its popup. Going to a website from such a tab replaces it with an ordinary tab in the same place; a form such a page posts to a website is refused. These tabs are not kept in recently closed tabs, and opening an extension page any other way (typing its address or duplicating its tab) shows an error page.
+An extension's own pages, such as its options, a pop-out popup, an unlock prompt or a password manager's passkey prompt, open in ordinary tabs and windows, whether the extension opens them or you do: by typing the address, duplicating the tab, reloading, or reopening a closed tab. Good to know:
+
+- Going from an extension's page to a website, or from a website to an extension's page, keeps the tab but starts a new Back/Forward list. WebKit needs a separate web view for extension pages.
+- A form that an extension's page posts to a website is refused, and `window.open` of a website returns no window object to the page.
+- A website cannot open an extension's page.
+- When you turn an extension off or uninstall it, its open pages stop and show an error. They come back when you turn it on again.
+- Extension pages are not part of the browsing history or of **Reopen All Tabs from Last Session**: their addresses change every time the environment launches.
 
 Passkeys stored in a password manager extension such as Bitwarden work: the extension answers the site itself. Passkeys from iCloud Keychain, Touch ID, security keys or a phone, including the extension's **Use your device or hardware key** option, do not: WebKit only lets an app use them for any website after Apple grants it the `com.apple.developer.web-browser.public-key-credential` entitlement, which Safarier does not have.
 

@@ -175,9 +175,9 @@ final class ExtensionBridgeTests: XCTestCase {
     }
 
     /// An extension page's web view cannot load web pages. With local network blocking on: the page itself cannot
-    /// reach a local address, typing one in its tab (browser-initiated, no trailing slash) puts an ordinary tab with the
-    /// page in its place, and the extension page is not kept for reopening.
-    func testExtensionPageTabMovesWebPagesToAnOrdinaryTab() async throws {
+    /// reach a local address, typing one in its tab (browser-initiated, no trailing slash) loads it in the same tab, in an
+    /// ordinary web view.
+    func testExtensionPageTabMovesWebPagesToAnOrdinaryWebView() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
         let recorder = try EventRecorder()
         let port = try await recorder.start()
@@ -197,19 +197,22 @@ final class ExtensionBridgeTests: XCTestCase {
         XCTAssertTrue(session.openControllers.contains { $0 === extensionTab })
 
         let target = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
+        XCTAssertFalse(extensionTab.load(target, initiator: .content(source: extensionTab.webView.url)), "nor can `tabs.update`")
+        XCTAssertTrue(extensionTab.isExtensionPage, "a refused load changes nothing in the tab")
         extensionTab.openURL(target)
         let loaded = try await waitFor { session.openControllers.first { $0.webView.title == "Served Page" } }
         let web = try XCTUnwrap(loaded, describe(session))
         XCTAssertEqual(recorder.served, ["GET /"])
         XCTAssertFalse(web.isExtensionPage)
-        XCTAssertFalse(session.openControllers.contains { $0 === extensionTab }, "the extension page's tab is replaced")
+        XCTAssertTrue(web === extensionTab, "the tab stays: extensions know it by its ID")
+        XCTAssertEqual(session.openControllers.count, 2, describe(session))
         XCTAssertTrue(first.window.tabGroup?.windows.contains(web.window) == true, "the page stays in the same window")
-        XCTAssertTrue(web.window.tabGroup?.selectedWindow === web.window, "the replacement keeps the tab selected")
-        XCTAssertTrue(session.closedItems.isEmpty, "an extension page cannot be reopened, so it is not recorded: \(session.closedItems)")
+        XCTAssertTrue(web.window.tabGroup?.selectedWindow === web.window, "the tab stays selected")
+        XCTAssertTrue(session.closedItems.isEmpty, "no tab was closed: \(session.closedItems)")
     }
 
-    /// A background extension page: a form it posts to a website is refused (an ordinary tab could only send a GET
-    /// without the form data), and replacing it for a web page leaves the user's selected tab selected.
+    /// A background extension page: a form it posts to a website is refused (an ordinary web view could only send a
+    /// GET without the form data), and going to a web page leaves the user's selected tab selected.
     func testBackgroundExtensionPageRefusesPostsAndKeepsTheSelectedTab() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
         let recorder = try EventRecorder()
@@ -248,13 +251,13 @@ final class ExtensionBridgeTests: XCTestCase {
         let first = session.openWindow(url: nil, background: true)
         let page = try await waitFor { session.openControllers.first { $0.webView.title == "Extension Page" && !$0.webView.isLoading } }
         let tab = try XCTUnwrap(page, describe(session))
-        let frame = OpenerFrame(url: try XCTUnwrap(tab.webView.url), webView: tab.webView)
+        let frame = StubFrame(url: try XCTUnwrap(tab.webView.url), webView: tab.webView)
         let target = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/new"))
         var post = URLRequest(url: target)
         post.httpMethod = "POST"
         post.httpBody = Data("a=b".utf8)
 
-        let refused = tab.webView(tab.webView, createWebViewWith: tab.webView.configuration, for: OpenRequest(post, from: frame), windowFeatures: SizedFeatures())
+        let refused = tab.webView(tab.webView, createWebViewWith: tab.webView.configuration, for: StubLinkClick(request: post, frame: frame, opensNewView: true), windowFeatures: StubWindowFeatures())
         XCTAssertNil(refused)
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertTrue(recorder.served.isEmpty, "the form was sent: \(recorder.served)")
@@ -262,8 +265,8 @@ final class ExtensionBridgeTests: XCTestCase {
 
         let size = NSSize(width: 600, height: 400)
         let handedBack = tab.webView(
-            tab.webView, createWebViewWith: tab.webView.configuration, for: OpenRequest(URLRequest(url: target), from: frame),
-            windowFeatures: SizedFeatures(size)
+            tab.webView, createWebViewWith: tab.webView.configuration, for: StubLinkClick(url: target, frame: frame, opensNewView: true),
+            windowFeatures: StubWindowFeatures(size: size)
         )
         XCTAssertNil(handedBack, "WebKit's view would carry the extension's configuration")
         let loaded = try await waitFor { session.openControllers.first { $0.webView.title == "Served Page" } }
@@ -272,6 +275,265 @@ final class ExtensionBridgeTests: XCTestCase {
         XCTAssertFalse(opened.isExtensionPage)
         XCTAssertFalse(first.window.tabGroup?.windows.contains(opened.window) == true, "a sized window.open opens a window")
         XCTAssertEqual(opened.window.contentView?.frame.size, size)
+    }
+
+    // MARK: - Tabs that go to an extension page and back
+
+    private static let extensionPage = ["page.html": "<title>Extension Page</title><script src='page.js'></script>", "page.js": ""]
+
+    @available(macOS 15.4, *)
+    private func pageURL(_ context: WKWebExtensionContext?, _ name: String = "page.html") throws -> URL {
+        try XCTUnwrap(context).baseURL.appendingPathComponent(name)
+    }
+
+    private func waitForPage(_ title: String, in tab: BrowserWindowController, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let shown = try await waitFor { tab.webView.title == title && !tab.webView.isLoading ? true : nil }
+        XCTAssertEqual(shown, true, "\(tab.webView.url?.absoluteString ?? "-") \(tab.webView.title ?? "-")", file: file, line: line)
+    }
+
+    /// `tabs.update` takes an ordinary tab to the extension's page and back to the web. For the extension it stays one tab
+    /// with one ID, and `tabs.getCurrent` in the page names that tab; for the user it stays in its place, unselected.
+    func testTabsUpdateKeepsTheTabAcrossExtensionPages() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let script = """
+        const api = globalThis.browser ?? globalThis.chrome;
+        const report = (e) => fetch('http://127.0.0.1:\(port)/e?d=' + encodeURIComponent(JSON.stringify(e))).catch(() => {});
+        const ids = async () => (await api.tabs.query({})).sort((a, b) => a.index - b.index).map((t) => t.id);
+        let target;
+        api.tabs.onRemoved.addListener((id) => report({ type: 'removed', id }));
+        api.runtime.onMessage.addListener((message) => {
+          if (message.current === undefined) return;
+          (async () => {
+            await report({ type: 'page', current: message.current });
+            const back = await api.tabs.update(target, { url: 'http://127.0.0.1:\(port)/back' });
+            await report({ type: 'back', id: back?.id, ids: await ids() });
+          })();
+        });
+        const run = async () => {
+          const tabs = await ids();
+          if (tabs.length !== 3) return setTimeout(run, 100);
+          target = tabs[1];
+          const updated = await api.tabs.update(target, { url: api.runtime.getURL('page.html') });
+          await report({ type: 'updated', target, id: updated?.id, ids: await ids(), before: tabs });
+        };
+        run();
+        """
+        let page = """
+        const api = globalThis.browser ?? globalThis.chrome;
+        api.tabs.getCurrent().then((tab) => api.runtime.sendMessage({ current: tab?.id ?? null }));
+        """
+        let (session, _, _, _, _) = try await makeSession(
+            background: script, files: ["page.html": "<title>Extension Page</title><script src='page.js'></script>", "page.js": page], hostPermissions: true
+        )
+        let first = session.openWindow(url: URL(string: "http://127.0.0.1:\(port)/one"), background: true)
+        let middle = session.openTab(in: first, url: URL(string: "http://127.0.0.1:\(port)/two"), background: true)
+        let last = session.openTab(in: middle, url: URL(string: "http://127.0.0.1:\(port)/three"), background: true)
+        first.window.tabGroup?.selectedWindow = first.window
+        try await recorder.waitForEvents(timeout: 20) { events in
+            ["updated", "page", "back"].allSatisfy { type in events.contains { $0["type"] as? String == type } }
+        }
+
+        func event(_ type: String) throws -> [String: Any] {
+            try XCTUnwrap(recorder.events.first { $0["type"] as? String == type }, "\(type): \(recorder.events)")
+        }
+        let updated = try event("updated")
+        let target = try XCTUnwrap(updated["target"] as? Int)
+        XCTAssertEqual(updated["id"] as? Int, target, "\(updated)")
+        XCTAssertEqual(updated["ids"] as? [Int], updated["before"] as? [Int], "no tab was added, removed or moved")
+        XCTAssertEqual(try event("page")["current"] as? Int, target, "the page knows its tab")
+        XCTAssertEqual(try event("back")["id"] as? Int, target)
+        XCTAssertEqual(try event("back")["ids"] as? [Int], updated["before"] as? [Int])
+        XCTAssertFalse(recorder.events.contains { $0["type"] as? String == "removed" }, "\(recorder.events)")
+
+        try await waitForPage("Served Page", in: middle)
+        XCTAssertEqual(middle.webView.url?.path, "/back")
+        XCTAssertFalse(middle.isExtensionPage)
+        XCTAssertEqual(first.window.tabGroup?.windows, [first.window, middle.window, last.window])
+        XCTAssertTrue(first.window.tabGroup?.selectedWindow === first.window, "the user's selected tab must not change")
+    }
+
+    /// The user can open an extension's page like any page: typed in an ordinary tab, duplicated, reloaded, and brought back
+    /// after closing the tab.
+    func testUserOpensDuplicatesReloadsAndReopensAnExtensionPage() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, context, _, _) = try await makeSession(files: Self.extensionPage)
+        let url = try pageURL(context)
+        XCTAssertEqual(AddressInput.url(for: url.absoluteString), url, "the address bar takes the address as typed")
+        let tab = session.openWindow(url: URL(string: "http://127.0.0.1:\(port)/web"), background: true)
+        try await waitForPage("Served Page", in: tab)
+
+        tab.openURL(url)
+        try await waitForPage("Extension Page", in: tab)
+        XCTAssertTrue(tab.isExtensionPage)
+        XCTAssertNil(tab.failedURL)
+        let web = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/again"))
+        for (address, title) in [(web, "Served Page"), (url, "Extension Page")] {
+            tab.load(address)
+            try await waitForPage(title, in: tab)
+            let focused = tab.window.firstResponder as? NSView
+            XCTAssertTrue(focused?.isDescendant(of: tab.webView) == true, "keys go on to the page: \(String(describing: focused))")
+        }
+
+        _ = try await tab.webView.evaluateJavaScript("document.title = 'Changed'; 0")
+        tab.reloadPage(nil)
+        try await waitForPage("Extension Page", in: tab)
+
+        tab.duplicateTab(nil)
+        let copy = try XCTUnwrap(session.openControllers.last)
+        XCTAssertFalse(copy === tab)
+        try await waitForPage("Extension Page", in: copy)
+
+        copy.window.close()
+        XCTAssertEqual(session.closedTabURLs, [url])
+        let reopened = try XCTUnwrap(session.reopenLastClosed(in: tab))
+        try await waitForPage("Extension Page", in: reopened)
+        XCTAssertTrue(reopened.isExtensionPage)
+        XCTAssertEqual(session.openControllers.count, 2)
+
+        // Home and blank pages are ordinary ones: the extension's web view could not show them.
+        reopened.goHome(nil)
+        XCTAssertFalse(reopened.isExtensionPage)
+        XCTAssertTrue(reopened.isShowingStartPage)
+    }
+
+    /// Turning an extension off ends its open pages with an error that says why; turning it on again brings them back,
+    /// although the extension has a new address by then. An address no extension owns shows the same error.
+    func testExtensionPagesFollowTheirExtension() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, _, context, workspace, _) = try await makeSession(files: Self.extensionPage)
+        let url = try pageURL(context)
+        let tab = session.openWindow(url: url, background: true)
+        try await waitForPage("Extension Page", in: tab)
+
+        let record = try XCTUnwrap(try workspace.extensionRecords().first)
+        let runtime = try XCTUnwrap(session.extensionRuntime)
+        XCTAssertEqual(runtime.unload(record), .unloaded)
+        XCTAssertFalse(tab.isExtensionPage, "the page stops together with its extension")
+        try await waitForPage("无法打开页面", in: tab)
+        XCTAssertEqual(tab.failedURL, url)
+        let text = try await tab.webView.evaluateJavaScript("document.body.innerText") as? String
+        XCTAssertTrue(text?.contains("只有扩展在这个环境里启用时") == true, text ?? "-")
+        XCTAssertEqual(session.openControllers.count, 1)
+
+        let unknown = session.openTab(in: tab, url: URL(string: "webkit-extension://\(UUID().uuidString)/page.html"), background: true)
+        try await waitForPage("无法打开页面", in: unknown)
+        XCTAssertFalse(unknown.isExtensionPage)
+
+        await runtime.load(record)
+        try await waitForPage("Extension Page", in: tab)
+        XCTAssertTrue(tab.isExtensionPage)
+        XCTAssertNil(tab.failedURL)
+        XCTAssertNotEqual(tab.webView.url?.host, url.host, "WebKit gives a reloaded extension a new address")
+        XCTAssertEqual(tab.webView.url?.path, "/page.html")
+        XCTAssertEqual(unknown.webView.title, "无法打开页面")
+    }
+
+    /// Only the user and the extension itself open its pages: a website that knows the address gets nowhere, in its own tab
+    /// or in a new one.
+    func testWebPagesCannotOpenExtensionPages() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, context, _, _) = try await makeSession(files: Self.extensionPage)
+        let url = try pageURL(context)
+        let tab = session.openWindow(url: URL(string: "http://127.0.0.1:\(port)/web"), background: true)
+        try await waitForPage("Served Page", in: tab)
+        let fromPage = session.openTab(in: tab, url: url, background: true, initiator: .content(source: tab.webView.url))
+        _ = try await tab.webView.evaluateJavaScript("location.href = '\(url.absoluteString)'; 0")
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        for opened in [tab, fromPage] {
+            XCTAssertFalse(opened.isExtensionPage)
+            XCTAssertNotEqual(opened.webView.title, "Extension Page")
+        }
+    }
+
+    /// Leaving an extension page for something that is no page keeps it, as in any tab: a link to a file downloads it,
+    /// Stop gives up a site that does not answer, and a redirect leads out of the browser.
+    func testExtensionPageStaysWhenTheLoadEndsWithoutAPage() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, context, _, _) = try await makeSession(files: Self.extensionPage)
+        let tab = session.openWindow(url: try pageURL(context), background: true)
+        try await waitForPage("Extension Page", in: tab)
+        _ = try await tab.webView.evaluateJavaScript("window.kept = 'yes'; 0")
+        func assertKept(_ event: String, line: UInt = #line) async throws {
+            XCTAssertTrue(tab.isExtensionPage, event, line: line)
+            XCTAssertEqual(tab.webView.title, "Extension Page", event, line: line)
+            let kept = try await tab.webView.evaluateJavaScript("window.kept") as? String
+            XCTAssertEqual(kept, "yes", "\(event): the page itself, not a new copy", line: line)
+        }
+
+        _ = try await tab.webView.evaluateJavaScript("location.href = 'http://127.0.0.1:\(port)/file'; 0")
+        let download = try await waitFor { session.downloads.items.first { $0.finished || $0.failure != nil } }
+        let item = try XCTUnwrap(download, "\(recorder.served)")
+        defer { if let file = item.destination { try? FileManager.default.removeItem(at: file) } }
+        XCTAssertNil(item.failure)
+        XCTAssertTrue(item.finished)
+        _ = try await waitFor { tab.isExtensionPage ? true : nil }
+        try await assertKept("download")
+
+        tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/hang")))
+        _ = try await waitFor { recorder.served.contains("GET /hang") ? true : nil }
+        XCTAssertFalse(tab.isExtensionPage, "the site is loading in an ordinary web view")
+        tab.stopLoading(nil)
+        try await assertKept("stop")
+
+        // A redirect the browser does not follow in the tab, here to another app; one to a local address ends the same way.
+        var asked: [URL] = []
+        tab.externalAppConfirmationPresenter = { url, _, _, answer in asked.append(url); answer(false) }
+        tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/app")))
+        _ = try await waitFor { asked.isEmpty || !tab.isExtensionPage ? nil : true }
+        XCTAssertEqual(asked.map(\.scheme), ["safarier-test"])
+        try await assertKept("refused redirect")
+    }
+
+    /// Popups a script in an extension page opens: the extension's own page loads in one, and a blank one can go to a website.
+    func testPopupsOfExtensionPages() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let (session, _, context, _, _) = try await makeSession(files: Self.extensionPage)
+        let tab = session.openWindow(url: try pageURL(context), background: true)
+        try await waitForPage("Extension Page", in: tab)
+
+        _ = try await tab.webView.evaluateJavaScript("window.open('page.html?popup'); 0")
+        _ = try await waitFor { session.openControllers.count == 2 ? true : nil }
+        let own = try XCTUnwrap(session.openControllers.last)
+        try await waitForPage("Extension Page", in: own)
+        XCTAssertEqual(own.webView.url?.query, "popup")
+        XCTAssertTrue(own.isExtensionPage)
+
+        _ = try await tab.webView.evaluateJavaScript("window.open('about:blank').location = 'http://127.0.0.1:\(port)/popup'; 0")
+        _ = try await waitFor { session.openControllers.count == 3 ? true : nil }
+        let site = try XCTUnwrap(session.openControllers.last)
+        try await waitForPage("Served Page", in: site)
+        XCTAssertFalse(site.isExtensionPage)
+        XCTAssertEqual(recorder.served, ["GET /popup"])
+        XCTAssertTrue(tab.isExtensionPage, "the page that opened them stays")
+    }
+
+    /// A prompt that closes itself does not take the place of the tab the user closed last.
+    func testPagesThatCloseThemselvesAreNotReopened() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let script = Self.onFirstWindow("await api.tabs.create({ url: api.runtime.getURL('page.html') });")
+        let (session, _, _, _, _) = try await makeSession(background: script, files: Self.extensionPage)
+        session.openWindow(url: nil, background: true)
+        let page = try await waitFor { session.openControllers.first { $0.webView.title == "Extension Page" && !$0.webView.isLoading } }
+        let prompt = try XCTUnwrap(page, describe(session))
+        _ = try? await prompt.webView.evaluateJavaScript("window.close(); 0")
+        _ = try await waitFor { session.openControllers.count == 1 ? true : nil }
+        XCTAssertEqual(session.openControllers.count, 1, describe(session))
+        XCTAssertTrue(session.closedItems.isEmpty, "\(session.closedItems)")
     }
 
     /// Closing a tab is reported as a removal only; the tabs after it shift but did not move.
@@ -669,6 +931,8 @@ private final class EventRecorder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "EventRecorder")
     private var recorded: [[String: Any]] = []
     private var servedRequests: [String] = []
+    /// Connections of `/hang`, which never gets an answer.
+    private var unanswered: [NWConnection] = []
 
     init() throws {
         let parameters = NWParameters.tcp
@@ -720,60 +984,24 @@ private final class EventRecorder: @unchecked Sendable {
             }
             // Reports carry `d=<json>`; anything else is a tab loading its page.
             var body = ""
+            var headers = ""
+            if target == "/hang" {
+                self.servedRequests.append("\(method) \(target)")
+                self.unanswered.append(connection)
+                return
+            }
             if let item = URLComponents(string: "http://local" + target)?.queryItems?.first(where: { $0.name == "d" })?.value,
                let event = try? JSONSerialization.jsonObject(with: Data(item.utf8)) as? [String: Any] {
                 self.recorded.append(event)
             } else if target != "/favicon.ico" {
                 self.servedRequests.append("\(method) \(target)")
                 body = "<title>Served Page</title>"
+                if target == "/file" { headers = "Content-Disposition: attachment; filename=safarier-test.txt\r\n" }
             }
-            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n\(body)"
+            let status = target == "/app" ? "302 Found" : "200 OK"
+            if target == "/app" { headers = "Location: safarier-test://open\r\n" }
+            let response = "HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nAccess-Control-Allow-Origin: *\r\n\(headers)Connection: close\r\n\r\n\(body)"
             connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
         }
     }
-}
-
-/// An extension page's `window.open` (WebKit does not let tests build navigation actions directly).
-private final class OpenRequest: WKNavigationAction {
-    private let stubRequest: URLRequest
-    private let frame: WKFrameInfo
-
-    init(_ request: URLRequest, from frame: WKFrameInfo) {
-        stubRequest = request
-        self.frame = frame
-        super.init()
-    }
-
-    override var request: URLRequest { stubRequest }
-    override var sourceFrame: WKFrameInfo { frame }
-    override var targetFrame: WKFrameInfo? { nil }
-    override var modifierFlags: NSEvent.ModifierFlags { [] }
-    override var buttonNumber: Int { 0 }
-}
-
-private final class OpenerFrame: WKFrameInfo {
-    private let url: URL
-    private weak var view: WKWebView?
-
-    init(url: URL, webView: WKWebView) {
-        self.url = url
-        view = webView
-        super.init()
-    }
-
-    override var isMainFrame: Bool { true }
-    override var request: URLRequest { URLRequest(url: url) }
-    override var webView: WKWebView? { view }
-}
-
-private final class SizedFeatures: WKWindowFeatures {
-    private let size: NSSize?
-
-    init(_ size: NSSize? = nil) {
-        self.size = size
-        super.init()
-    }
-
-    override var width: NSNumber? { size.map { NSNumber(value: Double($0.width)) } }
-    override var height: NSNumber? { size.map { NSNumber(value: Double($0.height)) } }
 }

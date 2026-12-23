@@ -461,6 +461,7 @@
 "无法打开“%@”，因为：%@" = "“%@” açılamadı, neden: %@";
 "无法打开元数据目录：%@" = "Meta veri klasörü açılamadı: %@";
 "无法打开该页面" = "Sayfa Açılamıyor";
+"这是扩展的页面。只有扩展在这个环境里启用时，才能由你或扩展自己打开。" = "Bu bir genişletme sayfası. Yalnızca genişletme bu ortamda açıkken ve siz ya da genişletmenin kendisi açtığında açılır.";
 "无法打开页面" = "Sayfa Açılamıyor";
 "无法核验 sing-box 进程 %lld 的身份，已停止启动。" = "%lld numaralı sing-box sürecinin kimliği doğrulanamadı; başlatma iptal edildi.";
 "无法获取 SHA-256 校验文件，已放弃安装" = "SHA-256 sağlama toplamı dosyası alınamadığından kurulum iptal edildi.";

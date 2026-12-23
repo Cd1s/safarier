@@ -120,6 +120,8 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
     /// What extension identities are derived from: the environment, or a random value for this launch only.
     private let identityScope: UUID
     public private(set) var contexts: [UUID: WKWebExtensionContext] = [:]
+    /// Called right after an extension was attached to or detached from the controller: tabs may show its pages.
+    public var onContextsChanged: (() -> Void)?
     private var loadedSnapshots: [UUID: LoadedSnapshot] = [:]
     private var operationGenerations: [UUID: UInt64] = [:]
     private var latestSyncGeneration: UInt64 = 0
@@ -593,6 +595,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             let permissions = context.grantedPermissions, matchPatterns = context.grantedPermissionMatchPatterns
             grantedPermissionCounts[record.id] = permissions.count
             grantedMatchPatternCounts[record.id] = matchPatterns.count
+            onContextsChanged?()
             if extensionObject.hasBackgroundContent {
                 let backgroundError = await startBackground(of: context, id: record.id)
                 // Unloaded (and perhaps loaded again) while the script was starting: this result is about a detached context.
@@ -651,6 +654,7 @@ public final class WebExtensionRuntime: WebExtensionRuntimeProtocol {
             contexts.removeValue(forKey: id)
             clearRecordMetadata(for: id)
             backgroundWaits[id]?.finish(nil)
+            onContextsChanged?()
             let versionSuffix = version.isEmpty ? "" : " v\(version)"
             Self.log("unloaded \(displayName)\(versionSuffix)")
             return .unloaded

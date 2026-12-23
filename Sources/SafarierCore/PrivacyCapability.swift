@@ -37,6 +37,8 @@ public enum PrivacyFeature: String, CaseIterable, Codable, CodingKeyRepresentabl
     case webExtensions
     /// Content rules that block public pages and extensions from reaching the local network.
     case localNetworkGuard
+    /// WebKit features that would reach the network outside the environment's proxy, turned off.
+    case proxyBypassGuard
     /// Userscripts (.user.js) injected via WKUserScript with GM_* bridge.
     case userScripts
 }

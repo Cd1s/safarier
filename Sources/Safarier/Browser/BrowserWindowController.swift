@@ -162,7 +162,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
         addressBar.onSubmit = { [weak self] text in self?.navigate(to: text) }
         addressBar.onReload = { [weak self] in self?.reloadPage(nil) }
-        addressBar.onStop = { [weak self] in self?.webView.stopLoading() }
+        addressBar.onStop = { [weak self] in self?.stopLoading(nil) }
         // Esc 取消编辑：在打开的网页上时把焦点还给网页。
         addressBar.onCancel = { [weak self] in
             guard let self, self.displayURL != nil else { return }
@@ -745,7 +745,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             self.find(text, backwards: false)
         }
     }
-    @objc func stopLoading(_ sender: Any?) { webView.stopLoading() }
+    @objc func stopLoading(_ sender: Any?) {
+        webView.stopLoading()
+        // Stopped before WebKit asked for a decision, a load ends without any callback. Its trust must end here, or the page
+        // that stays in the tab could use it to reach the same local address.
+        pendingLoad = nil
+    }
     @objc func reloadPage(_ sender: Any?) {
         hideHistory()
         if loadDeferredIfNeeded() { return }
@@ -795,12 +800,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     @objc func goBack(_ sender: Any?) {
         hideHistory()
         failedURL = nil
-        webView.goBack()
+        // Going elsewhere gives up a load that has not been committed, and its trust with it.
+        if webView.goBack() != nil { pendingLoad = nil }
     }
     @objc func goForward(_ sender: Any?) {
         hideHistory()
         failedURL = nil
-        webView.goForward()
+        if webView.goForward() != nil { pendingLoad = nil }
     }
     /// ⌘D：弹出原生 Safari 风格下拉表单，把当前网页（或手动编辑的网址）加入本环境的启动页签。
     @objc func addStartupTab(_ sender: Any?) {
@@ -1338,7 +1344,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func items(for pickerToolbarItem: NSSharingServicePickerToolbarItem) -> [Any] {
-        displayURL.map { [$0] } ?? []
+        displayURL.map { [ProxyBypassGuard.shareItem(for: $0, title: webView.title, in: webView)] } ?? []
     }
 
     // MARK: - NSWindowDelegate
@@ -1432,6 +1438,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             FileHandle.standardError.write(Data(LocalNetworkGuard.blockedWindowLog.utf8))
             return nil
         }
+        guard session.admitsPopup(configuration) else { return nil }
         if forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil {
             let size = NSSize(
                 width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),

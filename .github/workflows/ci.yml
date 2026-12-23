@@ -73,6 +73,11 @@ jobs:
       - name: Build
         run: swift build --build-tests
 
+      # testProxyOutageDoesNotFallBackToDirect needs a server on this machine that WebKit reaches through a proxy, and it
+      # never sends loopback or private addresses through one. A name works; without it the test is skipped.
+      - name: Name a direct target for the proxy outage test
+        run: echo '127.0.0.1 direct.safarier.test' | sudo tee -a /etc/hosts
+
       # Canvas 噪声检测要求未开噪声时两次渲染逐像素一致，只在实体 Mac 的 GPU 上成立；
       # 运行器是虚拟机（半虚拟化显卡），两次渲染本身就不一致，所以只在这里跳过这一项，发版前仍在实体机上跑。
       - name: Test
@@ -89,6 +94,8 @@ jobs:
           esac
           set -o pipefail
           SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          # A filter that matches nothing also exits 0, and a run in which no test passed proves nothing.
+          grep -aq "' passed (" "$RUNNER_TEMP/test.log" || { echo "::error::No test was executed in this job"; exit 1; }
 
       # A trap ends the whole test process with only "unexpected signal code 5" in the log, and the runner writes no crash
       # report. In that case, run the suite that died once more under lldb and print the stack.

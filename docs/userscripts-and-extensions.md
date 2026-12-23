@@ -88,12 +88,12 @@ All runtime events are written with ISO-8601 timestamps to the profile's Runner 
 ## 2. WebExtensions (`safarier ext`)
 
 When an extension is enabled for a profile (macOS 15.4+):
-- `WKWebExtensionContext` is configured with `isInspectable = false` and `hasAccessToPrivateData = false`, and is granted the required permissions and match patterns its `manifest.json` declares, after you confirmed them for this environment. An extension whose requests changed since then stays off until you confirm again. Permissions it asks for later (optional ones) are shown to you, apply to this environment only and end when it restarts. [Web Extensions](web-extensions.md) describes this in full.
-- `WebExtensionSessionBridge` implements `WKWebExtensionControllerDelegate`, `WKWebExtensionWindow`, and `WKWebExtensionTab`, synchronizing window/tab lifecycle and tab URL/title/loading updates so `content_scripts` inject reliably.
+- Its permissions are listed first, and `WKWebExtensionContext` is granted exactly the API permissions and websites that were confirmed (`setPermissionStatus(.grantedExplicitly, for:)`). Permissions it requests later are asked for separately. See [Web Extensions](web-extensions.md) for the consent and isolation rules.
+- `WebExtensionBridge` implements `WKWebExtensionControllerDelegate`, `WKWebExtensionWindow`, and `WKWebExtensionTab`, synchronizing window/tab lifecycle and tab URL/title/loading updates so `content_scripts` inject reliably.
 
 ```bash
-safarier ext add /path/to/unpacked-ext --profile "Work"
-safarier ext enable "My Extension" --profile "Work"
+safarier ext add /path/to/unpacked-ext --profile "Work" --yes
+safarier ext enable "My Extension" --profile "Work" --yes
 safarier ext disable "My Extension" --profile "Work"
 safarier ext list
 safarier ext logs "Work" --lines 100

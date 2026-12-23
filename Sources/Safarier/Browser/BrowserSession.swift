@@ -53,6 +53,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private let prepareNavigationPreferences: @MainActor (WKWebpagePreferences) -> Void
     /// 最近一个弹窗配置上的落实情况（测试和诊断用）。
     private(set) var lastPopupReport: PrivacyCapabilityReport?
+    /// The configuration `admitsPopup` just prepared, so opening the view does not prepare it again.
+    private weak var admittedPopup: WKWebViewConfiguration?
     private let deviceSimulation: DeviceSimulation?
     /// 第一次给 WebView 套机型模拟的结果；和 `viewportFit` 合起来决定能力报告里的 deviceModel。
     private var deviceSimulationState: CapabilityState?
@@ -420,10 +422,14 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     private func makeWebView(configuration popupConfiguration: WKWebViewConfiguration?) -> BrowserWebView {
         // 网页打开的视图必须原样用 WebKit 交来的配置（window.opener 在里面），只在它上面补齐页面级设置。
-        if let popupConfiguration { alignPopupConfiguration(popupConfiguration) }
+        // createWebViewWith 已经用 admitsPopup 补过；这里兜住直接带配置开窗口、标签的调用方。
+        if let popupConfiguration, popupConfiguration !== admittedPopup { alignPopupConfiguration(popupConfiguration) }
+        admittedPopup = nil
         let webView = BrowserWebView(frame: NSRect(origin: .zero, size: Self.defaultContentSize), configuration: popupConfiguration ?? configuration)
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
+        // A force click on a link previews it in a system panel that loads the page itself, outside this environment's proxy.
+        if report[.proxy].name == "active" { webView.allowsLinkPreview = false }
         webView.isInspectable = inspectable
         WebViewSPI.setDeveloperExtrasEnabled(inspectable, on: webView.configuration.preferences)
         return webView
@@ -441,11 +447,25 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         prepareNavigationPreferences(preferences)
     }
 
+    /// Prepares the configuration of a pop-up a page asked for. False when something in it could still go around this
+    /// environment's proxy; the pop-up must not open then.
+    func admitsPopup(_ popupConfiguration: WKWebViewConfiguration) -> Bool {
+        alignPopupConfiguration(popupConfiguration)
+        var popup = lastPopupReport ?? PrivacyCapabilityReport()
+        popup.set(report[.proxy], for: .proxy)
+        guard let reason = ProxyBypassGuard.reasonNotToStart(popup) else {
+            admittedPopup = popupConfiguration
+            return true
+        }
+        FileHandle.standardError.write(Data("[proxy] pop-up refused: \(reason)\n".utf8))
+        return false
+    }
+
     /// 本会话里生效的项，在弹窗上没生效就记一行日志（逐项明细不打，每个弹窗都会走一遍）。
     private func alignPopupConfiguration(_ popupConfiguration: WKWebViewConfiguration) {
         let popup = preparePopup(popupConfiguration)
         lastPopupReport = popup
-        for feature in [PrivacyFeature.advancedPrivacyProtections, .webRTCDisabled, .safariAPIs, .webGPU]
+        for feature in [PrivacyFeature.advancedPrivacyProtections, .webRTCDisabled, .safariAPIs, .webGPU, .proxyBypassGuard]
         where report[feature].name == "active" && popup[feature].name != "active" {
             FileHandle.standardError.write(Data("[spi] popup：\(feature.rawValue) \(popup[feature].summary)\n".utf8))
         }
@@ -844,6 +864,10 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     @objc func openManager(_ sender: Any?) {
         ManagerLauncher.openOrWakeManager(workspace: workspace)
     }
+    /// The manager shows the list: it knows what is running and starts environments with all checks.
+    @objc func quickSwitchEnvironment(_ sender: Any?) {
+        ManagerLauncher.openOrWakeManager(workspace: workspace, request: .showQuickSwitcher)
+    }
 
     // MARK: - ⌘D 启动页签写入与撤销
 
@@ -967,7 +991,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             return true
         case #selector(newWindow(_:)), #selector(newTab(_:)), #selector(focusLocation(_:)),
              #selector(cycleWindowsForward(_:)), #selector(cycleWindowsBackward(_:)),
-             #selector(showHistory(_:)), #selector(openHistoryEntry(_:)), #selector(openManager(_:)):
+             #selector(showHistory(_:)), #selector(openHistoryEntry(_:)), #selector(openManager(_:)),
+             #selector(quickSwitchEnvironment(_:)):
             return true
         default:
             return false

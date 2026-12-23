@@ -129,7 +129,7 @@ public struct WebViewConfigurationFactory {
             resolvedProxy = proxy
             resolvedProxyPassword = password
             report.set(
-                .active(L10n.text("%@ %@:%lld（DNS/WebRTC 泄漏见 M0-3、M0-4）", proxy.kind.rawValue, proxy.host, proxy.port)),
+                .active("\(proxy.kind.rawValue) \(proxy.host):\(proxy.port)"),
                 for: .proxy
             )
         } else {
@@ -195,6 +195,8 @@ public struct WebViewConfigurationFactory {
             for: .displayCapabilities
         )
         privacy.apply(to: configuration, for: profile, report: &report)
+        let bypassGuard = resolvedProxy == nil ? nil : ProxyBypassGuard()
+        report.set(bypassGuard?.apply(to: configuration) ?? .notRequested, for: .proxyBypassGuard)
         if profile.allowsLocalNetworkAccess {
             report.set(.notRequested, for: .localNetworkGuard)
         } else if let localNetworkRules {
@@ -216,6 +218,7 @@ public struct WebViewConfigurationFactory {
         return Output(configuration: configuration, extensionRuntime: extensionMount.runtime, userScriptRuntime: userScriptMount.runtime, report: report, preparePopup: { popup in
             var popupReport = PrivacyCapabilityReport()
             privacy.applyToPopup(popup, for: profile, report: &popupReport)
+            popupReport.set(bypassGuard?.apply(to: popup) ?? .notRequested, for: .proxyBypassGuard)
             return popupReport
         }, prepareNavigationPreferences: { preferences in
             privacy.alignNavigationPreferences(preferences)

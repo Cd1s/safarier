@@ -115,39 +115,6 @@ final class ExtensionBridgeTests: XCTestCase {
         XCTAssertEqual(recorder.events.filter { $0["type"] as? String == "started" }.count, 1)
     }
 
-    func testDIAGRacyScript() async throws {
-        guard #available(macOS 15.4, *) else { throw XCTSkip("") }
-        for block in [0, 700] {
-            let recorder = try EventRecorder()
-            let port = try await recorder.start()
-            let script = """
-            const api = globalThis.browser ?? globalThis.chrome;
-            const report = (e) => fetch('http://127.0.0.1:\(port)/e?d=' + encodeURIComponent(JSON.stringify(e))).catch(() => {});
-            report({ type: 'started' });
-            let done = false;
-            setInterval(async () => {
-              if (done) return;
-              for (const w of await api.windows.getAll({ populate: true })) {
-                if (w.tabs && w.tabs.length === 2 && w.tabs[1].active) {
-                  report({ type: 'create', done });
-                  done = true;
-                  await api.tabs.create({ windowId: w.id, active: false, url: 'about:blank' });
-                }
-              }
-            }, 100);
-            """
-            root = URL(fileURLWithPath: "/tmp/safarier-ext-\(UUID().uuidString.prefix(8))", isDirectory: true)
-            let (session, _, _, _, _) = try await makeSession(background: script, hostPermissions: true)
-            let first = session.openWindow(url: nil, background: true)
-            session.openTab(in: first, url: nil)
-            if block > 0 { usleep(UInt32(block) * 1000) }
-            try await Task.sleep(nanoseconds: 3_000_000_000)
-            print("DIAG block=\(block) tabs=\(session.openControllers.count) events=\(recorder.events)")
-            recorder.stop()
-            for controller in session.openControllers { controller.window.close() }
-        }
-    }
-
     /// Closing a tab is reported as a removal only; the tabs after it shift but did not move.
     func testClosingATabReportsNoMoves() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }

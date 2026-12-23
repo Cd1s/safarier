@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Network
 import WebKit
 import SafarierCore
 import SafarierWebKit
@@ -717,4 +718,109 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertTrue(failed.error?.contains("b.txt") == true, failed.error ?? "")
     }
 
+    // MARK: - Waiting
+
+    func testWaitForGoneEnabledAndAddress() throws {
+        _ = try loadFixture("""
+        <div class="spinner" style="display:none">Old</div><div class="spinner">Loading</div><button id="go" disabled>Go</button><fieldset disabled><input id="never"></fieldset>
+        \(frame("<p id='inside'>Inside</p><script>setTimeout(() => document.querySelector('#inside').remove(), 300)</script>", style: "width:200px;height:60px"))
+        """)
+        _ = try send(AgentRequest(action: .wait, target: ".spinner", timeoutMs: 100))
+        let still = try failure(AgentRequest(action: .wait, target: ".spinner", timeoutMs: 200, condition: "gone"))
+        XCTAssertTrue(still.contains("still there"), still)
+        XCTAssertTrue(still.contains("\"Agent Fixture\" https://agent.safarier.invalid/") && still.contains("text: Loading"), "says what the page looked like: \(still)")
+
+        _ = try evaluate("setTimeout(() => { document.querySelectorAll('.spinner').forEach(e => e.remove()); document.querySelector('#go').disabled = false; location.hash = 'step-2'; }, 200); return {};")
+        _ = try send(AgentRequest(action: .wait, target: ".spinner", timeoutMs: 3000, condition: "gone"))
+        _ = try send(AgentRequest(action: .wait, target: "#go", timeoutMs: 3000, condition: "enabled"))
+        _ = try send(AgentRequest(action: .wait, target: "https://*#step-2", timeoutMs: 3000, condition: "url"))
+        _ = try send(AgentRequest(action: .wait, target: "#inside", timeoutMs: 3000, condition: "gone"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, target: "#never", timeoutMs: 100, condition: "enabled")).contains("it is disabled"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, target: "elsewhere", timeoutMs: 100, condition: "url")).contains("the address is https://agent.safarier.invalid/#step-2"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, condition: "gone")).contains("Missing target"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, target: "x", condition: "moon")).contains("Unknown condition"))
+
+        // A reference to something that went away.
+        _ = try send(AgentRequest(action: .snapshot))
+        _ = try evaluate("document.querySelector('#go').remove(); return {};")
+        _ = try send(AgentRequest(action: .wait, target: "e1", timeoutMs: 1000, condition: "gone"))
+        XCTAssertTrue(try failure(AgentRequest(action: .wait, target: "e1", timeoutMs: 100)).contains("Stale"))
+    }
+
+    func testAddressPatterns() {
+        XCTAssertTrue(AgentPage.matches("https://a.example/x?y=1", pattern: "example/x?"))
+        XCTAssertTrue(AgentPage.matches("https://a.example/x?y=1", pattern: "https://*.example/*"))
+        XCTAssertFalse(AgentPage.matches("https://a.example/x", pattern: "*/y*"))
+        XCTAssertFalse(AgentPage.matches("https://aXexample/x", pattern: "https://a.example/*"), "a dot is a dot")
+    }
+
+    func testWaitForLoadAndQuietNetworkSeesRequestsOfScripts() throws {
+        // The server answers /slow only when the test says so.
+        let server = try HeldHTTPServer(page: "<title>Net</title><script>onload = () => setTimeout(() => fetch('/slow').then(r => r.text()).then(t => { document.title = t; }), 300);</script>")
+        defer { server.stop() }
+        let deadline = Date().addingTimeInterval(8)
+        while server.port == nil && Date() < deadline { spin(0.02) }
+        _ = try send(AgentRequest(action: .snapshot))
+        _ = try send(AgentRequest(action: .open, url: "http://127.0.0.1:\(try XCTUnwrap(server.port))/"))
+        let loaded = try send(AgentRequest(action: .wait, timeoutMs: 8000, condition: "load"))
+        XCTAssertTrue(loaded.evalResultJSON?.contains("127.0.0.1") == true, loaded.evalResultJSON ?? "")
+        while !server.isHolding && Date() < deadline { spin(0.02) }
+        let busy = try failure(AgentRequest(action: .wait, timeoutMs: 700, condition: "network-idle"))
+        XCTAssertTrue(busy.contains("requests are still running") && busy.contains("/slow"), busy)
+        server.release(body: "Answered")
+        _ = try send(AgentRequest(action: .wait, timeoutMs: 8000, condition: "network-idle"))
+        XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return document.title;")).evalResultJSON, "\"Answered\"")
+    }
+
+}
+
+/// Serves one page, and holds every request for `/slow` until it is released.
+private final class HeldHTTPServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "safarier.test.held-http")
+    private let lock = NSLock()
+    private var held: [NWConnection] = []
+    private var boundPort: UInt16?
+
+    var port: UInt16? { lock.withLock { boundPort } }
+    var isHolding: Bool { lock.withLock { !held.isEmpty } }
+
+    init(page: String) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self, case .ready = state else { return }
+            let port = self.listener.port?.rawValue
+            self.lock.withLock { self.boundPort = port }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return connection.cancel() }
+            connection.start(queue: self.queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, _, _ in
+                let request = String(decoding: data ?? Data(), as: UTF8.self)
+                if request.hasPrefix("GET /slow ") {
+                    self.lock.withLock { self.held.append(connection) }
+                } else {
+                    Self.answer(connection, request.hasPrefix("GET / ") ? page : "")
+                }
+            }
+        }
+        listener.start(queue: queue)
+    }
+
+    func release(body: String) {
+        let connections = lock.withLock { () -> [NWConnection] in
+            defer { held = [] }
+            return held
+        }
+        for connection in connections { Self.answer(connection, body) }
+    }
+
+    func stop() { listener.cancel() }
+
+    private static func answer(_ connection: NWConnection, _ body: String) {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
+    }
 }

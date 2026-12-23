@@ -13,7 +13,7 @@ final class AgentBridgeServer {
     private let bindPath: String
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
-    private let frameNames = NSMapTable<BrowserWindowController, AgentFrameNames>.weakToStrongObjects()
+    private let tabs = NSMapTable<BrowserWindowController, AgentTab>.weakToStrongObjects()
     /// Downloads whose end a wait has already told the agent.
     private var reportedDownloads: Set<Int> = []
     private let acceptQueue = DispatchQueue(label: "safarier.agent.accept", qos: .userInitiated)
@@ -246,15 +246,21 @@ final class AgentBridgeServer {
                     message: "filled \(place.label)",
                     evalResultJSON: summary
                 )
-            case .type, .wait:
+            case .wait:
+                guard let condition = AgentWaitCondition(rawValue: request.condition ?? "visible") else {
+                    throw AgentPageError("Unknown condition \(request.condition ?? "")")
+                }
+                let controller = try await resolveLoadedController(tab: request.tab)
+                let found = try await page(of: controller).wait(
+                    for: condition, request.target ?? "", frame: request.frame, milliseconds: request.timeoutMs ?? 10000
+                )
+                return AgentResponse(ok: true, evalResultJSON: found)
+            case .type:
                 guard let target = request.target, !target.isEmpty else {
                     return AgentResponse(ok: false, error: "Missing target")
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let page = self.page(of: controller)
-                if request.action == .wait {
-                    return AgentResponse(ok: true, evalResultJSON: try await page.wait(for: target, frame: request.frame, milliseconds: request.timeoutMs ?? 10000))
-                }
                 let place = try await page.place(target, frame: request.frame)
                 let summary = try await page.helper(
                     "safarier.type(target, value, delay)",
@@ -428,9 +434,9 @@ final class AgentBridgeServer {
     }
 
     private func page(of controller: BrowserWindowController) -> AgentPage {
-        let names = frameNames.object(forKey: controller) ?? AgentFrameNames()
-        frameNames.setObject(names, forKey: controller)
-        return AgentPage(controller: controller, names: names)
+        let tab = tabs.object(forKey: controller) ?? AgentTab(webView: controller.webView)
+        tabs.setObject(tab, forKey: controller)
+        return AgentPage(controller: controller, tab: tab)
     }
 
     private func handleDownloads(_ request: AgentRequest) async throws -> AgentResponse {
@@ -580,7 +586,7 @@ final class AgentBridgeServer {
         if let question = targetController.pageQuestions.first(where: { $0.kind.blocksScripts }) {
             return makeTabsResponse(message: "the page opened a dialog: \(question.agentDialog.summary)")
         }
-        return makeTabsResponse(message: parsedURL.map { "opened \($0.absoluteString)" } ?? "ready")
+        return makeTabsResponse(message: parsedURL.map { "opened \($0.absoluteString)" + (targetController.webView.isLoading ? " (still loading)" : "") } ?? "ready")
     }
 
     private static func parseURL(_ raw: String) throws -> URL {

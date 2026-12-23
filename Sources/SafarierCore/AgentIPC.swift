@@ -48,6 +48,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     /// For `downloads`: wait until one has ended, the one with this number or the next one not reported by a wait yet.
     public var waits: Bool?
     public var download: Int?
+    /// For `wait`: `visible` (the default), `gone`, `enabled`, `load`, `url` or `network-idle`.
+    public var condition: String?
 
     public init(
         action: AgentCommandAction,
@@ -66,7 +68,8 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         answer: String? = nil,
         files: [String]? = nil,
         waits: Bool? = nil,
-        download: Int? = nil
+        download: Int? = nil,
+        condition: String? = nil
     ) {
         self.action = action
         self.tab = tab
@@ -85,6 +88,7 @@ public struct AgentRequest: Codable, Equatable, Sendable {
         self.files = files
         self.waits = waits
         self.download = download
+        self.condition = condition
     }
 }
 
@@ -92,11 +96,11 @@ public struct AgentRequest: Codable, Equatable, Sendable {
 /// Unknown response fields are ignored on both sides, but an old app would also ignore a request field it does not know, and
 /// then act on the wrong element. So a request that needs something newer is only sent after a look at the app's version.
 extension AgentRequest {
-    /// 1: apps that do not report a version. 2: frames, dialogs, uploads, downloads.
+    /// 1: apps that do not report a version. 2: frames, dialogs, uploads, downloads, wait conditions.
     public static let currentProtocol = 2
 
     public var requiredProtocol: Int {
-        frame != nil || [.dialog, .upload, .downloads].contains(action) ? 2 : 1
+        frame != nil || condition != nil || [.dialog, .upload, .downloads].contains(action) ? 2 : 1
     }
 
     /// The name of the action, if that is what makes a request unreadable.
@@ -611,6 +615,19 @@ public enum AgentSkillGuide {
 
     `downloads` lists number, state (`running`, `finished`, `failed`) and path. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
 
+    ## Waiting
+
+    ```sh
+    "$SF" agent wait "Test Space" "Order confirmed"
+    "$SF" agent wait "Test Space" .spinner --gone
+    "$SF" agent wait "Test Space" 'button[type=submit]' --enabled
+    "$SF" agent wait "Test Space" --url '*/checkout/done*' --timeout-ms 20000
+    "$SF" agent wait "Test Space" --load
+    "$SF" agent wait "Test Space" --network-idle
+    ```
+
+    One condition per command, with a limit of 10 seconds unless `--timeout-ms` (at most 60000) says otherwise. A target is a CSS selector, a reference or visible text, in any frame. In a `--url` pattern `*` stands for anything; without one, any part of the address matches. After a click that opens another page, `--url` or a text of the new page is more exact than `--load`, because the new load may not have begun. `--network-idle` means no request for half a second; streams and requests that run longer than 5 seconds do not count. When the time is up, the error says what was missing and shows the address, title and first text of the page.
+
     ## Batch execution
 
     ```sh
@@ -622,7 +639,7 @@ public enum AgentSkillGuide {
     '
     ```
 
-    Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` with `--timeout-ms` (maximum 60000) for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+    Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
 
     Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
 

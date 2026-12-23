@@ -51,13 +51,29 @@ final class AgentFrameNames {
     }
 }
 
+/// What the bridge keeps about a tab between commands.
+@MainActor
+final class AgentTab {
+    let names = AgentFrameNames()
+    let network: WebPageNetworkMonitor
+
+    init(webView: WKWebView) { network = WebPageNetworkMonitor(webView: webView) }
+}
+
+/// The frame a reference or `--frame` names does not exist any more.
+struct AgentFrameGoneError: LocalizedError {
+    let name: String
+    var errorDescription: String? { "Frame \(name) is no longer in the page; take a new snapshot" }
+}
+
 /// What an agent command does in the page of one tab, in the main frame and in embedded ones.
 @MainActor
 struct AgentPage {
     let controller: BrowserWindowController
-    let names: AgentFrameNames
+    let tab: AgentTab
 
-    private var webView: WKWebView { controller.webView }
+    var webView: WKWebView { controller.webView }
+    private var names: AgentFrameNames { tab.names }
 
     /// A place to run a script: a frame (nil is the main one) and the target as the helpers in that frame know it.
     struct Place {
@@ -161,7 +177,7 @@ struct AgentPage {
             throw AgentPageError("This version of macOS does not let Safarier look into frames")
         }
         guard let frame = frames.first(where: { names.name(of: $0) == name }) else {
-            throw AgentPageError("Frame \(name) is no longer in the page; take a new snapshot")
+            throw AgentFrameGoneError(name: name)
         }
         return frame
     }
@@ -188,6 +204,12 @@ struct AgentPage {
             throw AgentPageError("\(target) matches in several frames (\(matches.compactMap(\.name).joined(separator: ", "))); choose one with --frame")
         }
         return matches.first ?? main
+    }
+
+    /// The main frame and then every other one.
+    func allPlaces(_ target: String) async throws -> [Place] {
+        let embedded = (try await frames() ?? []).filter { $0.parent != nil }
+        return [Place(frame: nil, name: nil, target: target)] + embedded.map { Place(frame: $0, name: names.name(of: $0), target: target) }
     }
 
     private func has(_ target: String, in frame: WebPageFrame?) async throws -> Bool {
@@ -343,51 +365,7 @@ struct AgentPage {
         }
     }
 
-    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+    func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try JSONDecoder().decode(type, from: Data(json.utf8))
-    }
-
-    // MARK: - Waiting
-
-    /// Looks again and again from here, not inside one long script: a script ends when its frame navigates.
-    func wait(for target: String, frame requested: String?, milliseconds: Double) async throws -> String {
-        guard milliseconds.isFinite, (0...60000).contains(milliseconds) else {
-            throw AgentPageError("The time limit must be between 0 and 60000 milliseconds")
-        }
-        let deadline = Date().addingTimeInterval(milliseconds / 1000)
-        var lastError: Error?
-        while true {
-            do {
-                if let found = try await probe(target, frame: requested) { return found }
-                lastError = nil
-            } catch let error as AgentDialogError {
-                throw error
-            } catch {
-                // A page that is being replaced cannot answer; the next one can.
-                lastError = error
-            }
-            if Date() >= deadline { break }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        throw AgentPageError("Timed out waiting for: \(target)" + (lastError.map { " (\($0.localizedDescription))" } ?? ""))
-    }
-
-    private func probe(_ target: String, frame requested: String?) async throws -> String? {
-        func look(in frame: WebPageFrame?) async throws -> String? {
-            let found = try await helper("safarier.probe(target)", ["target": target], in: frame, limit: 3)
-            return found == "null" ? nil : found
-        }
-        if requested != nil || Self.isReference(target) {
-            return try await look(in: try await place(target, frame: requested).frame)
-        }
-        if let found = try await look(in: nil) { return found }
-        for frame in try await frames() ?? [] where frame.parent != nil {
-            do {
-                if let found = try await look(in: frame) { return found }
-            } catch let error as AgentDialogError {
-                throw error
-            } catch {}
-        }
-        return nil
     }
 }

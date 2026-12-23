@@ -68,6 +68,7 @@ enum ManagerCLI {
         + "\n" + L10n.text("agent click/fill/type/wait/eval 可加 --frame NAME 指定快照里的内嵌框架（如 f1；main 为主框架）。")
         + "\n  safarier agent status PROFILE_ID_OR_NAME"
         + "\n  safarier agent upload PROFILE_ID_OR_NAME REF_OR_SELECTOR FILE… [--frame NAME] [--tab N]"
+        + "\n  safarier agent wait PROFILE_ID_OR_NAME [SELECTOR_OR_TEXT [--gone | --enabled] | --load | --url PATTERN | --network-idle] [--timeout-ms 10000] [--frame NAME] [--tab N]"
         + "\n  safarier agent downloads PROFILE_ID_OR_NAME [NUMBER] [--wait [--timeout-ms 60000]]"
         + "\n  safarier agent dialog PROFILE_ID_OR_NAME [accept [TEXT] | dismiss] [--tab N]"
         + "\n" + L10n.text("agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。")
@@ -638,7 +639,7 @@ enum ManagerCLI {
             print(response.message ?? "filled \(target)")
             return 0
         case "type", "wait", "click-xy", "focus":
-            let args = try ParsedArguments(arguments)
+            let args = try ParsedArguments(arguments, flags: subcommand == "wait" ? ["--gone", "--enabled", "--load", "--network-idle"] : [])
             let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
             var request = AgentRequest(action: .focus, tab: try parseTabOption(args))
             switch subcommand {
@@ -649,7 +650,18 @@ enum ManagerCLI {
                 request.delayMs = try numericOption(args, name: "--delay-ms", defaultValue: 30, range: 0...1000)
             case "wait":
                 request.action = .wait
-                request.target = try args.positional(1, name: "SELECTOR_OR_TEXT")
+                var conditions = ["gone", "enabled", "load", "network-idle"].filter { args.flag("--" + $0) }
+                if let pattern = args.value("--url") {
+                    conditions.append("url")
+                    request.target = pattern
+                }
+                guard conditions.count <= 1 else { throw CLIError(L10n.text("wait 一次只能等待一个条件：%@", conditions.joined(separator: ", "))) }
+                request.condition = conditions.first
+                if ["load", "url", "network-idle"].contains(request.condition) {
+                    guard args.positionals.count == 1 else { throw CLIError(L10n.text("等待这个条件时不要再写选择器或文字：%@", args.positionals[1])) }
+                } else {
+                    request.target = try args.positional(1, name: "SELECTOR_OR_TEXT")
+                }
                 request.timeoutMs = try numericOption(args, name: "--timeout-ms", defaultValue: 10000, range: 0...60000)
             case "click-xy":
                 request.action = .clickXY

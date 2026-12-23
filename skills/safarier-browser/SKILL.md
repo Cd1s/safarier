@@ -76,6 +76,19 @@ Read the message before you accept it: a `confirm` may delete or buy something. 
 
 `downloads` lists number, state (`running`, `finished`, `failed`) and path. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
 
+## Waiting
+
+```sh
+"$SF" agent wait "Test Space" "Order confirmed"
+"$SF" agent wait "Test Space" .spinner --gone
+"$SF" agent wait "Test Space" 'button[type=submit]' --enabled
+"$SF" agent wait "Test Space" --url '*/checkout/done*' --timeout-ms 20000
+"$SF" agent wait "Test Space" --load
+"$SF" agent wait "Test Space" --network-idle
+```
+
+One condition per command, with a limit of 10 seconds unless `--timeout-ms` (at most 60000) says otherwise. A target is a CSS selector, a reference or visible text, in any frame. In a `--url` pattern `*` stands for anything; without one, any part of the address matches. After a click that opens another page, `--url` or a text of the new page is more exact than `--load`, because the new load may not have begun. `--network-idle` means no request for half a second; streams and requests that run longer than 5 seconds do not count. When the time is up, the error says what was missing and shows the address, title and first text of the page.
+
 ## Batch execution
 
 ```sh
@@ -87,7 +100,7 @@ Read the message before you accept it: a `confirm` may delete or buy something. 
 '
 ```
 
-Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` with `--timeout-ms` (maximum 60000) for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
 
 Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
 

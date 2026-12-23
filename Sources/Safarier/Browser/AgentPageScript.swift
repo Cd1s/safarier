@@ -10,6 +10,16 @@ enum AgentPageScript {
         const style = getComputedStyle(el);
         return !el.hidden && style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0;
       },
+      disabled(el) {
+        return el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true' || Boolean(el.closest('[inert]'));
+      },
+      isReference(target) {
+        return /^(?:\[(?:ref=)?(?:f\d+)?e\d+\]|(?:f\d+)?e\d+)$/.test(String(target).trim());
+      },
+      // Waiting for something to go away: a reference that no longer works is gone.
+      gone(query) {
+        try { return this.probe(query) === null; } catch (error) { if (this.isReference(query)) return true; throw error; }
+      },
       resolve(target) {
         if (!target) throw new Error('Empty target');
         const raw = String(target).trim();
@@ -176,7 +186,11 @@ enum AgentPageScript {
       },
       // What a wait looks for: a current reference, a CSS match, or visible text.
       find(query) {
-        try { return this.resolve(query); } catch (_) {}
+        if (this.isReference(query)) return this.resolve(query);
+        try {
+          const matches = Array.from(document.querySelectorAll(String(query)));
+          if (matches.length) return matches.find(el => this.visible(el));
+        } catch (_) {}
         const needle = String(query).toLocaleLowerCase();
         return Array.from(document.querySelectorAll('body *')).find(node =>
           this.visible(node) && !['SCRIPT', 'STYLE', 'IFRAME'].includes(node.tagName) &&
@@ -184,15 +198,16 @@ enum AgentPageScript {
       },
       probe(query) {
         const el = this.find(query);
-        return el && this.visible(el) ? { matched: String(query), tag: el.tagName.toLowerCase() } : null;
+        return el && this.visible(el) ? { matched: String(query), tag: el.tagName.toLowerCase(), enabled: !this.disabled(el) } : null;
       },
       async waitFor(query, timeoutMs = 10000) {
         const timeout = Number(timeoutMs);
         if (!query || !Number.isFinite(timeout) || timeout < 0 || timeout > 60000) throw new Error('waitFor requires a query and timeout between 0 and 60000 ms');
         const deadline = performance.now() + timeout;
         do {
-          const found = this.probe(query);
-          if (found) return found;
+          let found;
+          try { found = this.probe(query); } catch (_) {}
+          if (found) return { matched: found.matched, tag: found.tag };
           if (performance.now() >= deadline) break;
           await this.wait(Math.min(100, Math.max(0, deadline - performance.now())));
         } while (true);

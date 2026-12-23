@@ -94,12 +94,67 @@ final class ManagerFixesTests: XCTestCase {
     func testRefreshReportsUnsupportedNodesInsteadOfSilentlyDroppingThem() throws {
         XCTAssertEqual(ManagerCLI.run(["sub", "add", "--name", "s", "--url", link]), 0)
         let subscription = try XCTUnwrap(workspace.subscriptions.all().first)
-        try Data((link + "\ntuic://sample@proxy.example.com:443\n").utf8).write(to: subscription.url)
+        try Data((link + "\njuicity://sample@proxy.example.com:443\n").utf8).write(to: subscription.url)
         let model = ManagerModel(workspace: workspace)
         model.refresh(subscription)
         spin(until: { model.message != nil })
-        XCTAssertEqual(model.message?.detail, "导入 1 个节点；跳过 1 个暂不支持的节点（tuic ×1）。")
+        XCTAssertEqual(model.message?.detail, "导入 1 个节点；跳过 1 个暂不支持的节点（juicity ×1）。")
         XCTAssertEqual(model.subscriptions.first?.nodes.count, 1)
+    }
+
+    func testRefreshNamesRejectedNodesAndTheReason() throws {
+        XCTAssertEqual(ManagerCLI.run(["sub", "add", "--name", "s", "--url", link]), 0)
+        let subscription = try XCTUnwrap(workspace.subscriptions.all().first)
+        let bad = "tuic://old-token@proxy.example.com:443#Tokyo\nss://not-a-link-secret@proxy.example.com#broken\n"
+        try Data((link + "\n" + bad).utf8).write(to: subscription.url)
+        let model = ManagerModel(workspace: workspace)
+        model.refresh(subscription)
+        spin(until: { model.message != nil })
+        XCTAssertEqual(model.message?.detail, "导入 1 个节点。\n另有 2 个节点不能使用：\nTokyo（tuic）：不支持 TUIC v4\n#3（ss）：格式错误")
+        XCTAssertEqual(model.subscriptions.first?.nodes.map(\.name), ["node-a"])
+    }
+
+    func testRefreshNamesIgnoredSettingsAndTheirNodes() throws {
+        XCTAssertEqual(ManagerCLI.run(["sub", "add", "--name", "s", "--url", link]), 0)
+        let subscription = try XCTUnwrap(workspace.subscriptions.all().first)
+        let nodes = ["A", "B"].map { "{name: \($0), type: trojan, server: 192.0.2.1, port: 443, password: secret, fingerprint: 'aa:bb'}" }
+        let chained = "{name: C, type: socks5, server: 192.0.2.1, port: 1080, dialer-proxy: A}"
+        try Data("proxies: [\((nodes + [chained]).joined(separator: ", "))]".utf8).write(to: subscription.url)
+        let model = ManagerModel(workspace: workspace)
+        model.refresh(subscription)
+        spin(until: { model.message != nil })
+        XCTAssertEqual(model.message?.detail, "导入 3 个节点。\n3 个已导入的节点带有 sing-box 不支持的设置，这些设置已被忽略：\ndialer-proxy：C\nfingerprint：A、B")
+        XCTAssertEqual(model.subscriptions.first?.nodes.map(\.name), ["A", "B", "C"])
+    }
+
+    func testRefreshMovesTheEnvironmentToTheRenamedNodeAndSaysSo() throws {
+        func trojan(_ server: String, _ name: String) -> String { "trojan://p@\(server):443#\(name)" }
+        XCTAssertEqual(ManagerCLI.run(["sub", "add", "--name", "s", "--url", trojan("192.0.2.1", "US-9GB") + "\n" + trojan("192.0.2.2", "JP")]), 0)
+        let subscription = try XCTUnwrap(workspace.subscriptions.all().first)
+        var profile = Profile(name: "Shop", mode: .persistent)
+        profile.setOutbound(.subscriptionNode(subscriptionID: subscription.id, nodeName: "US-9GB"))
+        try workspace.profiles.insert(profile)
+
+        try Data((trojan("192.0.2.1", "US-8GB") + "\n" + trojan("192.0.2.2", "JP")).utf8).write(to: subscription.url)
+        let model = ManagerModel(workspace: workspace)
+        model.refresh(subscription)
+        spin(until: { model.message != nil })
+        XCTAssertEqual(model.message?.detail, "导入 2 个节点。\n环境「Shop」：节点「US-9GB」改名为「US-8GB」，已跟随。")
+        XCTAssertEqual(model.profiles.first?.nodeName, "US-8GB")
+
+        try Data((trojan("192.0.2.1", "US-7GB") + "\n" + trojan("192.0.2.2", "JP")).utf8).write(to: subscription.url)
+        XCTAssertEqual(ManagerCLI.run(["sub", "update", subscription.id.uuidString]), 0)
+        let updated = try XCTUnwrap(workspace.profiles.record(id: profile.id))
+        XCTAssertEqual(try workspace.boundNode(for: updated)?.node.name, "US-7GB")
+    }
+
+    func testCredentialsInNewLinkSchemesAreRedacted() {
+        for link in ["hysteria://proxy.example.com:443?auth=top-secret&obfsParam=top-secret", "ssh://root:top-secret@proxy.example.com:22",
+                     "tuic://00000000-0000-0000-0000-000000000001:top-secret@proxy.example.com:443"] {
+            let text = DisplayText.sanitizeDiagnosticText("failed: \(link)")
+            XCTAssertFalse(text.contains("top-secret"), text)
+            XCTAssertTrue(text.contains("proxy.example.com"), text)
+        }
     }
 
     /// 编辑器里语言 / 时区选了「自定义」却没填：报错，不悄悄存成「跟随系统」。

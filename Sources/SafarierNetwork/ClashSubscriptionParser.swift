@@ -13,30 +13,22 @@ enum ClashSubscriptionParser {
         }
     }
 
+    static let ipVersions: Set<String> = ["dual", "ipv4", "ipv6", "ipv4-prefer", "ipv6-prefer"]
+
     static func looksLikeClash(_ text: String) -> Bool {
         let pattern = #"(?m)^[ \t]*(?:proxies|"proxies"|'proxies')\s*:"#
         return text.range(of: pattern, options: .regularExpression) != nil || text.hasPrefix("{")
     }
 
-    static func parseIfPresent(_ text: String) throws -> SubscriptionParseResult? {
+    static func parseIfPresent(_ text: String) throws -> SubscriptionCollector? {
         guard looksLikeClash(text) else { return nil }
         do {
             let document = try YAMLDecoder().decode(Document.self, from: text)
-            var nodes: [SubscriptionNode] = []
-            var skipped: [String: Int] = [:]
-            var firstUnsupported: String?
+            var collector = SubscriptionCollector()
             for entry in document.proxies {
-                guard let proxy = entry.proxy else {
-                    skipped[entry.type, default: 0] += 1
-                    firstUnsupported = firstUnsupported ?? entry.type
-                    continue
-                }
-                nodes.append(try proxy.node())
+                collector.add(name: entry.name, type: entry.type, ignored: { _ in entry.ignored }) { try entry.node.get() }
             }
-            if nodes.isEmpty, let firstUnsupported {
-                throw SubscriptionParseError.unsupportedScheme(firstUnsupported)
-            }
-            return SubscriptionParseResult(nodes: nodes, skippedSchemes: skipped)
+            return collector
         } catch let error as SubscriptionParseError {
             throw error
         } catch {
@@ -50,14 +42,61 @@ enum ClashSubscriptionParser {
     }
 
     /// Unsupported entries need only a type; their protocol-specific fields may have other shapes.
+    /// Decoding never throws, because that would take the whole document with it.
     private struct Entry: Decodable {
         let type: String
-        let proxy: Proxy?
-        enum CodingKeys: String, CodingKey { case type }
+        let name: String?
+        let node: Result<SubscriptionNode, Error>
+        let ignored: [String]
+        enum CodingKeys: String, CodingKey { case type, name }
         init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            type = try values.decode(String.self, forKey: .type).lowercased()
-            proxy = ClashSubscriptionParser.nodeType(type) != nil ? try Proxy(from: decoder) : nil
+            let values = try? decoder.container(keyedBy: CodingKeys.self)
+            let type = (try? values?.decode(String.self, forKey: .type))?.lowercased()
+            self.type = type ?? "?"
+            name = try? values?.decode(String.self, forKey: .name)
+            // The newer protocols refuse these settings instead.
+            let isTunnel = type.flatMap(ClashSubscriptionParser.nodeType).map { [.tuic, .hysteria, .ssh].contains($0) } ?? true
+            ignored = isTunnel ? [] : IgnoredSettings.names(from: decoder)
+            node = Result {
+                guard let type else { throw SubscriptionParseError.invalidClash }
+                guard let nodeType = ClashSubscriptionParser.nodeType(type) else { throw SubscriptionParseError.unsupportedScheme(type) }
+                do {
+                    switch nodeType {
+                    case .tuic, .hysteria, .ssh: return try ClashTunnelProxy(from: decoder).node(type: nodeType)
+                    default: return try Proxy(from: decoder).node()
+                    }
+                } catch is DecodingError {
+                    throw SubscriptionParseError.invalidClash
+                }
+            }
+        }
+    }
+
+    /// Settings that sing-box cannot express, although they decide who is trusted or which way the traffic takes. Nodes with
+    /// them were always imported, and refusing them now would take away nodes in use. So the import result names them.
+    private enum IgnoredSettings {
+        private struct ECH: Decodable { let enable: Bool? }
+        private struct Plugin: Decodable { let fingerprint: String? }
+        private enum Key: String, CodingKey {
+            case fingerprint, certificate, plugin
+            case nameCertVerify = "name-cert-verify"
+            case dialerProxy = "dialer-proxy"
+            case ech = "ech-opts"
+            case pluginOptions = "plugin-opts"
+        }
+
+        static func names(from decoder: Decoder) -> [String] {
+            guard let values = try? decoder.container(keyedBy: Key.self) else { return [] }
+            var names = [Key.fingerprint, .nameCertVerify, .certificate, .dialerProxy].filter { key in
+                // Any value counts, also one of an unexpected shape. Generators write an empty text for "not set".
+                guard values.contains(key), (try? values.decodeNil(forKey: key)) != true else { return false }
+                return (try? values.decode(String.self, forKey: key)).map { !$0.isEmpty } ?? true
+            }.map(\.rawValue)
+            if (try? values.decode(ECH.self, forKey: .ech))?.enable == true { names.append(Key.ech.rawValue) }
+            if (try? values.decode(Plugin.self, forKey: .pluginOptions))?.fingerprint?.isEmpty == false {
+                names.append("plugin-opts.fingerprint")
+            }
+            return names
         }
     }
 
@@ -96,6 +135,7 @@ enum ClashSubscriptionParser {
             init(from decoder: Decoder) throws {
                 let value = try decoder.singleValueContainer()
                 if let bool = try? value.decode(Bool.self) { text = bool ? "true" : "false" }
+                else if let list = try? value.decode([String].self) { text = list.joined(separator: ",") }
                 else { text = try value.decode(String.self) }
             }
         }
@@ -136,29 +176,26 @@ enum ClashSubscriptionParser {
             var parameters: [String: String] = [:]
             var firstPort = port
             if nodeType == .hysteria2, let ports {
-                let ranges = try portRanges(ports)
-                firstPort = ranges.first.flatMap { Int($0.split(separator: ":")[0]) }
+                let ranges = try SubscriptionParser.portRanges(ports)
+                firstPort = SubscriptionParser.firstPort(of: ranges)
                 parameters["server_ports"] = ranges.joined(separator: ",")
             }
             guard let firstPort else { throw SubscriptionParseError.invalidClash }
             if let skipCertVerify { parameters["insecure"] = skipCertVerify ? "1" : "0" }
             if let alpn { parameters["alpn"] = alpn.joined(separator: ",") }
-            if nodeType == .hysteria2, let obfs {
-                guard obfs == "salamander", let obfsPassword, !obfsPassword.isEmpty else {
-                    throw SubscriptionParseError.invalidClash
-                }
-                parameters["obfs"] = obfs
-                parameters["obfs-password"] = obfsPassword
+            if nodeType == .hysteria2 {
+                try SubscriptionParser.setHysteria2Obfuscation(obfs, password: obfsPassword, in: &parameters)
             }
             if let ipVersion {
-                guard ["dual", "ipv4", "ipv6", "ipv4-prefer", "ipv6-prefer"].contains(ipVersion) else {
-                    throw SubscriptionParseError.invalidClash
+                guard ClashSubscriptionParser.ipVersions.contains(ipVersion) else {
+                    throw SubscriptionNodeValidationError.unsupported("ip-version", ipVersion)
                 }
                 parameters["ip-version"] = ipVersion
             }
             if let clientFingerprint { parameters["fp"] = clientFingerprint }
             if let reality {
-                guard nodeType == .vless, tls == true, !reality.publicKey.isEmpty else {
+                // Trojan always uses TLS and has no `tls` field.
+                guard nodeType == .trojan || [.vless, .vmess].contains(nodeType) && tls == true, !reality.publicKey.isEmpty else {
                     throw SubscriptionParseError.invalidClash
                 }
                 parameters["security"] = "reality"
@@ -184,12 +221,21 @@ enum ClashSubscriptionParser {
                         options.append(key)
                     }
                     parameters["plugin"] = ([plugin] + options).joined(separator: ";")
-                default: throw SubscriptionParseError.invalidClash
+                case "shadow-tls":
+                    // https://wiki.metacubex.one/config/proxies/ss/#plugin-opts
+                    guard (pluginOptions?["fingerprint"]?.text ?? "").isEmpty else {
+                        throw SubscriptionNodeValidationError.unsupportedOption("certificate pinning")
+                    }
+                    SubscriptionParser.setShadowTLS(
+                        host: pluginOptions?["host"]?.text, password: pluginOptions?["password"]?.text,
+                        version: pluginOptions?["version"]?.text, alpn: pluginOptions?["alpn"]?.text, in: &parameters)
+                    if pluginOptions?["skip-cert-verify"]?.text == "true" { parameters["insecure"] = "1" }
+                default: throw SubscriptionNodeValidationError.unsupported("plugin", plugin)
                 }
             }
             let nodeTransport = nodeType == .mieru ? (transport ?? "TCP").uppercased() : network?.lowercased()
             if nodeType != .mieru, let nodeTransport, !["tcp", "ws", "grpc"].contains(nodeTransport) {
-                throw SubscriptionParseError.invalidClash
+                throw SubscriptionNodeValidationError.unsupported("network", nodeTransport)
             }
             if [.anytls, .hysteria2, .http, .socks, .shadowsocks].contains(nodeType), let nodeTransport, nodeTransport != "tcp" {
                 throw SubscriptionParseError.invalidClash
@@ -203,24 +249,160 @@ enum ClashSubscriptionParser {
                                         transportPath: ws?.path,
                                         transportHost: ws?.headers?.first(where: { $0.key.lowercased() == "host" })?.value,
                                         flow: flow, alterID: alterID, parameters: parameters)
-            try node.validate()
             return node
         }
+    }
+}
 
-        private func portRanges(_ value: String) throws -> [String] {
-            try value.split(separator: ",", omittingEmptySubsequences: false).map { item in
-                let bounds = item.trimmingCharacters(in: .whitespaces)
-                    .split(separator: "-", omittingEmptySubsequences: false)
-                guard (1...2).contains(bounds.count) else { throw SubscriptionParseError.invalidClash }
-                let numbers = try bounds.map { bound -> Int in
-                    guard let number = Int(bound), (1...65535).contains(number) else {
-                        throw SubscriptionParseError.invalidClash
-                    }
-                    return number
-                }
-                guard numbers[0] <= numbers.last! else { throw SubscriptionParseError.invalidClash }
-                return "\(numbers[0]):\(numbers.last!)"
+/// TUIC v5, Hysteria v1 and SSH entries. Options that only tune performance (windows, `fast-open`, `request-timeout`, `max-open-streams`
+/// and similar) have no counterpart in sing-box and are ignored. Options that change who is trusted, or where the
+/// connection goes, are refused.
+/// https://wiki.metacubex.one/config/proxies/tuic/ , https://wiki.metacubex.one/config/proxies/hysteria/ ,
+/// https://wiki.metacubex.one/config/proxies/ssh/ , https://wiki.metacubex.one/config/proxies/tls/
+private struct ClashTunnelProxy: Decodable {
+    let name: String?
+    let server: String?
+    let port: Int?
+    let sni: String?
+    let alpn: [String]?
+    let skipCertVerify: Bool?
+    let ipVersion: String?
+    let password: String?
+    // TUIC
+    let token: String?
+    let uuid: String?
+    let ip: String?
+    let heartbeatInterval: Int?
+    let disableSNI: Bool?
+    let reduceRTT: Bool?
+    let udpRelayMode: String?
+    let congestionController: String?
+    let udpOverStream: Bool?
+    // Hysteria
+    let ports: String?
+    let hopInterval: Int?
+    let transport: String?
+    let obfsTransport: String?
+    let up: String?
+    let down: String?
+    let upSpeed: Int?
+    let downSpeed: Int?
+    let auth: String?
+    let authString: String?
+    let authStringAlias: String?
+    let obfs: String?
+    // SSH
+    let username: String?
+    let privateKey: String?
+    let privateKeyPassphrase: String?
+    let hostKey: [String]?
+    let hostKeyAlgorithms: [String]?
+    // Refused
+    let fingerprint: String?
+    let nameCertVerify: String?
+    let certificate: String?
+    let dialerProxy: String?
+    let ech: ECH?
+
+    struct ECH: Decodable { let enable: Bool? }
+
+    enum CodingKeys: String, CodingKey {
+        case name, server, port, sni, alpn, password, token, uuid, ip, ports, up, down, auth, obfs, username, fingerprint, certificate
+        case skipCertVerify = "skip-cert-verify"
+        case ipVersion = "ip-version"
+        case heartbeatInterval = "heartbeat-interval"
+        case disableSNI = "disable-sni"
+        case reduceRTT = "reduce-rtt"
+        case udpRelayMode = "udp-relay-mode"
+        case congestionController = "congestion-controller"
+        case udpOverStream = "udp-over-stream"
+        case hopInterval = "hop-interval"
+        case transport = "protocol"
+        case obfsTransport = "obfs-protocol"
+        case upSpeed = "up-speed"
+        case downSpeed = "down-speed"
+        case authString = "auth-str"
+        case authStringAlias = "auth_str"
+        case privateKey = "private-key"
+        case privateKeyPassphrase = "private-key-passphrase"
+        case hostKey = "host-key"
+        case hostKeyAlgorithms = "host-key-algorithms"
+        case nameCertVerify = "name-cert-verify"
+        case dialerProxy = "dialer-proxy"
+        case ech = "ech-opts"
+    }
+
+    func node(type: SubscriptionNodeType) throws -> SubscriptionNode {
+        func text(_ value: String?) -> String? { SubscriptionParser.nonEmpty(value) }
+        guard let name = text(name) else { throw SubscriptionNodeValidationError.emptyName }
+        guard let server = text(server) else { throw SubscriptionNodeValidationError.missingField("server") }
+        guard text(dialerProxy) == nil else { throw SubscriptionNodeValidationError.unsupportedOption("dialer-proxy") }
+        var node = SubscriptionNode(name: name, type: type, server: server.withoutIPv6Brackets, serverPort: port ?? 0, password: text(password))
+        if let ipVersion = text(ipVersion) {
+            guard ClashSubscriptionParser.ipVersions.contains(ipVersion) else {
+                throw SubscriptionNodeValidationError.unsupported("ip-version", ipVersion)
             }
+            node.parameters["ip-version"] = ipVersion
         }
+        if type != .ssh {
+            guard text(fingerprint) == nil, text(nameCertVerify) == nil else {
+                throw SubscriptionNodeValidationError.unsupportedOption("certificate pinning")
+            }
+            guard text(certificate) == nil else { throw SubscriptionNodeValidationError.unsupportedOption("client certificate") }
+            guard ech?.enable != true else { throw SubscriptionNodeValidationError.unsupportedOption("ech-opts") }
+            node.tls = true
+            node.serverName = text(sni)
+            node.parameters["alpn"] = text(alpn?.joined(separator: ","))
+            node.parameters["insecure"] = skipCertVerify == true ? "1" : nil
+        }
+        switch type {
+        case .tuic: try addTUIC(to: &node)
+        case .hysteria: try addHysteria(to: &node)
+        default: addSSH(to: &node)
+        }
+        guard node.serverPort != 0 else { throw SubscriptionNodeValidationError.missingField("port") }
+        return node
+    }
+
+    private func addTUIC(to node: inout SubscriptionNode) throws {
+        guard token?.isEmpty ?? true else { throw SubscriptionNodeValidationError.unsupportedOption("TUIC v4") }
+        node.uuid = uuid
+        if let ip, !ip.isEmpty {
+            // `ip` replaces only the DNS result, so the name is still the one in the certificate.
+            node.serverName = node.serverName ?? node.server
+            node.server = ip.withoutIPv6Brackets
+        }
+        node.parameters["congestion_control"] = SubscriptionParser.nonEmpty(congestionController).map(SubscriptionParser.normalizedCongestionControl)
+        node.parameters["zero_rtt_handshake"] = reduceRTT == true ? "1" : nil
+        node.parameters["disable_sni"] = disableSNI == true ? "1" : nil
+        if let heartbeatInterval, heartbeatInterval > 0 { node.parameters["heartbeat"] = "\(heartbeatInterval)ms" }
+        // sing-box refuses the two together, and in mihomo the stream mode wins.
+        if udpOverStream == true { node.parameters["udp_over_stream"] = "1" }
+        else { node.parameters["udp_relay_mode"] = SubscriptionParser.nonEmpty(udpRelayMode)?.lowercased() }
+    }
+
+    private func addHysteria(to node: inout SubscriptionNode) throws {
+        try SubscriptionParser.requireHysteriaUDP(transport)
+        try SubscriptionParser.requireHysteriaUDP(obfsTransport)
+        node.password = authString ?? authStringAlias
+        node.parameters["auth"] = SubscriptionParser.nonEmpty(auth)
+        node.parameters["obfs"] = SubscriptionParser.nonEmpty(obfs)
+        // `up-speed` and `down-speed` are the names Stash uses.
+        node.parameters["up"] = try SubscriptionParser.bandwidth(up ?? upSpeed.map(String.init), field: "up")
+        node.parameters["down"] = try SubscriptionParser.bandwidth(down ?? downSpeed.map(String.init), field: "down")
+        if let ports = SubscriptionParser.nonEmpty(ports) {
+            let ranges = try SubscriptionParser.portRanges(ports)
+            node.serverPort = SubscriptionParser.firstPort(of: ranges)
+            node.parameters["server_ports"] = ranges.joined(separator: ",")
+            if let hopInterval, hopInterval > 0 { node.parameters["hop_interval"] = "\(hopInterval)s" }
+        }
+    }
+
+    private func addSSH(to node: inout SubscriptionNode) {
+        node.username = SubscriptionParser.nonEmpty(username)
+        node.parameters["private_key"] = SubscriptionParser.nonEmpty(privateKey)
+        node.parameters["private_key_passphrase"] = SubscriptionParser.nonEmpty(privateKeyPassphrase)
+        node.parameters["host_key"] = SubscriptionParser.nonEmpty(hostKey?.joined(separator: "\n"))
+        node.parameters["host_key_algorithms"] = SubscriptionParser.nonEmpty(hostKeyAlgorithms?.joined(separator: ","))
     }
 }

@@ -6,13 +6,16 @@ public struct ResolvedProxyChain: Equatable, Sendable {
     /// 生成配置时使用的前置记录，供测试结束后核验引用是否仍然有效。
     public let upstream: ProxyChainEntry
     public let entry: [String: SingboxJSONValue]
+    /// The ShadowTLS connection under the entry, if the node uses one.
+    let entryCarrier: [String: SingboxJSONValue]?
     public let exit: [String: SingboxJSONValue]
     public let entryName: String
     public let exitName: String
 
     public func configuration(inboundPort: Int, logLevel: String = "warn") throws -> SingboxConfiguration {
         guard !requiresMieruBridge else { throw SingboxConfigError.mieruRequiresBridge }
-        return try SingboxConfigBuilder.makeConfiguration(inboundPort: inboundPort, outbound: exit, upstream: entry, logLevel: logLevel)
+        return try SingboxConfigBuilder.makeConfiguration(inboundPort: inboundPort, outbound: exit, upstream: entry,
+                                                          upstreamCarrier: entryCarrier, logLevel: logLevel)
     }
 
     var requiresMieruBridge: Bool {
@@ -27,19 +30,23 @@ public enum ProxyChainBuilder {
     ) throws -> ResolvedProxyChain? {
         guard let upstream = try workspace.validateProxyChain(proxy) else { return nil }
         let entry: [String: SingboxJSONValue]
+        var carrier: [String: SingboxJSONValue]?
         let name: String
         switch upstream {
         case .proxy(let saved):
             entry = try outbound(saved, credentials: credentials)
             name = saved.name
         case .node(let node):
+            try node.validateForRuntime()
             entry = node.type == .mieru ? [:] : SingboxConfigBuilder.makeOutbound(node)
+            carrier = SingboxConfigBuilder.makeCarrier(node)
             name = node.name
         case .custom(let json):
             entry = try CustomOutbound.parse(json)
             name = L10n.text("自定义前置")
         }
-        return ResolvedProxyChain(upstream: upstream, entry: entry, exit: try outbound(proxy, credentials: credentials), entryName: name, exitName: proxy.name)
+        return ResolvedProxyChain(upstream: upstream, entry: entry, entryCarrier: carrier,
+                                  exit: try outbound(proxy, credentials: credentials), entryName: name, exitName: proxy.name)
     }
 
     static func outbound(_ proxy: ProxySettings, credentials: any CredentialStore) throws -> [String: SingboxJSONValue] {

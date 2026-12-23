@@ -51,12 +51,12 @@ final class InlineSubscriptionTests: XCTestCase {
     func testStoreMultipleLinksAndBase64Text() throws {
         let lines = [
             "ss2022://2022-blake3-aes-128-gcm:\(Self.key16)@ss.example.com:8388#a",
-            "hysteria2://pw@h.example:443#skip",
+            "snell://pw@h.example:443#skip",
             "vless://00000000-0000-0000-0000-000000000001@v.example:443?security=tls#b",
         ].joined(separator: "\n")
         let multi = try InlineSubscription.store(lines, id: UUID(), in: root)
         XCTAssertEqual(multi.result.nodes.map(\.name), ["a", "b"])
-        XCTAssertEqual(multi.result.skippedSchemes, ["hysteria2": 1])
+        XCTAssertEqual(multi.result.skippedSchemes, ["snell": 1])
 
         let base64 = try InlineSubscription.store(Data(lines.utf8).base64EncodedString(), id: UUID(), in: root)
         XCTAssertEqual(base64.result.nodes.count, 2)
@@ -69,8 +69,8 @@ final class InlineSubscriptionTests: XCTestCase {
         XCTAssertThrowsError(try InlineSubscription.store("# 只有注释", id: UUID(), in: root)) {
             XCTAssertEqual($0 as? InlineSubscriptionError, .noNodes)
         }
-        XCTAssertThrowsError(try InlineSubscription.store("hysteria2://pw@h.example:443#x", id: UUID(), in: root)) {
-            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("hysteria2"))
+        XCTAssertThrowsError(try InlineSubscription.store("snell://pw@h.example:443#x", id: UUID(), in: root)) {
+            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("snell"))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: InlineSubscription.directory(in: root).path), "解析失败时不留文件")
     }

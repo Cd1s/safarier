@@ -110,6 +110,34 @@ final class NodeLatencyBatchTests: XCTestCase {
         XCTAssertThrowsError(try XCTUnwrap(values[nodes[1].id]).get())
     }
 
+    /// sing-box refuses to start with any of these outbounds. `validate()` cannot know them all, so each one used to fail the batch.
+    func testOutboundsThatSingboxRefusesAreReportedAndTheOthersRun() async throws {
+        let fixture = try HTTPSProxyFixture()
+        defer { fixture.stop() }
+        var nodes = try nodes(fixture, count: 2)
+        let uuid = "00000000-0000-0000-0000-000000000001"
+        let flow = SubscriptionNode(name: "flow", type: .vless, server: "192.0.2.1", serverPort: 443, uuid: uuid, flow: "unknown-flow")
+        let transport = SubscriptionNode(name: "xhttp", type: .vless, server: "192.0.2.1", serverPort: 443, uuid: uuid, transport: "xhttp")
+        let fingerprint = SubscriptionNode(name: "fp", type: .trojan, server: "192.0.2.1", serverPort: 443, password: "swordfish", tls: true,
+                                           parameters: ["fp": "swordfish"])
+        let carrier = SubscriptionNode(name: "st", type: .shadowsocks, server: "192.0.2.1", serverPort: 443, password: "inner-secret", method: "aes-128-gcm",
+                                       parameters: ["plugin": "shadow-tls", "shadow-tls-host": "example.com", "shadow-tls-password": "outer-secret",
+                                                    "shadow-tls-version": "3", "fp": "unknown-print"])
+        nodes = [flow, nodes[0], carrier, transport, nodes[1], fingerprint]
+        let results = Results()
+        try await check(nodes, fixture: fixture, results: results)
+        let values = await results.values
+        XCTAssertEqual(values.count, 6)
+        for node in [nodes[1], nodes[4]] { XCTAssertEqual(try XCTUnwrap(values[node.id]).get().exitIP, "203.0.113.7") }
+        for (node, reason) in [(flow, "unknown-flow"), (transport, "xhttp"), (carrier, "unknown-print"), (fingerprint, "***")] {
+            XCTAssertThrowsError(try XCTUnwrap(values[node.id]).get(), node.name) {
+                let detail = ($0 as? NodeOutboundCheck.Rejection)?.detail ?? ""
+                XCTAssertTrue(detail.contains(reason), "\(node.name): \($0)")
+                XCTAssertFalse(detail.contains("swordfish"), detail)
+            }
+        }
+    }
+
     func testRepeatedShortBatchesFinishAfterAsyncUpdatesAndCleanUp() async throws {
         let fixture = try HTTPSProxyFixture()
         defer { fixture.stop() }

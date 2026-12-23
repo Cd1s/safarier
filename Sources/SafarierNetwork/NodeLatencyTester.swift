@@ -82,6 +82,9 @@ public extension ProxyConnectionTester {
         nodes: [SubscriptionNode], executableURL: URL, target: URL, certificate: URL?, timeout: TimeInterval,
         stateDirectory: URL?, update: @escaping NodeTestUpdate
     ) async throws {
+        // One outbound that sing-box refuses would keep the whole batch from starting.
+        let nodes = try await NodeOutboundCheck.runnable(nodes, executableURL: executableURL) { await update($0, .failure($1)) }
+        guard !nodes.isEmpty else { return }
         let directory = (stateDirectory ?? FileManager.default.temporaryDirectory)
             .appendingPathComponent("safarier-node-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -108,20 +111,30 @@ public extension ProxyConnectionTester {
                               certificate: certificate, timeout: timeout, directory: directory, update: update)
     }
 
+    /// The outbounds of all nodes, each tagged with its node's ID, and the node every outbound belongs to.
+    static func nodeTestOutbounds(_ nodes: [SubscriptionNode]) -> (outbounds: [[String: SingboxJSONValue]], owners: [SubscriptionNode]) {
+        var outbounds: [[String: SingboxJSONValue]] = []
+        var owners: [SubscriptionNode] = []
+        for node in nodes {
+            let own = SingboxConfigBuilder.tagged(SingboxConfigBuilder.makeOutbound(node), carrier: SingboxConfigBuilder.makeCarrier(node),
+                                                  tag: node.id.uuidString)
+            outbounds += own
+            owners += own.map { _ in node }
+        }
+        return (outbounds, owners)
+    }
+
     /// A separate authenticated SOCKS user selects each outbound, allowing one listener without
     /// port allocation races. Unmatched traffic is rejected; there is no direct outbound.
     static func nodeTestConfiguration(nodes: [SubscriptionNode], inboundPort: Int, password: String) throws -> SingboxConfiguration {
         guard (1...65535).contains(inboundPort) else { throw SingboxConfigError.invalidInboundPort(inboundPort) }
-        var outbounds: [[String: SingboxJSONValue]] = []
+        let outbounds = nodeTestOutbounds(nodes).outbounds
         var rules: [SingboxJSONValue] = []
         var users: [SingboxJSONValue] = []
         for node in nodes {
             try node.validateForRuntime()
             guard node.type != .mieru else { throw SingboxConfigError.mieruRequiresBridge }
             let key = node.id.uuidString
-            var outbound = SingboxConfigBuilder.makeOutbound(node)
-            outbound["tag"] = .string(key)
-            outbounds.append(outbound)
             users.append(.object(["username": .string(key), "password": .string(password)]))
             rules.append(.object(["auth_user": .array([.string(key)]),
                                   "action": .string("route"), "outbound": .string(key)]))
@@ -132,8 +145,7 @@ public extension ProxyConnectionTester {
             inbounds: [["type": .string("socks"), "tag": .string("node-tests"),
                         "listen": .string("127.0.0.1"), "listen_port": .number(inboundPort), "users": .array(users)]],
             outbounds: outbounds, route: ["rules": .array(rules)],
-            dns: outbounds.contains { $0["domain_resolver"] != nil }
-                ? ["servers": .array([.object(["type": .string("local"), "tag": .string("node-dns")])])] : nil
+            dns: SingboxConfigBuilder.nodeDNS(for: outbounds)
         )
     }
 

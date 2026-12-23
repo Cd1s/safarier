@@ -128,20 +128,33 @@ final class ClashSubscriptionParserTests: XCTestCase {
         XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: stored.url.path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
     }
 
-    func testInvalidSupportedProtocolsFailWithoutExposingCredentials() {
+    /// This used to fail the whole import, so that no node was lost silently. Now the node is named with a reason, and the
+    /// other nodes stay usable: one bad entry of a provider must not take down a subscription.
+    func testOneInvalidNodeIsRejectedAloneWithoutExposingCredentials() throws {
         for change in [
             ("username: sample-user", "username: ''"), ("transport: TCP", "transport: invalid"),
             ("MULTIPLEXING_LOW", "MULTIPLEXING_BOGUS"), ("tls: true", "tls: false"),
             ("network: tcp", "network: xhttp"), ("ipv6-prefer", "ipv7"),
             ("public-key: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "public-key: ''"),
-            ("password: 'sample:password'", "password: ''")
-        ] { assertInvalid(Self.mixedProtocols.replacingOccurrences(of: change.0, with: change.1)) }
+            ("type: trojan, server: trojan.example.com, port: 443, password: 'sample:password'",
+             "type: trojan, server: trojan.example.com, port: 443, password: ''"),
+            ("port: 8080", "port: {no: number}")
+        ] {
+            let result = try SubscriptionParser.parseResult(Self.mixedProtocols.replacingOccurrences(of: change.0, with: change.1))
+            XCTAssertEqual(result.nodes.count, 3, change.1)
+            XCTAssertEqual(result.rejected.count, 1, change.1)
+            XCTAssertTrue(result.skippedSchemes.isEmpty, change.1)
+            XCTAssertTrue(result.isIncomplete, change.1)
+            XCTAssertFalse("\(result.rejected)".contains("sample:password"), change.1)
+        }
+        let result = try SubscriptionParser.parseResult(Self.mixedProtocols.replacingOccurrences(of: "network: tcp", with: "network: xhttp"))
+        XCTAssertEqual(result.rejected, [RejectedNode(position: 4, name: "Reality", type: "vless", reason: .unsupportedOption("network: xhttp"))])
     }
 
     func testUnsupportedEntriesDoNotDecodeKnownFields() throws {
-        let result = try SubscriptionParser.parseResult(Self.mixedProtocols.replacingOccurrences(of: "proxies:", with: "proxies:\n  - {type: tuic, password: {future: shape}, port: auto}"))
+        let result = try SubscriptionParser.parseResult(Self.mixedProtocols.replacingOccurrences(of: "proxies:", with: "proxies:\n  - {type: ssr, password: {future: shape}, port: auto}"))
         XCTAssertEqual(result.nodes.count, 4)
-        XCTAssertEqual(result.skippedSchemes, ["tuic": 1])
+        XCTAssertEqual(result.skippedSchemes, ["ssr": 1])
     }
 
     func testClashWebSocketAndGRPCOptions() throws {
@@ -201,10 +214,10 @@ final class ClashSubscriptionParserTests: XCTestCase {
         let text = """
         proxies:
         - {name: 'Flow #1', type: hysteria2, server: '2001:db8::1', port: 443, password: '001234'}
-        - {name: unsupported, type: tuic}
+        - {name: unsupported, type: ssr}
         """
         let result = try SubscriptionParser.parseResult("\u{FEFF}" + text)
-        XCTAssertEqual(result.skippedSchemes, ["tuic": 1])
+        XCTAssertEqual(result.skippedSchemes, ["ssr": 1])
         let node = try XCTUnwrap(result.nodes.first)
         XCTAssertEqual(node.password, "001234")
         let outbound = try XCTUnwrap(SingboxConfigBuilder.makeConfiguration(inboundPort: 12345, node: node).outbounds.first)
@@ -223,8 +236,8 @@ final class ClashSubscriptionParserTests: XCTestCase {
     }
 
     func testUnsupportedOnlyAndEmptyList() throws {
-        XCTAssertThrowsError(try SubscriptionParser.parseResult("proxies: [{type: tuic}]")) {
-            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("tuic"))
+        XCTAssertThrowsError(try SubscriptionParser.parseResult("proxies: [{type: ssr}]")) {
+            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("ssr"))
         }
         XCTAssertTrue(try SubscriptionParser.parseResult("proxies: []").nodes.isEmpty)
     }
@@ -239,7 +252,11 @@ final class ClashSubscriptionParserTests: XCTestCase {
 
     private func assertInvalid(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertThrowsError(try SubscriptionParser.parseResult(text), file: file, line: line) {
-            XCTAssertEqual($0 as? SubscriptionParseError, .invalidClash, file: file, line: line)
+            switch $0 as? SubscriptionParseError {
+            case .invalidClash, .rejectedNode: break
+            default: XCTFail("\($0)", file: file, line: line)
+            }
+            XCTAssertFalse("\($0)".contains("sample"), "The error shows a credential", file: file, line: line)
         }
     }
 }

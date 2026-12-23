@@ -139,7 +139,7 @@ final class SingboxConfigBuilderTests: XCTestCase {
         XCTAssertEqual(
             try SingboxConfigBuilder.makeConfiguration(inboundPort: 20_001, node: fingerprinted).outbounds.first?["tls"],
             .object(["enabled": .bool(true), "utls": .object(["enabled": .bool(true), "fingerprint": .string("firefox")])]),
-            "Reality 只用于 VLESS"
+            "Without security=reality, a key alone turns on Reality only for VLESS"
         )
     }
 

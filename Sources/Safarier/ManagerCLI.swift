@@ -57,9 +57,9 @@ enum ManagerCLI {
            webgpu=打开 WebGPU（真 Safari 在 macOS 15 上没有，打开后和真 Safari 不一致），
            fontlist=按环境语言过滤内置与下载的中日韩专用字体（如英文环境隐藏宋体、冬青黑体、苹方），保留通用字体回退。
            新建环境默认 default（afp,tz,safari,fontlist）；all 是全部六项。launch/probe 上的 --spi 只覆盖这一次运行。
-    sub add --url：订阅网址（http / https / file），或直接给节点链接（ss:// ss2022:// vless:// vmess:// trojan:// anytls:// socks://，
+    sub add --url：订阅网址（http / https / file），或直接给节点链接（ss:// ss2022:// vless:// vmess:// trojan:// anytls:// tuic:// hysteria:// hysteria2:// ssh:// socks://，
            多条用换行分隔，也可以是 Base64；- 表示从标准输入读）。直接给的链接保存在元数据目录的 subscriptions-inline/ 里，
-           sub update 时重新读它。订阅里 hysteria2 等暂不支持的协议会跳过，其余节点照常导入。
+           sub update 时重新读它。订阅里 ssr 等暂不支持的协议会跳过，其余节点照常导入。
     profile clone：复制全部设置到新环境（新 ID，不复制 Cookie 等网站数据），默认名字加「副本」。
     前置连接：本机 → 前置代理/节点 → 当前代理 → 网站。仅支持两跳；--upstream-proxy none 清除前置。
            自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。
@@ -285,7 +285,7 @@ enum ManagerCLI {
             throw error
         }
         print("\(subscription.id.uuidString) (\(result.nodes.count) nodes)")
-        if result.skippedCount > 0 { print(DisplayText.importSummary(result)) }
+        if result.isIncomplete { print(DisplayText.importSummary(result, limit: .max)) }
         return 0
     }
 
@@ -301,7 +301,7 @@ enum ManagerCLI {
             subscriptions = [subscription]
         }
         var updated = 0
-        for var subscription in subscriptions {
+        for subscription in subscriptions {
             var result = SubscriptionParseResult(nodes: [])
             try waitForMainActorTask {
                 result = try await SubscriptionFetcher().fetchResult(from: subscription.url)
@@ -311,12 +311,11 @@ enum ManagerCLI {
                 printError(L10n.text("%@：这次没有拿到节点，保留原来的 %lld 个节点", subscription.name, subscription.nodes.count))
                 continue
             }
-            subscription.nodes = result.nodes
-            subscription.updatedAt = Date()
-            try workspace.subscriptions.update(subscription)
+            let changes = try workspace.saveRefreshedNodes(result.nodes, for: subscription.id)
             updated += 1
-            let skipped = result.skippedCount > 0 ? L10n.text("（%@）", DisplayText.importSummary(result)) : ""
+            let skipped = result.isIncomplete ? L10n.text("（%@）", DisplayText.importSummary(result, limit: .max)) : ""
             print(L10n.text("已更新 %@：%lld nodes", subscription.name, result.nodes.count) + skipped)
+            for change in changes { print(DisplayText.nodeReferenceChange(change)) }
         }
         if subscriptions.isEmpty { print(L10n.text("（空）")) }
         return updated == 0 && !subscriptions.isEmpty ? 1 : 0

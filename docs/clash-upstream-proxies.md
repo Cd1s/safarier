@@ -1,22 +1,52 @@
 # Clash nodes and upstream latency
 
-Clash YAML imports accept HTTP / HTTPS, SOCKS5, Shadowsocks / SS2022, VMess, Trojan, AnyTLS, VLESS (including Reality), Mieru, and Hysteria2. Remote subscriptions, pasted YAML, Base64 YAML, and the **Choose Clash YAML File…** button use the same parser. Existing URI imports remain available; Mieru uses Clash YAML, not a new URI format.
+Clash YAML imports accept HTTP / HTTPS, SOCKS5, Shadowsocks / SS2022, VMess, Trojan, AnyTLS, VLESS (including Reality), Mieru, Hysteria, Hysteria2, TUIC v5, and SSH. Remote subscriptions, pasted YAML, Base64 YAML, and the **Choose Subscription File…** button use the same parser. Existing URI imports remain available; Mieru uses Clash YAML, not a new URI format.
 
-Only the `proxies` list is read. Global DNS, routing, groups, listeners, and controllers are never applied. Unsupported protocols are counted and skipped. Invalid supported nodes fail the import with a sanitized error; no YAML or credentials are echoed. Subscription caches and pasted source files are written with 0600 permissions.
+Only the `proxies` list is read. Global DNS, routing, groups, listeners, and controllers are never applied. Unsupported protocols are counted and skipped. An invalid or inexpressible node is rejected by itself: the import lists its name and the reason, and the other nodes are imported. The import fails only when no node is usable. No YAML or credentials are echoed. Subscription caches and pasted source files are written with 0600 permissions.
 
 | Protocol | Imported options | Runtime |
 | --- | --- | --- |
 | HTTP / HTTPS | Optional username / password, TLS, SNI, certificate verification, ALPN | sing-box |
 | SOCKS5 | Optional username / password | sing-box |
-| Shadowsocks / SS2022 | Cipher, password / keys, simple-obfs or v2ray-plugin options | sing-box |
+| Shadowsocks / SS2022 | Cipher, password / keys, simple-obfs, v2ray-plugin, or shadow-tls (versions 1–3) options | sing-box |
 | VMess | UUID, alterId, cipher, TLS, SNI, TCP / WebSocket / gRPC | sing-box |
-| Trojan | Password, SNI, certificate verification, ALPN, TCP / WebSocket / gRPC | sing-box |
+| Trojan | Password, SNI, certificate verification, ALPN, Reality, TCP / WebSocket / gRPC | sing-box |
 | AnyTLS | Password, SNI, certificate verification, ALPN | sing-box |
 | VLESS | UUID, TLS, SNI, flow, client fingerprint, Reality public key / short ID, TCP / WebSocket / gRPC | sing-box with uTLS |
 | Mieru | Username, password, TCP / UDP transport, multiplexing level | Official Mieru helper |
-| Hysteria2 | Password, SNI, certificate verification, ALPN, port hopping, Salamander | sing-box with QUIC |
+| Hysteria2 | Password, SNI, certificate verification, ALPN, port hopping, Salamander or Gecko | sing-box with QUIC |
+| TUIC v5 | UUID, password, SNI, certificate verification, ALPN (`h3` by default), congestion control, UDP relay mode, heartbeat, 0-RTT | sing-box with QUIC |
+| Hysteria v1 | Password, `up` / `down` with units (Mbps by default), obfuscation, SNI, certificate verification, ALPN, port hopping | sing-box with QUIC |
+| SSH | Username, password or inline private key, host keys and their algorithms | sing-box |
+
+These options are refused, because sing-box cannot express them or because ignoring them would weaken the node: TUIC v4 tokens, Hysteria `faketcp` and `wechat-video`, Reality over QUIC, pinned certificates, client certificates, ECH, `dialer-proxy` on the new protocols, and paths to private key files. Options that only tune performance, such as receive windows and `fast-open`, are ignored. 
+
+On the other Clash protocols, `fingerprint` (a pinned certificate), `name-cert-verify`, `certificate`, `ech-opts`, `plugin-opts.fingerprint`, and `dialer-proxy` cannot be applied either. These nodes are imported, and the import result lists each ignored setting with the names of its nodes. Without the pin, only the normal certificate check protects the connection, or none at all with `skip-cert-verify`. Without `dialer-proxy`, this Mac connects to the node directly. The same notice covers `pinSHA256`, `pcs`, `pqv`, `vcn`, and `ech` in `vless://`, `trojan://`, `vmess://`, and `anytls://` links.
+
+An SSH node without `host-key` accepts any server key, as in mihomo and sing-box.
+
+## Other formats
+
+The format is recognized by the content of the subscription, not by its file name.
+
+- **sing-box JSON**: only the `outbounds` list is read. Groups, `direct`, routes, DNS, and inbounds are left out. A Shadowsocks outbound whose `detour` is a `shadowtls` outbound becomes one node; any other `detour` is refused. An option that a node cannot express rejects that node and is named in the reason.
+- **SIP008**: every entry of `servers` becomes a Shadowsocks node.
+- **Links**: `tuic://uuid:password@host:port`, `hysteria://host:port?auth=…&upmbps=…&downmbps=…`, `hysteria2://` and `hy2://` in the [official format](https://v2.hysteria.network/docs/developers/URI-Scheme/) (`pinSHA256` and `ech` are refused), `ssh://user:password@host:port`, and `ss://` with `plugin=shadow-tls;…` or Shadowrocket's `shadow-tls=` parameter.
+
+Before a latency test starts, `sing-box check` finds the outbounds it does not accept. Those nodes show the reason, and the others are tested.
 
 `ip-version` is retained. sing-box nodes map it to a local resolver's address-family strategy for the proxy server only. Mieru uses its native system resolver; the official CLI does not expose Clash's address-family preference. Website destinations continue through the proxy. The browser feature covers TCP web traffic, as before.
+
+## Refreshing and renamed nodes
+
+Environments and proxy chains refer to a node by its name. When a refresh changes names, the reference follows the connection data: protocol, server, port or port set, and credentials. Transport, TLS settings, and the name do not count.
+
+- One new name has the same connection data: the reference moves to it, together with saving the subscription.
+- Several names have it: only a clearly closest name counts, after removing flags, traffic, dates, and multipliers. Different numbers or flags never match. Otherwise the old name stays, the environment does not start, and the message lists the candidates.
+- Two nodes swapped their names, or a name now belongs to another server while the old server is still in the list: the reference follows the old server.
+- The name is still there, but its server or account changed and the old one is gone: the name stays valid, because providers replace servers behind a name. The message says so.
+
+The refresh message names every environment and upstream concerned. Running environments keep their connection until they are started again. Safarier never switches to a direct connection.
 
 ## Mieru lifecycle and packaging
 

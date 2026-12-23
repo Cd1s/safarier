@@ -71,6 +71,9 @@ enum DisplayText {
         case .anytls: return "AnyTLS"
         case .hysteria2: return "Hysteria2"
         case .mieru: return "Mieru"
+        case .tuic: return "TUIC"
+        case .hysteria: return "Hysteria"
+        case .ssh: return "SSH"
         }
     }
 
@@ -85,6 +88,9 @@ enum DisplayText {
         case .anytls: return .orange
         case .hysteria2: return .cyan
         case .mieru: return .mint
+        case .tuic: return .pink
+        case .hysteria: return .brown
+        case .ssh: return .gray
         }
     }
 
@@ -194,7 +200,71 @@ enum DisplayText {
     }
 
     /// 「导入 12 个节点；跳过 3 个暂不支持的节点（hysteria2 ×2、tuic ×1）。」
-    static func importSummary(_ result: SubscriptionParseResult) -> String {
+    /// Rejected nodes follow with their reasons, because the user can often have them fixed by the provider.
+    /// Nodes with ignored settings come last. An alert shows the first names; the command line sets no limit.
+    static func importSummary(_ result: SubscriptionParseResult, limit: Int = 20) -> String {
+        var lines = [supportedSummary(result)]
+        if !result.rejected.isEmpty {
+            lines.append(L10n.text("另有 %lld 个节点不能使用：", result.rejected.count))
+            lines += result.rejected.prefix(limit).map(rejectedNode)
+            if result.rejected.count > limit { lines.append("…") }
+        }
+        if !result.ignored.isEmpty {
+            lines.append(L10n.text("%lld 个已导入的节点带有 sing-box 不支持的设置，这些设置已被忽略：", result.ignored.count))
+            // Providers usually set the same option on many nodes, so the names are grouped by setting.
+            for setting in Set(result.ignored.flatMap(\.settings)).sorted() {
+                let names = result.ignored.filter { $0.settings.contains(setting) }.map(\.name)
+                let rest = names.count > limit ? "… (+\(names.count - limit))" : ""
+                lines.append(L10n.text("%@：%@", setting, names.prefix(limit).joined(separator: L10n.text("、")) + rest))
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// `Tokyo 1（tuic）：不支持 TUIC v4`. A node without a readable name is shown by its position.
+    static func rejectedNode(_ node: RejectedNode) -> String {
+        L10n.text("%@（%@）：%@", node.name ?? "#\(node.position)", node.type, nodeIssue(node.reason))
+    }
+
+    static func nodeIssue(_ issue: SubscriptionNodeValidationError) -> String {
+        switch issue {
+        case .emptyName: return L10n.text("缺少 %@", "name")
+        case .missingIdentity: return L10n.text("缺少 %@", "uuid / username")
+        case .missingCredential: return L10n.text("缺少 %@", "password")
+        case .missingField(let field): return L10n.text("缺少 %@", field)
+        case .invalidServer: return L10n.text("%@ 的值无效", "server")
+        case .invalidPort: return L10n.text("%@ 的值无效", "port")
+        case .invalidMieruOptions: return L10n.text("%@ 的值无效", "transport / multiplexing")
+        case .invalidField(let field): return L10n.text("%@ 的值无效", field)
+        case .unsupportedCipher(let method): return L10n.text("不支持 %@", method)
+        case .socksTLSUnsupported: return L10n.text("不支持 %@", "SOCKS5 over TLS")
+        case .unsupportedOption(let option): return L10n.text("不支持 %@", option)
+        case .malformed: return L10n.text("格式错误")
+        }
+    }
+
+    static func nodeReferenceChange(_ change: NodeReferenceChange) -> String {
+        let owner: String
+        switch change.owner {
+        case .environment(let name): owner = L10n.text("环境「%@」", name)
+        case .proxy(let name): owner = L10n.text("代理「%@」的前置", name)
+        }
+        func text(_ message: String, _ candidates: [String]) -> String {
+            guard !candidates.isEmpty else { return message }
+            let names = candidates.prefix(10).joined(separator: L10n.text("、")) + (candidates.count > 10 ? "…" : "")
+            return message + L10n.text("同一服务器和账号的节点：%@。", names)
+        }
+        switch change.outcome {
+        case .unchanged: return owner
+        case .moved(let name): return L10n.text("%@：节点「%@」改名为「%@」，已跟随。", owner, change.node, name)
+        case .missing(let candidates):
+            return text(L10n.text("%@：节点「%@」已不在订阅里，连接会被阻止，请重新选择。", owner, change.node), candidates)
+        case .replaced(let candidates):
+            return text(L10n.text("%@：节点「%@」现在是另一个服务器或账号，下次启动时生效。", owner, change.node), candidates)
+        }
+    }
+
+    private static func supportedSummary(_ result: SubscriptionParseResult) -> String {
         guard result.skippedCount > 0 else {
             return L10n.text("导入 %lld 个节点。", result.nodes.count)
         }
@@ -352,7 +422,7 @@ enum DisplayText {
         let name = (rawName.removingPercentEncoding ?? rawName).lowercased().filter { $0.isLetter || $0.isNumber }
         return ["pass", "auth", "pwd", "key", "sig", "session", "uuid", "psk"].contains(name)
             || ["password", "passwd", "passphrase", "secret", "token", "apikey", "accesskey", "privatekey", "subkey",
-                "subscriptionkey", "credential", "signature"].contains(where: name.contains)
+                "subscriptionkey", "credential", "signature", "obfsparam"].contains(where: name.contains)
     }
 
     private static let tempPathRegex = try! NSRegularExpression(
@@ -389,7 +459,7 @@ enum DisplayText {
 
     /// Schemes whose authority without `@` is a Base64 blob holding the credentials.
     private static let shareLinkSchemes: Set<String> = [
-        "ss", "ssr", "ss2022", "shadowsocks", "vmess", "vless", "trojan", "anytls", "hysteria2", "hy2", "tuic", "socks", "socks5", "socks5h",
+        "ss", "ssr", "ss2022", "shadowsocks", "vmess", "vless", "trojan", "anytls", "hysteria2", "hy2", "hysteria", "tuic", "ssh", "socks", "socks5", "socks5h",
     ]
 
     private static func redactedURLBody(_ body: Substring, scheme: String) -> String {
@@ -725,7 +795,7 @@ enum DisplayText {
             if case .unsupportedCipher(let method) = error {
                 return L10n.text("订阅里有节点使用了 sing-box 不支持的 Shadowsocks 加密方式「%@」。", method)
             }
-            return L10n.text("订阅里有不完整的节点：%@。", String(describing: error))
+            return L10n.text("订阅里有不完整的节点：%@。", nodeIssue(error))
         case let error as SubscriptionParseError:
             switch error {
             case .invalidLine(let line):
@@ -738,6 +808,7 @@ enum DisplayText {
             case .invalidClash: return L10n.text("Clash 订阅格式错误，或节点参数不完整、不受支持。")
             case .invalidJSON: return L10n.text("VMess 节点的 JSON 无法解析。")
             case .unsupportedScheme(let scheme): return L10n.text("不支持的节点协议：%@。", scheme)
+            case .rejectedNode(let node): return L10n.text("没有可用的节点。%@。", rejectedNode(node))
             }
         case let error as SubscriptionFetchError:
             switch error {

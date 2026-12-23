@@ -12,19 +12,117 @@ public enum SubscriptionParseError: Error, Equatable {
     case invalidJSON
     case invalidClash
     case unsupportedScheme(String)
+    /// The subscription has no usable node, and this is why the first one is not usable.
+    case rejectedNode(RejectedNode)
+}
+
+/// A node of a supported protocol that cannot be imported. It carries no credentials.
+public struct RejectedNode: Equatable, Sendable {
+    /// Counted from 1 among the nodes of the subscription.
+    public var position: Int
+    /// `nil` when the text around the name could not be told apart from credentials.
+    public var name: String?
+    public var type: String
+    public var reason: SubscriptionNodeValidationError
+
+    public init(position: Int, name: String?, type: String, reason: SubscriptionNodeValidationError) {
+        self.position = position
+        self.name = name
+        self.type = type
+        self.reason = reason
+    }
+}
+
+/// A node that was imported without some of its settings, because the bundled sing-box cannot express them.
+public struct NodeWithIgnoredSettings: Equatable, Sendable {
+    /// Counted from 1 among the nodes of the subscription.
+    public var position: Int
+    public var name: String
+    public var type: String
+    /// Names of the settings, never their values.
+    public var settings: [String]
+
+    public init(position: Int, name: String, type: String, settings: [String]) {
+        self.position = position
+        self.name = name
+        self.type = type
+        self.settings = settings
+    }
 }
 
 /// 解析结果：支持的节点，和因协议不支持而跳过的行（按协议名计数，如 `["hysteria2": 3]`）。
 public struct SubscriptionParseResult: Equatable, Sendable {
     public var nodes: [SubscriptionNode]
     public var skippedSchemes: [String: Int]
+    /// Nodes of supported protocols that are wrong or ask for something the bundled sing-box cannot do.
+    public var rejected: [RejectedNode]
+    /// Imported nodes that are less strict than the subscription asks for.
+    public var ignored: [NodeWithIgnoredSettings]
 
-    public init(nodes: [SubscriptionNode], skippedSchemes: [String: Int] = [:]) {
+    public init(nodes: [SubscriptionNode], skippedSchemes: [String: Int] = [:], rejected: [RejectedNode] = [],
+                ignored: [NodeWithIgnoredSettings] = []) {
         self.nodes = nodes
         self.skippedSchemes = skippedSchemes
+        self.rejected = rejected
+        self.ignored = ignored
     }
 
+    /// Whether the user has to be told that nodes are missing or differ from the subscription.
+    public var isIncomplete: Bool { skippedCount > 0 || !rejected.isEmpty || !ignored.isEmpty }
+
     public var skippedCount: Int { skippedSchemes.values.reduce(0, +) }
+}
+
+/// Sorts the entries of a subscription into usable nodes, unknown protocols and rejected nodes. One bad entry never
+/// affects the others.
+struct SubscriptionCollector {
+    private(set) var result = SubscriptionParseResult(nodes: [])
+    private var position = 0
+    private var firstMalformed: SubscriptionParseError?
+    private var firstUnsupported: String?
+
+    /// `node` returns `nil` for an entry that is no node, such as a selector group.
+    mutating func add(name: String?, type: String, ignored: (SubscriptionNode) -> [String] = { _ in [] },
+                      _ node: () throws -> SubscriptionNode?) {
+        position += 1
+        do {
+            guard let node = try node() else {
+                position -= 1
+                return
+            }
+            try node.validate()
+            result.nodes.append(node)
+            let settings = ignored(node)
+            if !settings.isEmpty {
+                result.ignored.append(NodeWithIgnoredSettings(position: position, name: node.name, type: type, settings: settings))
+            }
+        } catch SubscriptionParseError.unsupportedScheme(let scheme) {
+            result.skippedSchemes[scheme, default: 0] += 1
+            firstUnsupported = firstUnsupported ?? scheme
+        } catch let reason as SubscriptionNodeValidationError {
+            reject(name: name, type: type, reason: reason, error: nil)
+        } catch {
+            // The name of a line that does not parse may be the second half of a password.
+            reject(name: nil, type: type, reason: .malformed, error: error as? SubscriptionParseError)
+        }
+    }
+
+    private mutating func reject(name: String?, type: String, reason: SubscriptionNodeValidationError, error: SubscriptionParseError?) {
+        let name = name.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
+        let node = RejectedNode(position: position, name: name, type: type, reason: reason)
+        result.rejected.append(node)
+        firstMalformed = firstMalformed ?? error
+    }
+
+    /// Fails only when entries were found and none of them is usable.
+    func finish() throws -> SubscriptionParseResult {
+        if result.nodes.isEmpty {
+            if let firstMalformed { throw firstMalformed }
+            if let node = result.rejected.first { throw SubscriptionParseError.rejectedNode(node) }
+            if let firstUnsupported { throw SubscriptionParseError.unsupportedScheme(firstUnsupported) }
+        }
+        return result
+    }
 }
 
 /// Parses common sing-box/Xray subscription formats into the shared node model.
@@ -38,14 +136,20 @@ public enum SubscriptionParser {
         try parseResult(content).nodes
     }
 
-    /// 机场订阅里常混着 hysteria2、tuic、ssr 等还不支持的协议：这些行跳过（计数），其它节点照常导入。
-    /// 一个支持的节点都没有时才报第一个不支持的协议；支持的协议写错了（缺端口、密码等）仍然整份报错。
+    /// 机场订阅里常混着 ssr、wireguard 等还不支持的协议：这些行跳过（计数），其它节点照常导入。
+    /// A line of a supported protocol that is wrong is reported in `rejected`, and the other nodes are imported. Only a
+    /// subscription without any usable node fails, and so does text that is no link: then the content is something else.
     public static func parseResult(_ content: String) throws -> SubscriptionParseResult {
+        try collect(content).finish()
+    }
+
+    /// Like `parseResult`, but it also returns when there is no usable node.
+    static func collect(_ content: String) throws -> SubscriptionCollector {
         // 有些订阅（和 Windows 记事本存的文件）开头带 UTF-8 BOM，它不算空白，要单独去掉。
         let raw = stripBOM(content).trimmingCharacters(in: .whitespacesAndNewlines)
-        if let result = try ClashSubscriptionParser.parseIfPresent(raw) { return result }
+        if let result = try parseDocument(raw) { return result }
         let decoded = decodeBase64IfNeeded(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        if decoded != raw, let result = try ClashSubscriptionParser.parseIfPresent(decoded) { return result }
+        if decoded != raw, let result = try parseDocument(decoded) { return result }
         var lines: [String] = []
         for physicalLine in decoded.components(separatedBy: .newlines) {
             let line = physicalLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,25 +163,23 @@ public enum SubscriptionParser {
                 lines.append(line)
             }
         }
-        guard !lines.isEmpty else { return SubscriptionParseResult(nodes: []) }
+        guard !lines.isEmpty else { return SubscriptionCollector() }
 
-        var nodes: [SubscriptionNode] = []
-        var skipped: [String: Int] = [:]
-        var firstUnsupported: SubscriptionParseError?
+        var collector = SubscriptionCollector()
         for line in lines {
-            do {
-                nodes.append(try parseLine(line))
-            } catch SubscriptionParseError.unsupportedScheme(let scheme) {
-                skipped[scheme, default: 0] += 1
-                firstUnsupported = firstUnsupported ?? .unsupportedScheme(scheme)
-            } catch let error as SubscriptionParseError {
-                throw error
-            } catch {
-                throw SubscriptionParseError.invalidLine(line)
-            }
+            let link = line.range(of: "://").map { line[..<$0.lowerBound] } ?? ""
+            guard !link.isEmpty else { throw SubscriptionParseError.invalidLine(line) }
+            let scheme = displayableScheme(link.lowercased())
+            let name = line.firstIndex(of: "#").flatMap { decodedName(String(line[line.index(after: $0)...])) }
+            // With an unescaped `#` in the password, its rest and the server look like the name.
+            collector.add(name: name?.contains("@") == true ? nil : name, type: scheme, ignored: ignoredLinkSettings) { try parseLine(line) }
         }
-        if nodes.isEmpty, let firstUnsupported { throw firstUnsupported }
-        return SubscriptionParseResult(nodes: nodes, skippedSchemes: skipped)
+        return collector
+    }
+
+    /// The format is recognized by its content. sing-box and SIP008 come first, because the Clash parser takes any JSON.
+    private static func parseDocument(_ text: String) throws -> SubscriptionCollector? {
+        try JSONSubscriptionParser.parseIfPresent(text) ?? ClashSubscriptionParser.parseIfPresent(text)
     }
 
     /// Shadowsocks 链接的前缀（小写比较）。
@@ -98,6 +200,10 @@ public enum SubscriptionParser {
         if socksPrefixes.contains(where: lowered.hasPrefix) {
             guard !hasSecondServer(line) else { throw SubscriptionParseError.invalidLine(line) }
             return try parseSocksURI(body, name: name)
+        }
+        if let parse = linkParsers.first(where: { lowered.hasPrefix($0.key) })?.value {
+            guard !hasSecondServer(line) else { throw SubscriptionParseError.invalidLine(line) }
+            return try parse(body, name)
         }
         if let schemeRange = lowered.range(of: "://") {
             let rawScheme = String(lowered[..<schemeRange.lowerBound])
@@ -124,8 +230,8 @@ public enum SubscriptionParser {
         let words = text.split(omittingEmptySubsequences: false) { !($0.isASCII && ($0.isLetter || $0.isNumber || "+.-".contains($0))) }
         let name = words.last.map(String.init) ?? ""
         // Words in front of a supported link: naming its scheme as unsupported would be wrong.
-        let supported = ["vless://", "vmess://", "trojan://", "anytls://"] + shadowsocksPrefixes + socksPrefixes
-        return name.isEmpty || supported.contains(name + "://") ? "?" : name
+        let supported: [String] = ["vless://", "vmess://", "trojan://", "anytls://"] + Array(linkParsers.keys) + shadowsocksPrefixes + socksPrefixes
+        return name.isEmpty || words.count > 1 && supported.contains(name + "://") ? "?" : name
     }
 
     /// `socks5://alice:1080#secret@proxy.example:1080` with an unescaped `#`, `/` or `?` in the password. Read by the book, the server
@@ -144,7 +250,7 @@ public enum SubscriptionParser {
 
     /// Without this a path such as `/x@other.example:2` replaces the server, because the last `@` counts.
     /// A Base64 password with `/` stays whole: the text in front of its `/` does not end with a server.
-    private static func droppingPath(_ authority: String) -> String {
+    static func droppingPath(_ authority: String) -> String {
         guard let slash = authority.firstIndex(of: "/") else { return authority }
         let head = authority[..<slash]
         guard let at = head.lastIndex(of: "@"), hostAndPort(String(head[head.index(after: at)...])) != nil else { return authority }
@@ -236,11 +342,12 @@ public enum SubscriptionParser {
         guard split.count == 2, !split[0].isEmpty, !split[1].isEmpty else { throw invalid }
         let method = SubscriptionNode.normalizedShadowsocksMethod(split[0])
         guard SubscriptionNode.supportedShadowsocksMethods.contains(method) else { throw invalid }
+        let server = try readShadowTLS(from: &parameters, server: (host, port))
         return SubscriptionNode(
             name: name ?? host,
             type: .shadowsocks,
-            server: host,
-            serverPort: port,
+            server: server.0,
+            serverPort: server.1,
             password: normalizedShadowsocksPassword(split[1], method: method),
             method: method,
             parameters: parameters
@@ -260,7 +367,7 @@ public enum SubscriptionParser {
     }
 
     /// `host:port` 或 `[IPv6]:port`；IPv6 去掉方括号。
-    private static func hostAndPort(_ value: String) -> (String, Int)? {
+    static func hostAndPort(_ value: String) -> (String, Int)? {
         let host: String, portText: Substring
         if value.hasPrefix("[") {
             guard let close = value.firstIndex(of: "]"), value[value.index(after: close)...].hasPrefix(":") else { return nil }
@@ -286,7 +393,7 @@ public enum SubscriptionParser {
 
     /// `a=1&b=%3B`：值做百分号解码（不把 `+` 当空格，SIP002 的 plugin 参数用百分号编码）。
     /// 同一个 key 出现多次时取第一个，和其它协议（URLComponents）一致。
-    private static func queryValues(_ query: String) -> [String: String] {
+    static func queryValues(_ query: String) -> [String: String] {
         var out: [String: String] = [:]
         for pair in query.split(separator: "&") {
             let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
@@ -439,7 +546,8 @@ public enum SubscriptionParser {
 
     private static func decodeBase64IfNeeded(_ value: String) -> String {
         guard let data = decodeBase64(stripBOM(value)), let text = String(data: data, encoding: .utf8),
-              text.contains("://") || ClashSubscriptionParser.looksLikeClash(stripBOM(text).trimmingCharacters(in: .whitespacesAndNewlines)) else {
+              case let content = stripBOM(text).trimmingCharacters(in: .whitespacesAndNewlines),
+              text.contains("://") || ClashSubscriptionParser.looksLikeClash(content) || JSONSubscriptionParser.looksLikeJSON(content) else {
             return value
         }
         return stripBOM(text)
@@ -451,7 +559,7 @@ public enum SubscriptionParser {
     }
 
     /// 去掉首尾空白后非空才返回：`sni=&serverName=a.example` 这种空参数不挡住后面的备用字段。
-    private static func nonEmpty(_ value: String?) -> String? {
+    static func nonEmpty(_ value: String?) -> String? {
         guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return value
     }
@@ -501,35 +609,32 @@ public struct SubscriptionFetcher: Sendable {
             return try Self.parse(Data(contentsOf: url))
         }
         let download = try await download(from: url, userAgent: "Shadowrocket")
-        let result: SubscriptionParseResult
-        do {
-            result = try Self.parse(download.data)
-        } catch SubscriptionParseError.unsupportedScheme(let scheme) where Self.needsClash(scheme) {
-            // 全部是 Hysteria2 链接时，解析器尚无可用节点；向服务商请求引擎支持的 Clash 格式。
-            return try await fetchClash(from: url, directly: download.directly)
-        }
-        guard result.skippedSchemes.keys.contains(where: Self.needsClash) else { return result }
+        let collector = try Self.collect(download.data)
+        let result = collector.result
+        // Links that cannot be used, for example because of a pinned certificate, may still work in the Clash format.
+        guard result.rejected.contains(where: { Self.hasClashAlternative($0.type) }) else { return try collector.finish() }
         do {
             let complete = try await fetchClash(from: url, directly: download.directly)
             // 格式切换必须补齐节点，并保留原来可用节点的名称和连接身份，避免已有环境失去绑定。
-            guard complete.nodes.count > result.nodes.count, complete.skippedCount < result.skippedCount,
+            guard complete.nodes.count > result.nodes.count,
+                  complete.skippedCount + complete.rejected.count < result.skippedCount + result.rejected.count,
                   result.nodes.allSatisfy({ original in
                       complete.nodes.contains {
                           $0.name == original.name && $0.type == original.type && $0.server == original.server &&
                           $0.serverPort == original.serverPort && $0.uuid == original.uuid &&
                           $0.username == original.username && $0.password == original.password
                       }
-                  }) else { return result }
+                  }) else { return try collector.finish() }
             return complete
         } catch {
             if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
             try Task.checkCancellation()
             // 服务商不支持格式协商时，仍保留第一次已经取得的可用节点和跳过说明。
-            return result
+            return try collector.finish()
         }
     }
 
-    private static func needsClash(_ scheme: String) -> Bool {
+    private static func hasClashAlternative(_ scheme: String) -> Bool {
         ["hysteria2", "hy2"].contains(scheme)
     }
 
@@ -558,8 +663,12 @@ public struct SubscriptionFetcher: Sendable {
     }
 
     private static func parse(_ data: Data) throws -> SubscriptionParseResult {
+        try collect(data).finish()
+    }
+
+    private static func collect(_ data: Data) throws -> SubscriptionCollector {
         try Task.checkCancellation()
         guard let text = String(data: data, encoding: .utf8) else { throw SubscriptionParseError.invalidBase64 }
-        return try SubscriptionParser.parseResult(text)
+        return try SubscriptionParser.collect(text)
     }
 }

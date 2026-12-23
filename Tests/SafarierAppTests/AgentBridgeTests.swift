@@ -895,7 +895,7 @@ final class AgentBridgeTests: XCTestCase {
 }
 
 /// Serves one page, and holds every request for `/slow` until it is released.
-private final class HeldHTTPServer: @unchecked Sendable {
+final class HeldHTTPServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "safarier.test.held-http")
     private let lock = NSLock()

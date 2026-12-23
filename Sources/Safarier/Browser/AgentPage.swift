@@ -54,10 +54,27 @@ final class AgentFrameNames {
 /// What the bridge keeps about a tab between commands.
 @MainActor
 final class AgentTab {
-    let names = AgentFrameNames()
-    let network: WebPageNetworkMonitor
+    private weak var webView: WKWebView?
+    private(set) var names = AgentFrameNames()
+    private(set) var network: WebPageNetworkMonitor
 
-    init(webView: WKWebView) { network = WebPageNetworkMonitor(webView: webView) }
+    init(webView: WKWebView) {
+        self.webView = webView
+        network = WebPageNetworkMonitor(webView: webView)
+    }
+
+    /// A tab changes its web view when it goes to an extension's page or back. Frames and requests belong to the web view.
+    func follow(_ current: WKWebView) {
+        guard current !== webView else { return }
+        webView = current
+        names = AgentFrameNames()
+        network = WebPageNetworkMonitor(webView: current)
+    }
+}
+
+/// The page ended while a script ran in it: the tab went to an extension's page or back, which takes another web view.
+struct AgentPageReplacedError: LocalizedError {
+    var errorDescription: String? { "The tab went to another page; take a new snapshot" }
 }
 
 /// A frame that hangs. It may answer later.
@@ -76,7 +93,18 @@ struct AgentFrameGoneError: LocalizedError {
 @MainActor
 struct AgentPage {
     let controller: BrowserWindowController
-    let tab: AgentTab
+    private let kept: AgentTab
+
+    init(controller: BrowserWindowController, tab: AgentTab) {
+        self.controller = controller
+        kept = tab
+    }
+
+    /// Asked for again at every step: a wait goes on while the tab changes its web view.
+    var tab: AgentTab {
+        kept.follow(controller.webView)
+        return kept
+    }
 
     var webView: WKWebView { controller.webView }
     private var names: AgentFrameNames { tab.names }
@@ -136,6 +164,7 @@ struct AgentPage {
     private func firstResult<T>(limit: TimeInterval?, _ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
         if let question = blockingQuestion { throw AgentDialogError(dialog: question.agentDialog, openedByScript: false) }
         let once = Once<T>()
+        let asked = webView
         let deadline = limit.map { Date().addingTimeInterval($0) }
         let watcher = Task { @MainActor in
             while !Task.isCancelled {
@@ -143,7 +172,8 @@ struct AgentPage {
                     return once.finish(.failure(AgentDialogError(dialog: question.agentDialog, openedByScript: true)))
                 }
                 // The controller takes itself off the web view when its window closes; a running script may never answer then.
-                if webView.uiDelegate == nil { return once.finish(.failure(AgentPageError("The tab was closed"))) }
+                if controller.webView !== asked { return once.finish(.failure(AgentPageReplacedError())) }
+                if asked.uiDelegate == nil { return once.finish(.failure(AgentPageError("The tab was closed"))) }
                 if let limit, let deadline, Date() >= deadline {
                     return once.finish(.failure(AgentNoAnswerError(seconds: Int(limit))))
                 }

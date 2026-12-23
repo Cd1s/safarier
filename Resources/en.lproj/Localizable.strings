@@ -491,6 +491,7 @@
 "无法打开“%@”，因为：%@" = "Couldn’t open “%@” because: %@";
 "无法打开元数据目录：%@" = "Couldn't open the metadata folder: %@";
 "无法打开该页面" = "Can’t Open the Page";
+"这是扩展的页面。只有扩展在这个环境里启用时，才能由你或扩展自己打开。" = "This is an extension’s page. It opens only while the extension is on in this environment, and only when you or the extension open it.";
 "无法打开页面" = "Cannot Open Page";
 "无法核验 sing-box 进程 %lld 的身份，已停止启动。" = "Could not verify the identity of sing-box process %lld; startup was aborted.";
 "无法获取 SHA-256 校验文件，已放弃安装" = "Couldn't fetch the SHA-256 checksum file, so installation was cancelled.";

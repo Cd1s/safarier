@@ -425,6 +425,8 @@ final class AgentBridgeServer {
         } catch let error as AgentDialogError where error.openedByScript {
             response.message = "\(done); the page opened a dialog: \(error.dialog.summary)"
             response.dialog = error.dialog
+        } catch is AgentPageReplacedError {
+            response.message = "\(done); the tab went to another page"
         }
         return response
     }

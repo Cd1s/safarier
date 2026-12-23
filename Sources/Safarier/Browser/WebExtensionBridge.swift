@@ -12,6 +12,18 @@ protocol BrowserExtensionHooks: AnyObject {
     func tabChanged(_ tab: BrowserWindowController, url: Bool, title: Bool, loading: Bool)
     /// 工具栏扩展按钮：只有一个扩展时直接触发它的动作（有弹出面板就显示面板），多个时先弹菜单选。
     func showExtensions(for tab: BrowserWindowController)
+    /// The page at an extension address, or nil when no extension running here owns the address.
+    func extensionPage(for url: URL) -> ExtensionPage?
+    /// Whether the extension that owns a page (`ExtensionPage.owner`) is still running.
+    func isRunning(_ owner: AnyObject) -> Bool
+}
+
+/// A page of a running extension and what a web view needs to load it.
+struct ExtensionPage {
+    let url: URL
+    /// The extension context. After a reload the extension has a new one, and web views of the old one are dead.
+    let owner: AnyObject
+    let configuration: WKWebViewConfiguration
 }
 
 /// 把这个环境的标签页和窗口交给扩展。扩展只看得到本环境的标签；它要求新开的标签和窗口都由本会话创建，
@@ -51,12 +63,16 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
     /// 测试用：每次向扩展报告标签移动时调用（标签，原位置）。
     var onTabMoved: ((BrowserWindowController, Int) -> Void)?
     private weak var activeTab: ExtensionTab?
+    /// WebKit gives an extension a new random host every time it is loaded. Hosts of pages that were open, with the
+    /// extension's identifier, so that a tab or a closed tab finds its page again after the extension was reloaded.
+    private var pageHosts: [String: String] = [:]
 
     init(session: BrowserSession, runtime: WebExtensionRuntime) {
         self.session = session
         self.runtime = runtime
         super.init()
         runtime.controller.delegate = self
+        runtime.onContextsChanged = { [weak self] in self?.session?.extensionsChanged() }
         placementTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.reconcile() }
         }
@@ -485,6 +501,26 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         target.context.performAction(for: tab(for: browser))
     }
 
+    // MARK: - Extension pages
+
+    func isRunning(_ owner: AnyObject) -> Bool { controller.extensionContexts.contains { $0 === owner } }
+
+    func extensionPage(for url: URL) -> ExtensionPage? {
+        guard let host = url.host?.lowercased() else { return nil }
+        let contexts = controller.extensionContexts
+        var address = url
+        var owner = contexts.first { $0.baseURL.host?.lowercased() == host }
+        if owner == nil, let identifier = pageHosts[host], let reloaded = contexts.first(where: { $0.uniqueIdentifier == identifier }),
+           var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.host = reloaded.baseURL.host
+            address = parts.url ?? url
+            owner = reloaded
+        }
+        guard let owner, let configuration = owner.webViewConfiguration else { return nil }
+        if let current = owner.baseURL.host?.lowercased() { pageHosts[current] = owner.uniqueIdentifier }
+        return ExtensionPage(url: address, owner: owner, configuration: configuration)
+    }
+
     // MARK: - WKWebExtensionControllerDelegate
 
     func webExtensionController(_ controller: WKWebExtensionController, openWindowsFor extensionContext: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
@@ -513,7 +549,9 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         // 以目标窗口当前选中的标签为锚点：后台打开时 openTab 会把锚点保持为选中，不能是别的标签。
         let host = (configuration.window as? ExtensionWindow)?.selectedBrowser ?? activeTab?.browser
         guard let session else { return completionHandler(nil, Self.sessionClosed) }
-        let opened = session.openTab(in: host, url: configuration.url, background: !configuration.shouldBeActive, initiator: .content(source: nil))
+        let opened = session.openTab(
+            in: host, url: configuration.url, background: !configuration.shouldBeActive, initiator: .content(source: extensionContext.baseURL)
+        )
         completionHandler(tab(for: opened), nil)
     }
 
@@ -532,8 +570,9 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
             return
         }
         let urls = configuration.tabURLs
-        let first = session.openWindow(url: urls.first, background: !configuration.shouldBeFocused, initiator: .content(source: nil))
-        for url in urls.dropFirst() { session.openTab(in: first, url: url, background: true, initiator: .content(source: nil)) }
+        let initiator = BrowserSession.NavigationInitiator.content(source: extensionContext.baseURL)
+        let first = session.openWindow(url: urls.first, background: !configuration.shouldBeFocused, initiator: initiator)
+        for url in urls.dropFirst() { session.openTab(in: first, url: url, background: true, initiator: initiator) }
         completionHandler(window(for: first), nil)
     }
 
@@ -676,13 +715,13 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     }
 
     func close(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        browser?.window.close()
+        browser?.closeFromContent()
         completionHandler(nil)
     }
 
     func loadURL(_ url: URL, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         guard let browser else { return completionHandler(nil) }
-        guard browser.load(url, initiator: .content(source: nil)) else {
+        guard browser.load(url, initiator: .content(source: context.baseURL)) else {
             return completionHandler(NSError(domain: "SafarierWebExtensions", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Local network addresses are blocked in this environment.",
             ]))
@@ -756,7 +795,7 @@ final class ExtensionWindow: NSObject, WKWebExtensionWindow {
     }
 
     func close(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        for member in members { member.window.close() }
+        for member in members { member.closeFromContent() }
         completionHandler(nil)
     }
 }

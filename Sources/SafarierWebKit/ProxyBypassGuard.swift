@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SafarierCore
 import WebKit
 
@@ -111,6 +111,19 @@ public struct ProxyBypassGuard {
         case .success(true): return .open("still on after writing")
         case .failure(let failure): return .open(String(describing: failure))
         }
+    }
+
+    /// Whether this web view belongs to an environment with a proxy.
+    public static func isProxied(_ webView: WKWebView) -> Bool {
+        !webView.configuration.websiteDataStore.proxyConfigurations.isEmpty
+    }
+
+    /// What the share menu gets for a page. For a bare URL macOS loads the page itself to build a preview, outside the
+    /// environment's proxy; an item that brings its own title is shown as it is.
+    public static func shareItem(for url: URL, title: String?, in webView: WKWebView) -> Any {
+        guard isProxied(webView) else { return url }
+        let title = title.flatMap { $0.isEmpty ? nil : $0 } ?? url.host ?? url.absoluteString
+        return NSPreviewRepresentingActivityItem(item: url, title: title, image: nil, icon: nil)
     }
 
     /// Why a proxied environment must not open pages: something that bypasses the proxy could not be turned off.

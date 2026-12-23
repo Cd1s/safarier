@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Network
 import WebKit
 import SafarierCore
 import SafarierWebKit
@@ -347,6 +348,23 @@ final class SafariBehaviorTests: XCTestCase {
         XCTAssertEqual(bare.items.last?.identifier?.rawValue, ID.inspectElement)
         BrowserContextMenu.customize(bare, target: makeWebView())
         XCTAssertEqual(bare.items.filter { $0.title == L10n.text("后退") }.count, 1, "重复调用不会再加一遍")
+    }
+
+    /// The system share menu loads a bare link by itself to show a preview, so proxied environments do not offer it.
+    func testShareIsNotOfferedForLinksInProxiedEnvironments() {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore.proxyConfigurations = [ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 1))]
+        let proxied = BrowserWebView(frame: .zero, configuration: configuration)
+        func offersShare(_ identifiers: [String], in webView: BrowserWebView) -> Bool {
+            let entries = self.menu(identifiers + [ID.share])
+            BrowserContextMenu.customize(entries, target: webView)
+            return entries.items.contains { $0.identifier?.rawValue == ID.share }
+        }
+        XCTAssertFalse(offersShare([ID.openLink, ID.copyLink], in: proxied))
+        XCTAssertFalse(offersShare([ID.downloadMedia, ID.copyMediaLink], in: proxied))
+        XCTAssertTrue(offersShare([ID.copy, ID.searchWeb], in: proxied), "selected text loads nothing")
+        XCTAssertTrue(offersShare([ID.openLink, ID.copyLink], in: makeWebView()), "no proxy, nothing to protect")
     }
 
     func testEditableMenuGetsNoPageActions() {

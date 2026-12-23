@@ -1,3 +1,4 @@
+import AppKit
 import WebKit
 import XCTest
 import SafarierCore
@@ -186,5 +187,35 @@ final class ProxyLeakMatrixTests: XCTestCase {
                 XCTAssertEqual(lab.directConnections, 0, kind.rawValue)
             }
         }
+    }
+
+    /// macOS loads a shared page itself to show a preview. The control shares the bare URL, the environment does not.
+    func testShareMenuDoesNotLoadThePage() async throws {
+        try await withLabs([Variant(proxy: .socks5)]) { labs in
+            let lab = labs[0].lab
+            NSApplication.shared.setActivationPolicy(.regular)
+            let window = NSWindow(contentRect: NSRect(x: 100, y: 200, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            let view = try XCTUnwrap(window.contentView)
+            let page = lab.url("https", "share", "/r/share.html")
+            try await share(ProxyBypassGuard.shareItem(for: page, title: "Shared page", in: lab.browser.webView), from: view)
+            print("LEAK| socks5 | share-menu | \(lab.observe("share").summary)")
+            assertNothingDirect(lab, "share menu")
+            XCTAssertEqual(lab.observe("share"), LeakObservation())
+
+            let bare = lab.url("https", "share-bare", "/r/share-bare.html")
+            try await share(bare, from: view)
+            print("LEAK| socks5 | share-menu, bare URL | \(lab.observe("share-bare").summary)")
+            XCTAssertTrue(lab.observe("share-bare").leaks, "the control no longer sees the system loading the page")
+        }
+    }
+
+    private func share(_ item: Any, from view: NSView) async throws {
+        let picker = NSSharingServicePicker(items: [item])
+        picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        picker.close()
     }
 }

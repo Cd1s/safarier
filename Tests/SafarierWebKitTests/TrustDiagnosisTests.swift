@@ -7,6 +7,9 @@ import SafarierCore
 /// Temporary: who downloads what for a certificate that names its issuer, and when.
 @MainActor
 final class TrustDiagnosisTests: XCTestCase {
+    /// WebKit raises an exception when an answer block is released without a call.
+    private static var held: [Any] = []
+
     private func seen(_ lab: LeakLab) -> String {
         let hits = lab.origin.hits.filter { ["aia", "ocsp"].contains($0.tag) }.map { "\($0.tag) proxied=\($0.proxied) agent=\($0.agent)" }
         return "lookups \(lab.localLookups.map { $0.prefix(while: { $0 != "." }) }) hits \(hits)"
@@ -31,7 +34,6 @@ final class TrustDiagnosisTests: XCTestCase {
         for mode in ["cancel untouched", "offline then cancel", "hold then stop", "hold then close", "hold 80 s", "trust untouched, chain complete"] {
             let lab = try await LeakLab(proxy: .socks5, features: [.disableWebRTC])
             var log: [String] = []
-            var held: [Any] = []
             let start = Date()
             func note(_ text: String) { log.append(String(format: "%.1f ", Date().timeIntervalSince(start)) + text + " " + seen(lab)) }
             lab.browser.answerTrust = { trust, challenge, answer in
@@ -43,7 +45,7 @@ final class TrustDiagnosisTests: XCTestCase {
                         note("offline " + (await Self.evaluate(trust, fetch: false)))
                         answer(.cancelAuthenticationChallenge, nil)
                     }
-                default: held.append(answer)
+                default: Self.held.append(answer)
                 }
             }
             let wait: TimeInterval = mode == "hold 80 s" ? 80 : 4
@@ -54,7 +56,6 @@ final class TrustDiagnosisTests: XCTestCase {
             try await Task.sleep(nanoseconds: 5_000_000_000)
             note("end")
             print("TRUST2| \(mode) | " + log.joined(separator: " || "))
-            _ = held.count
             await lab.tearDown()
         }
     }
@@ -97,8 +98,7 @@ final class TrustDiagnosisTests: XCTestCase {
         for tag in ["preconnect", "beacon", "ping", "fetch"] {
             let lab = try await LeakLab(proxy: .socks5, features: [.disableWebRTC])
             var asked = 0
-            var held: [Any] = []
-            lab.browser.answerTrust = { _, _, answer in asked += 1; held.append(answer) }
+            lab.browser.answerTrust = { _, _, answer in asked += 1; Self.held.append(answer) }
             try await lab.loadPage("http")
             let target = lab.url("https", tag, "/r/\(tag)").absoluteString
             let script: String
@@ -111,7 +111,6 @@ final class TrustDiagnosisTests: XCTestCase {
             try await lab.browser.run(script)
             try await Task.sleep(nanoseconds: 4_000_000_000)
             print("TRUST2| never answered | \(tag) | asked \(asked) | \(seen(lab))")
-            _ = held.count
             await lab.tearDown()
         }
     }

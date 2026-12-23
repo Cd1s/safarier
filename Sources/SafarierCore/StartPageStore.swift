@@ -58,7 +58,7 @@ public enum StartPageStoreError: Error, Equatable {
 @MainActor
 public final class StartPageStore {
     public static let didChangeNotification = Notification.Name("SafarierStartPageStoreDidChange")
-    public static let fileName = "start-page.json"
+    public nonisolated static let fileName = "start-page.json"
 
     public static let shared = StartPageStore(fileURL: try? FileManager.safarierSupportDirectory().appendingPathComponent(fileName))
 

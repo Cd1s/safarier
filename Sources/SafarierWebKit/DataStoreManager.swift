@@ -138,7 +138,7 @@ public final class DataStoreManager {
     /// 环境的扩展存储目录（`WKWebExtensionController.Configuration(identifier:)`）。路径规则照 WebKit 的
     /// WebExtensionControllerConfiguration::createStorageDirectoryPath（非沙盒进程）：
     /// ~/Library/WebKit/<主 Bundle 标识，没有时用进程名>/WebExtensions/<大写的环境 ID>。
-    public static func extensionStorageDirectory(for profileID: UUID) -> URL {
+    public nonisolated static func extensionStorageDirectory(for profileID: UUID) -> URL {
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         let app = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
         return library

@@ -459,12 +459,20 @@ final class AgentBridgeServer {
     }
 
     private func handleDownloads(_ request: AgentRequest) async throws -> AgentResponse {
-        func all() -> [AgentDownload] { session.downloads.items.reversed().map { $0.agentDownload } }
+        // Held as an object: its number changes when a tab before it closes.
+        let tab = try request.tab.map { try existingController(tab: $0) }
+        /// With a tab only what began there, otherwise everything in the environment.
+        func all() -> [AgentDownload] {
+            let open = session.openControllers
+            return session.downloads.items.reversed().filter { tab == nil || $0.tab === tab }.map { item in
+                item.agentDownload(tab: open.firstIndex { $0 === item.tab }.map { $0 + 1 })
+            }
+        }
         func response(_ downloads: [AgentDownload]) -> AgentResponse {
             AgentResponse(ok: true, profileID: session.profile.id.uuidString, profileName: session.profile.name, downloads: downloads)
         }
         if let number = request.download, !all().contains(where: { $0.number == number }) {
-            throw AgentPageError("There is no download \(number)")
+            throw AgentPageError("There is no download \(number)" + (request.tab.map { " in tab \($0)" } ?? ""))
         }
         guard request.waits == true else {
             return response(all().filter { request.download == nil || $0.number == request.download })
@@ -494,7 +502,7 @@ final class AgentBridgeServer {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         let running = all().filter { $0.state == .running }
-        throw AgentPageError("No download ended within \(Int(limit)) ms. "
+        throw AgentPageError("No download ended within \(Int(limit)) ms" + (request.tab.map { " in tab \($0)" } ?? "") + ". "
             + (running.isEmpty ? "None is running" : "Still running: " + running.map(\.summary).joined(separator: "; ")))
     }
 
@@ -687,7 +695,7 @@ final class AgentBridgeServer {
 }
 
 private extension DownloadsController.Item {
-    var agentDownload: AgentDownload {
+    func agentDownload(tab: Int?) -> AgentDownload {
         let progress = download.progress
         return AgentDownload(
             number: number,
@@ -698,7 +706,8 @@ private extension DownloadsController.Item {
             url: (download.originalRequest?.url?.absoluteString).map { String($0.prefix(500)) },
             receivedBytes: progress.completedUnitCount,
             totalBytes: progress.totalUnitCount > 0 ? progress.totalUnitCount : nil,
-            error: failure
+            error: failure,
+            tab: tab
         )
     }
 }

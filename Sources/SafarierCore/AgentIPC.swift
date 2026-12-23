@@ -178,8 +178,10 @@ public struct AgentDownload: Codable, Equatable, Sendable {
     public var receivedBytes: Int64
     public var totalBytes: Int64?
     public var error: String?
+    /// The tab it began in, by its number now; nil when that tab is closed.
+    public var tab: Int?
 
-    public init(number: Int, name: String, state: State, path: String? = nil, url: String? = nil, receivedBytes: Int64 = 0, totalBytes: Int64? = nil, error: String? = nil) {
+    public init(number: Int, name: String, state: State, path: String? = nil, url: String? = nil, receivedBytes: Int64 = 0, totalBytes: Int64? = nil, error: String? = nil, tab: Int? = nil) {
         self.number = number
         self.name = name
         self.state = state
@@ -188,10 +190,11 @@ public struct AgentDownload: Codable, Equatable, Sendable {
         self.receivedBytes = receivedBytes
         self.totalBytes = totalBytes
         self.error = error
+        self.tab = tab
     }
 
     public var summary: String {
-        var text = "\(number)  \(state.rawValue)  \(path ?? name)"
+        var text = "\(number)  \(state.rawValue)  \(tab.map { "tab \($0)" } ?? "closed tab")  \(path ?? name)"
         if state == .running { text += "  \(receivedBytes)" + (totalBytes.map { " of \($0)" } ?? "") + " bytes" }
         return text + (error.map { "  \($0)" } ?? "")
     }
@@ -664,7 +667,7 @@ public enum AgentSkillGuide {
     "$SF" agent downloads "Test Space" 3 --wait
     ```
 
-    `downloads` lists number, state (`running`, `finished`, `failed`) and path. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
+    `downloads` lists number, state (`running`, `finished`, `failed`), tab and path. It covers all tabs of the environment, for `--wait` too; add `--tab N` when several tabs download, to see only what began in that tab. A link that opens a new tab downloads in the new one. `--wait` returns the next download that ended and was not returned by an earlier `--wait`, so it does not matter whether a quick one ended before the command started. With a number it waits for that one.
 
     ## Waiting
 

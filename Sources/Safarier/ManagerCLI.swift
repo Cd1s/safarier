@@ -70,7 +70,8 @@ enum ManagerCLI {
         + "\n  safarier agent status PROFILE_ID_OR_NAME"
         + "\n  safarier agent upload PROFILE_ID_OR_NAME REF_OR_SELECTOR FILE… [--frame NAME] [--tab N]"
         + "\n  safarier agent wait PROFILE_ID_OR_NAME [SELECTOR_OR_TEXT [--gone | --enabled] | --load | --url PATTERN | --network-idle] [--timeout-ms 10000] [--frame NAME] [--tab N]"
-        + "\n  safarier agent downloads PROFILE_ID_OR_NAME [NUMBER] [--wait [--timeout-ms 60000]]"
+        + "\n  safarier agent downloads PROFILE_ID_OR_NAME [NUMBER] [--wait [--timeout-ms 60000]] [--tab N]"
+        + "\n" + L10n.text("agent downloads 默认针对整个环境的下载；加 --tab N 只看从该标签页开始的下载。")
         + "\n  safarier agent dialog PROFILE_ID_OR_NAME [accept [TEXT] | dismiss] [--tab N]"
         + "\n" + L10n.text("agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。")
 
@@ -726,7 +727,7 @@ enum ManagerCLI {
         case "downloads":
             let args = try ParsedArguments(arguments, flags: ["--wait"])
             let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
-            var request = AgentRequest(action: .downloads, waits: args.flag("--wait"))
+            var request = AgentRequest(action: .downloads, tab: try parseTabOption(args), waits: args.flag("--wait"))
             if args.positionals.count > 1 {
                 guard let number = Int(args.positionals[1]) else { throw CLIError(L10n.text("下载编号必须是整数：%@", args.positionals[1])) }
                 request.download = number

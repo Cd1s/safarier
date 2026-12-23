@@ -69,6 +69,7 @@
 "AI Agent 接入…" = "AI Agent Setup…";
 "Agent 消息超过 8 MiB 限制" = "Agent message exceeds the 8 MiB limit";
 "Agent 请求执行失败" = "Agent request failed";
+"agent downloads 默认针对整个环境的下载；加 --tab N 只看从该标签页开始的下载。" = "agent downloads covers the whole profile; --tab N limits it to downloads that began in that tab.";
 "等待这个条件时不要再写选择器或文字：%@" = "This wait condition takes no selector or text: %@";
 "wait 一次只能等待一个条件：%@" = "wait takes one condition at a time: %@";
 "agent dialog 查看或回答网页的对话框（alert、confirm、prompt、离开确认）；权限、登录和打开外部应用只能由用户本人同意。" = "agent dialog shows or answers a dialog of the page (alert, confirm, prompt, leaving the page). Only you can allow permissions, logins and opening other apps.";

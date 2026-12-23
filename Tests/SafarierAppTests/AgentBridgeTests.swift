@@ -893,6 +893,35 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertTrue(failed.error?.contains("b.txt") == true, failed.error ?? "")
     }
 
+    func testDownloadsCanBeLimitedToATab() throws {
+        session.downloads.directory = tempRoot
+        let link = { (name: String) in "<a id='a' download='\(name).txt' href='data:application/octet-stream,\(name)'>Get</a>" }
+        _ = try loadFixture(link("one"))
+        let second = session.openTab(in: try XCTUnwrap(session.openControllers.first), url: nil, background: true)
+        second.webView.loadHTMLString("<title>Second</title>" + link("two"), baseURL: URL(string: "https://agent.safarier.invalid/"))
+        let deadline = Date().addingTimeInterval(8)
+        while second.webView.title != "Second" && Date() < deadline { spin(0.05) }
+
+        _ = try send(AgentRequest(action: .click, tab: 2, target: "#a"))
+        while session.downloads.items.first?.finished != true && Date() < deadline { spin(0.05) }
+        let other = try failure(AgentRequest(action: .downloads, tab: 1, timeoutMs: 300, waits: true))
+        XCTAssertTrue(other.contains("in tab 1"), other)
+        XCTAssertEqual(try send(AgentRequest(action: .downloads, tab: 1)).downloads, [])
+        XCTAssertTrue(try failure(AgentRequest(action: .downloads, tab: 1, download: 1)).contains("no download 1 in tab 1"))
+
+        _ = try send(AgentRequest(action: .click, tab: 1, target: "#a"))
+        let mine = try XCTUnwrap(try send(AgentRequest(action: .downloads, tab: 1, timeoutMs: 8000, waits: true)).downloads?.first)
+        XCTAssertEqual(mine.name, "one.txt")
+        XCTAssertEqual(mine.tab, 1)
+        XCTAssertTrue(mine.summary.contains("tab 1"), mine.summary)
+        let any = try XCTUnwrap(try send(AgentRequest(action: .downloads, timeoutMs: 8000, waits: true)).downloads?.first)
+        XCTAssertEqual(any.name, "two.txt", "without a tab the whole environment counts")
+        XCTAssertEqual(any.tab, 2)
+
+        second.window.close()
+        XCTAssertEqual(try send(AgentRequest(action: .downloads)).downloads?.map(\.tab), [nil, 1])
+    }
+
     // MARK: - Waiting
 
     func testWaitForGoneEnabledAndAddress() throws {

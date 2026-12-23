@@ -10,6 +10,8 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
         /// Counts up from 1 while the environment runs.
         let number: Int
         let download: WKDownload
+        /// The tab it began in, while that is open.
+        weak var tab: BrowserWindowController?
         var destination: URL?
         var finished = false
         var failure: String?
@@ -33,9 +35,10 @@ final class DownloadsController: NSObject, WKDownloadDelegate {
         self.directory = directory
     }
 
-    func track(_ download: WKDownload) {
+    func track(_ download: WKDownload, from tab: BrowserWindowController? = nil) {
         download.delegate = self
         let item = Item(number: (items.first?.number ?? 0) + 1, download: download)
+        item.tab = tab
         item.observation = download.progress.observe(\.fractionCompleted) { [weak self] _, _ in
             DispatchQueue.main.async { self?.onChange?() }
         }

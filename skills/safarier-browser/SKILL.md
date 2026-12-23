@@ -46,7 +46,7 @@ A snapshot covers the frames that can be seen, cross-origin ones included. Each 
 
 ## Dialogs
 
-`alert`, `confirm`, `prompt` and the question before leaving a page stop the page until someone answers. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
+`alert`, `confirm`, `prompt` and the question before a page with unsaved input is replaced by another one stop the page until someone answers. Closing a tab or window does not ask: `tab-close` discards unsaved input without notice. `click` and `fill` say when they opened one; `status` and `snapshot` show an open one, and other commands fail until it is answered:
 
 ```sh
 "$SF" agent status "Test Space"
@@ -100,7 +100,7 @@ One condition per command, with a limit of 10 seconds unless `--timeout-ms` (at 
 '
 ```
 
-Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and uses the CLI's 15-second response deadline. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
+Scripts run in an isolated WebKit client world; `safarier` does not become a page-global object. This shares the DOM, not page JS variables or framework internals. One script works in one frame: `--frame NAME` selects it, and coordinates from `safarier.snapshot()` are then relative to that frame. `eval` is asynchronous, returns JSON, and is given up after 15 seconds (`--timeout-ms N`, at most 600000). Interrupting the command gives it up as well. Neither stops a script that already runs in the page. Keep batches bounded; use `wait` for longer conditions. After a timeout inspect state before retrying: earlier steps may have completed.
 
 Use `--page-world` to read page globals, including state exposed by a userscript. Page-world execution shares the website's JavaScript context and omits the `safarier` helpers.
 

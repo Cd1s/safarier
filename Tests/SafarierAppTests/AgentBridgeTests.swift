@@ -740,6 +740,33 @@ final class AgentBridgeTests: XCTestCase {
         XCTAssertEqual(try send(AgentRequest(action: .eval, script: "return 2;")).evalResultJSON, "2")
     }
 
+    func testAScriptThatNeverEndsIsGivenUp() throws {
+        _ = try loadFixture("<p>Page</p>")
+        let bridge = try XCTUnwrap(session.agentBridge)
+        let endless = "await new Promise(() => {});"
+        let given = try failure(AgentRequest(action: .eval, script: endless, timeoutMs: 300))
+        XCTAssertTrue(given.contains("did not end within 0.3 seconds"), given)
+        XCTAssertEqual(bridge.openRequests, 0)
+
+        // The client gives up long before the time limit of its request, as an interrupted command does.
+        XCTAssertThrowsError(try AgentIPCClient.send(
+            AgentRequest(action: .eval, script: endless, timeoutMs: 60000), to: workspace.agentSocketURL(for: profile.id), timeout: 0.7
+        ))
+        let deadline = Date().addingTimeInterval(5)
+        while bridge.openRequests > 0 && Date() < deadline { spin(0.05) }
+        XCTAssertEqual(bridge.openRequests, 0, "the app must notice that nobody waits")
+        XCTAssertEqual(try send(AgentRequest(action: .eval, script: "await safarier.wait(600); return 3;")).evalResultJSON, "3", "a waiting client is not taken for a lost one")
+    }
+
+    func testTimeLimitsFollowTheRequest() {
+        XCTAssertEqual(AgentRequest(action: .eval, script: "").timeLimit, 15)
+        XCTAssertEqual(AgentRequest(action: .eval, script: "", timeoutMs: 40000).timeLimit, 40)
+        XCTAssertEqual(AgentRequest(action: .type, value: String(repeating: "a", count: 100), delayMs: 1000).timeLimit, 115)
+        XCTAssertEqual(AgentRequest(action: .clickXY, delayMs: 15000).timeLimit, 30)
+        XCTAssertEqual(AgentRequest(action: .wait, timeoutMs: 60000).timeLimit, 70)
+        XCTAssertNil(AgentRequest(action: .status).timeLimit)
+    }
+
     func testDialogOfABackgroundTabIsFoundWithoutItsNumber() throws {
         let front = try XCTUnwrap(session.openControllers.first)
         let back = session.openTab(in: front, url: nil, background: true)

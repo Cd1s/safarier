@@ -133,7 +133,9 @@ struct AgentPage {
 
     /// Waits for `start` to report, for a dialog that stops the page, or for the time limit. Later reports are ignored.
     /// A script that opened a dialog goes on when it is answered; its result is lost.
-    private func firstResult<T>(limit: TimeInterval?, _ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
+    /// Cancelling the task ends it as well; WebKit cannot stop a script, but nothing here waits for it any longer.
+    func firstResult<T>(limit: TimeInterval?, _ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
+        try Task.checkCancellation()
         if let question = blockingQuestion { throw AgentDialogError(dialog: question.agentDialog, openedByScript: false) }
         let once = Once<T>()
         let deadline = limit.map { Date().addingTimeInterval($0) }
@@ -151,9 +153,13 @@ struct AgentPage {
             }
         }
         defer { watcher.cancel() }
-        return try await withCheckedThrowingContinuation { continuation in
-            once.continuation = continuation
-            start { once.finish($0) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                once.continuation = continuation
+                start { once.finish($0) }
+            }
+        } onCancel: {
+            Task { @MainActor in once.finish(.failure(CancellationError())) }
         }
     }
 

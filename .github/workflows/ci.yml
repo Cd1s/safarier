@@ -186,5 +186,8 @@ jobs:
         with:
           name: package
 
+      # An http address that is neither an IP address nor a local name, for the steps without a proxy.
       - name: Start the package
-        run: python3 scripts/smoke-test-package.py Safarier.zip
+        run: |
+          echo '127.0.0.1 direct.safarier.test' | sudo tee -a /etc/hosts
+          python3 scripts/smoke-test-package.py Safarier.zip

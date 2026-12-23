@@ -87,11 +87,13 @@ jobs:
             live-agent-behavior) args+=(--filter "$SLOW_APP_SUITES") ;;
             rest) args+=(--skip "$LIBRARIES" --skip "$SLOW_APP_SUITES") ;;
           esac
-          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}"
+          set -o pipefail
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
 
-      # A Swift trap ends the whole test process with only "unexpected signal code 5" in the log.
-      - name: Crash backtraces
+      # A trap ends the whole test process with only "unexpected signal code 5" in the log, and the runner writes no crash
+      # report. In that case, run the suite that died once more under lldb and print the stack.
+      - name: Crash backtrace
         if: failure()
         run: |
-          sleep 10  # ReportCrash writes the report a few seconds after the process dies
-          python3 scripts/ci-crash-summary.py
+          [ -f "$RUNNER_TEMP/test.log" ] || exit 0  # the build failed
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" python3 scripts/ci-crash-summary.py "$RUNNER_TEMP/test.log"

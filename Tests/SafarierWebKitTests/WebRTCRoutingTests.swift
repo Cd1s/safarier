@@ -66,13 +66,16 @@ final class WebRTCRoutingTests: XCTestCase {
                     try await lab.startChannels(["webrtc"])
                 }
                 for (name, lab) in labs {
-                    await lab.settle(until: ["webrtc-stun"])
+                    await lab.settle(until: ["webrtc-stun", "webrtc-turn"])
                     let candidates = try await lab.browser.run("JSON.stringify(candidates.map(c => c.split(' ').slice(2, 8).join(' ')))")
                     let stun = lab.observe("webrtc-stun"), turn = lab.observe("webrtc-turn")
                     print("RTC| \(name) | stun \(stun.summary) (\(lab.stun.datagrams.count)) | turn-tcp \(turn.summary) | direct TCP \(lab.directConnections) | UDP associations \(lab.proxy?.udpAssociations ?? -1) | \(candidates)")
                     XCTAssertTrue(stun.direct, "\(name): STUN")
                     XCTAssertFalse(stun.proxied || turn.proxied, "\(name): ICE reached the proxy")
-                    XCTAssertGreaterThan(lab.directConnections, 0, "\(name): TURN over TCP")
+                    XCTAssertTrue(turn.direct, "\(name): TURN over TCP")
+                    // The TURN port sees the start of a STUN-format Allocate request, not just any connection.
+                    let opening = [UInt8](lab.origin.opening("webrtc-turn") ?? Data())
+                    XCTAssertTrue(opening.starts(with: [0, 3]) && opening.dropFirst(4).starts(with: [0x21, 0x12, 0xA4, 0x42]), "\(name): \(opening.prefix(8))")
                 }
             } catch {
                 failure = error

@@ -10,7 +10,7 @@ If WebRTC should be off and Safarier cannot turn it off on some future version o
 
 ## Measurements
 
-`WebRTCRoutingTests` loads a page through a recording proxy and lets it open an `RTCPeerConnection` with a local STUN server (UDP) and a local TURN server (`transport=tcp`). A packet counts as proxied only if it comes from a port the proxy opened. The proxy accepts SOCKS5 `UDP ASSOCIATE`, so UDP could have used it.
+`WebRTCRoutingTests` loads a page through a recording proxy and lets it open an `RTCPeerConnection` with a local STUN server (UDP) and a local TURN server (`transport=tcp`). A packet counts as proxied only if it arrives on a connection the proxy opened. The TURN server is only a port that records who connects: the test sees a direct TCP connection that starts with a TURN Allocate request, and no session is set up. The proxy accepts SOCKS5 `UDP ASSOCIATE`, so UDP could have used it.
 
 With SOCKS5 and with HTTP CONNECT, on macOS 26.7.3 (WebKit 21624.5.1.11.3):
 

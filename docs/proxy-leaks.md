@@ -8,11 +8,11 @@ An environment with a proxy, subscription node or custom outbound sends its web 
 
 `ProxyLeakMatrixTests` opens one page that uses every channel at once. The servers are on the test machine:
 
-- a proxy (SOCKS5 and HTTP CONNECT) that records each request and the source port of each connection it opens;
-- an HTTP, HTTPS and UDP origin that records the source port of every connection. A port the proxy did not open is a leak;
+- a proxy (SOCKS5 and HTTP CONNECT) that records each request and issues a ticket for each connection it opens;
+- an HTTP, HTTPS and UDP origin that takes the ticket when it accepts the connection. A connection without a ticket is a leak, even from a port the proxy used before;
 - a name server for the test domains. The names also resolve on the machine itself, so a lookup or a connection that skips the proxy succeeds and is recorded instead of failing quietly.
 
-Each channel has its own host name. A control run without a proxy must see every channel going direct, otherwise the test fails. Every CI run repeats the measurement and prints the table as `LEAK|` lines.
+Each channel has its own host name. "Through the proxy" means that the origin was reached on a connection the proxy opened; asking the proxy is not enough. A control run without a proxy must see every channel reach the origin directly, otherwise the test fails (DNS prefetch has nothing to reach, so there the lookup counts). After the last expected request, the test waits for three quiet seconds, so late connections count too. Every CI run repeats the measurement and prints the table as `LEAK|` lines.
 
 ## Results
 
@@ -31,7 +31,7 @@ Measured on macOS 26.7.3 (WebKit 21624.5.1.11.3) and macOS 15.8.3 (WebKit 20621.
 | HLS: playlists, keys and segments | Through the proxy | Fails | `hls`, `hls-variant`, `hls-key`, `hls-segment` |
 | Embedded PDF, web app manifest | Through the proxy | Fails | `pdf`, `manifest` |
 | `preconnect` | Through the proxy | Fails | `preconnect` |
-| Sites that advertise HTTP/3 with `Alt-Svc` | Through the proxy, over TCP; no UDP is sent | Fails | `http3` |
+| Sites that advertise HTTP/3 with `Alt-Svc` | The site is reached through the proxy over TCP. HTTP/3 itself is not used, so there is no proxied HTTP/3 connection to show; no UDP is sent | Fails | `http3` |
 | WebTransport, `dns-prefetch`, WebRTC | Turned off, see below | Turned off | `webtransport`, `dns-prefetch`, `webrtc-stun`, `webrtc-turn` |
 | Private Click Measurement | Turned off, see below | Turned off | `testClickMeasurementDoesNotContactTheSite` |
 
@@ -54,7 +54,7 @@ WebKit fixed DNS prefetch and WebTransport in [69572d36a7](https://github.com/We
 
 Two macOS features also load pages by themselves, outside the environment:
 
-- **Share menu.** For a bare link, macOS looks up and fetches the page to show a preview. In environments with a proxy, the share button hands over the title with the link, and nothing is fetched. The right-click **Share…** item for links and media is removed, because WebKit always passes the bare link; use **Copy Link**.
+- **Share menu.** For a bare link, macOS looks up and fetches the page to show a preview. In environments with a proxy, the share button hands over the title with the link, and nothing is fetched when the menu opens. The test opens the menu but does not choose a service: a service you choose, such as Mail or AirDrop, gets the link and may load the page itself, outside the environment. The right-click **Share…** item for links and media is removed, because WebKit always passes the bare link; use **Copy Link**.
 - **Link previews** (force click on a link) load the page in a system panel. They are off in environments with a proxy. This follows from the WebKit source; it was not measured, because a test cannot force click.
 
 ## Requests made by Safarier itself
@@ -76,5 +76,5 @@ The environment manager is a separate process. Its update checks and subscriptio
 ## What is not covered
 
 - **Local addresses.** macOS never sends requests for loopback and private addresses through a proxy. They are blocked by default; see [Local Network Blocking](local-network.md). An environment that allows local access reaches them directly.
-- **macOS services.** The system may contact Apple or a certificate authority directly, for example to check whether a certificate was revoked or to look up a partial hash of an address in the fraudulent website list. The tests did not see any request to the visited site: neither the issuer nor the OCSP address in a certificate was contacted, and a passkey request for another site did not fetch that site's list of related origins.
+- **macOS services, not measured.** Paths that belong to macOS were not measured: certificate revocation checks, the fraudulent website list, AirPlay, printing, Handoff and the like. The system may contact Apple or a certificate authority directly, for example to check whether a certificate was revoked or to look up a partial hash of an address in the fraudulent website list. Two cases were checked and showed no direct request: neither the issuer nor the OCSP address in a certificate was contacted, and a passkey request for another site did not fetch that site's list of related origins.
 - **macOS versions not listed above.** Features that a later WebKit adds are not known here. The control run fails when a channel that used to be unused becomes active.

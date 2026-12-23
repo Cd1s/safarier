@@ -28,12 +28,12 @@ final class ProxyLeakMatrixTests: XCTestCase {
 
     /// Labs are independent of each other and spend their time waiting, so one test runs several at once.
     private func withLabs(
-        _ variants: [Variant], mode: ProfileMode = .ephemeral, _ body: ([(variant: Variant, lab: LeakLab)]) async throws -> Void
+        _ variants: [Variant], mode: ProfileMode = .ephemeral, catchesClickMeasurement: Bool = false, _ body: ([(variant: Variant, lab: LeakLab)]) async throws -> Void
     ) async throws {
         var labs: [(variant: Variant, lab: LeakLab)] = []
         var failure: Error?
         do {
-            for variant in variants { labs.append((variant, try await LeakLab(proxy: variant.proxy, mode: mode))) }
+            for variant in variants { labs.append((variant, try await LeakLab(proxy: variant.proxy, mode: mode, catchesClickMeasurement: catchesClickMeasurement))) }
             try XCTSkipIf(labs[0].lab.names == nil, "needs a name server for test domains, which only the CI runner can install")
             for (variant, lab) in labs { try await lab.loadPage(variant.scheme) }
             try await body(labs)
@@ -57,20 +57,24 @@ final class ProxyLeakMatrixTests: XCTestCase {
         for recorder in [lab.stun, lab.http3, lab.transport] { XCTAssertEqual(recorder.datagrams.count, 0, label, line: line) }
     }
 
-    /// Control: without a proxy the same page must be seen going direct. Otherwise the other tests would prove nothing.
+    /// Control: without a proxy every channel must reach the origin directly. Otherwise the other tests would prove
+    /// nothing. DNS prefetch has nothing to reach, there the lookup counts.
     func testWithoutProxyEveryChannelIsSeenGoingDirect() async throws {
         try await withLabs([Variant(scheme: "http"), Variant(scheme: "https")]) { labs in
             for (_, lab) in labs { try await lab.startChannels() }
             for (variant, lab) in labs {
                 // The closed channels must show up here, but nowhere else. macOS 15 has neither of the two newer ones.
-                var expected = Self.routed(variant.scheme) + ["webrtc-stun"]
+                var expected = ["redirect", "page"] + Self.routed(variant.scheme) + ["webrtc-stun", "webrtc-turn"]
                 if #available(macOS 26.0, *) { expected.append("dns-prefetch") }
                 if #available(macOS 26.4, *), variant.scheme == "https" { expected.append("webtransport") }
                 await lab.settle(until: expected.filter { $0 != "download" })
                 try await lab.startChannels(["download"])
                 await lab.settle(seconds: 1, until: ["download"])
                 printMatrix(lab, variant.name)
-                for tag in expected { XCTAssertTrue(lab.observe(tag).leaks, "\(variant.name) \(tag) was not seen") }
+                for tag in expected { 
+                    let seen = lab.observe(tag)
+                    XCTAssertTrue(tag == "dns-prefetch" ? seen.lookedUp : seen.direct, "\(variant.name) \(tag) was not seen going direct: \(seen.summary)")
+                }
                 for tag in Self.unused { XCTAssertEqual(lab.observe(tag), LeakObservation(), "\(variant.name) \(tag) is in use now: move it") }
             }
         }
@@ -83,9 +87,12 @@ final class ProxyLeakMatrixTests: XCTestCase {
                 await lab.settle(until: Self.routed(variant.scheme).filter { $0 != "download" })
                 try await lab.startChannels(["download"])
                 await lab.settle(seconds: 1, until: ["download"])
+            }
+            await LeakLab.waitForQuiet(labs.map { $0.lab })
+            for (variant, lab) in labs {
                 printMatrix(lab, variant.name)
                 for tag in ["redirect", "page"] + Self.routed(variant.scheme) {
-                    XCTAssertTrue(lab.observe(tag).proxied, "\(variant.name) \(tag) did not reach the origin")
+                    XCTAssertTrue(lab.observe(tag).proxied, "\(variant.name) \(tag) did not reach the origin through the proxy: \(lab.observe(tag).summary)")
                 }
                 assertNothingDirect(lab, variant.name)
             }
@@ -102,9 +109,12 @@ final class ProxyLeakMatrixTests: XCTestCase {
                 await lab.settle()
                 try await lab.startChannels(["download"])
                 await lab.settle(seconds: 1)
-                printMatrix(lab, "\(variant.name), proxy down")
-                let failure = await lab.browser.load(lab.url(variant.scheme, "next-page", "/page.html"))
+                let failure = await lab.browser.load(lab.url(variant.scheme, "next-page", "/r/next-page.html"))
                 XCTAssertNotNil(failure, "\(variant.name): a page loaded without the proxy")
+            }
+            await LeakLab.waitForQuiet(labs.map { $0.lab })
+            for (variant, lab) in labs {
+                printMatrix(lab, "\(variant.name), proxy down")
                 XCTAssertEqual(lab.observe("next-page"), LeakObservation(), variant.name)
                 for tag in LeakLab.channels { XCTAssertEqual(lab.observe(tag), LeakObservation(), "\(variant.name) \(tag)") }
                 assertNothingDirect(lab, variant.name)
@@ -113,16 +123,14 @@ final class ProxyLeakMatrixTests: XCTestCase {
     }
 
     /// Private Click Measurement asks the site for a key as soon as a link with a nonce is clicked, on a connection of
-    /// its own. It only runs in persistent environments. The request goes to the bare domain on port 443, so the name
-    /// lookup is what shows here.
+    /// its own. It only runs in persistent environments. The request goes to the bare domain on port 443.
     func testClickMeasurementDoesNotContactTheSite() async throws {
-        // Labs share the bare domain, so the control cannot run next to the others.
-        try await clickMeasuredLink([Variant()])
-        try await clickMeasuredLink([Variant(proxy: .socks5), Variant(proxy: .httpConnect)])
+        // Labs share that domain and port, so they run one after another.
+        for proxy in [nil, LeakLab.Proxy.socks5, .httpConnect] { try await clickMeasuredLink([Variant(proxy: proxy)]) }
     }
 
     private func clickMeasuredLink(_ variants: [Variant]) async throws {
-        try await withLabs(variants, mode: .persistent) { labs in
+        try await withLabs(variants, mode: .persistent, catchesClickMeasurement: true) { labs in
             for (_, lab) in labs {
                 try await lab.browser.run("""
                 (() => {
@@ -140,11 +148,13 @@ final class ProxyLeakMatrixTests: XCTestCase {
             }
             for (variant, lab) in labs {
                 await lab.settle()
-                print("LEAK| \(variant.name) | click-measurement | direct \(lab.directConnections) lookups \(lab.localLookups)")
+                await LeakLab.waitForQuiet([lab])
+                print("LEAK| \(variant.name) | click-measurement | \(lab.observe("click-measurement").summary) lookups \(lab.localLookups)")
                 XCTAssertTrue(lab.origin.hits.contains { $0.tag == "landing" }, "\(variant.name): the link did not open")
                 if variant.proxy == nil {
-                    XCTAssertTrue(lab.localLookups.contains(LeakLab.domain), "the control no longer sees the key request")
+                    XCTAssertTrue(lab.observe("click-measurement").direct, "the control no longer sees the key request")
                 } else {
+                    XCTAssertEqual(lab.observe("click-measurement"), LeakObservation(), variant.name)
                     assertNothingDirect(lab, variant.name)
                 }
             }
@@ -170,7 +180,7 @@ final class ProxyLeakMatrixTests: XCTestCase {
                 lab.browser.trustsServer = false
                 let failure = await lab.browser.load(lab.url("https", "issuer", "/page.html"))
                 XCTAssertNotNil(failure, "the certificate must not be trusted")
-                await lab.settle(seconds: 2)
+                await LeakLab.waitForQuiet([lab])
                 assertNothingDirect(lab, variant.name)
             }
         }
@@ -187,13 +197,14 @@ final class ProxyLeakMatrixTests: XCTestCase {
                 let session = URLSession(configuration: configuration)
                 defer { session.invalidateAndCancel() }
                 _ = try await session.data(from: lab.url("http", "native", "/r/native"))
-                XCTAssertEqual(lab.observe("native"), LeakObservation(proxied: true), kind.rawValue)
+                XCTAssertEqual(lab.observe("native"), LeakObservation(proxied: true, asked: true), kind.rawValue)
 
                 lab.proxy?.stop()
                 do {
                     _ = try await session.data(from: lab.url("http", "native-down", "/r/native-down"))
                     XCTFail("\(kind.rawValue): a request succeeded without the proxy")
                 } catch is URLError {}
+                await LeakLab.waitForQuiet([lab])
                 XCTAssertEqual(lab.observe("native-down"), LeakObservation(), kind.rawValue)
                 XCTAssertEqual(lab.directConnections, 0, kind.rawValue)
             }
@@ -213,6 +224,7 @@ final class ProxyLeakMatrixTests: XCTestCase {
             let page = lab.url("https", "share", "/r/share.html")
             try await share(ProxyBypassGuard.shareItem(for: page, title: "Shared page", in: lab.browser.webView), from: view)
             print("LEAK| socks5 | share-menu | \(lab.observe("share").summary)")
+            await LeakLab.waitForQuiet([lab])
             assertNothingDirect(lab, "share menu")
             XCTAssertEqual(lab.observe("share"), LeakObservation())
 

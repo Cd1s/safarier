@@ -1170,3 +1170,29 @@
 "警告：以下运行中环境重载脚本失败，请手动执行 reload-scripts：%@" = "Warning: failed to reload scripts in the following profiles; run reload-scripts manually: %@";
 "扩展同步失败" = "Extension sync failed";
 "配置已保存，但运行中环境的扩展同步未完全生效，可能需要重启对应环境：\n%@" = "Configuration saved, but some running profiles did not apply extension changes. Restart the affected profiles if needed:\n%@";
+
+/* MARK: - Proxy parser hardening & batch proxy import */
+"代理服务器地址不能为空。" = "Proxy host cannot be empty.";
+"代理服务器地址无效：%@。" = "Invalid proxy host: %@.";
+"代理端口无效：%lld（必须在 1–65535 之间）。" = "Invalid proxy port: %lld (must be between 1 and 65535).";
+"所选路径不是可读取的文件。" = "The selected path is not a readable file.";
+"文件大小超过 %lld MB 上限，无法导入。" = "File exceeds the %lld MB size limit and cannot be imported.";
+"请填写服务器主机名或 IP 地址。" = "Enter a server hostname or IP address.";
+"单条添加" = "Single Proxy";
+"批量导入" = "Batch Import";
+"未标明协议时默认" = "Default protocol if omitted";
+"粘贴剪贴板" = "Paste Clipboard";
+"清空" = "Clear";
+"每行一条代理，支持：\nsocks5://user:pass@198.51.100.10:1080#US-1\n192.0.2.10:8080:alice:secret\nhttp://203.0.113.2:3128" = "One proxy per line, e.g.:\nsocks5://user:pass@198.51.100.10:1080#US-1\n192.0.2.10:8080:alice:secret\nhttp://203.0.113.2:3128";
+"解析预览" = "Parse Preview";
+"有效 %lld 条" = "%lld valid";
+"无法识别 %lld 行" = "%lld unrecognized";
+"粘贴或输入多行代理后，这里会实时显示解析结果与重名自动编号预览。" = "Paste or type multiple proxy lines to preview parsed results and automatic duplicate numbering.";
+"含认证" = "Auth";
+"第 %lld 行缺少认证密码：%@" = "Line %lld is missing an authentication password: %@";
+"第 %lld 行无法识别：%@" = "Line %lld unrecognized: %@";
+"无认证代理不会访问钥匙串；同名项会自动追加序号。" = "Proxies without authentication never touch Keychain; duplicate names are numbered automatically.";
+"导入 %lld 条代理" = "Import %lld Proxies";
+"选择包含代理列表的文本文件（最大 %lld MB）" = "Choose a text file containing proxy entries (max %lld MB)";
+"无法将所选文件解析为文本，请使用 UTF-8 编码的文本文件。" = "Unable to decode the selected file as text. Use a UTF-8 encoded text file.";
+"已导入 %lld 条，跳过 %lld 条（%@）。" = "Imported %lld proxies, skipped %lld (%@).";

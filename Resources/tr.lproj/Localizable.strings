@@ -1007,3 +1007,29 @@
 "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。" = "Harici “%@” protokolü ile “%@” uygulaması açılacak. Harici uygulamalar bu ortamın proxy, saat dilimi ve dil ayarlarını kullanmaz, çerezlerini ve oturumlarını paylaşmaz.";
 "没有可打开「%@」链接的应用" = "“%@” Bağlantılarını Açabilecek Uygulama Yok";
 "本机未安装可处理此协议的应用程序，原页面已保留。" = "Bu Mac'te bu URL protokolünü işleyecek bir uygulama yüklü değil. Mevcut sayfa korundu.";
+
+/* MARK: - Proxy parser hardening & batch proxy import */
+"代理服务器地址不能为空。" = "Proxy sunucu adresi boş olamaz.";
+"代理服务器地址无效：%@。" = "Geçersiz proxy sunucu adresi: %@.";
+"代理端口无效：%lld（必须在 1–65535 之间）。" = "Geçersiz proxy portu: %lld (1–65535 arasında olmalıdır).";
+"所选路径不是可读取的文件。" = "Seçilen yol okunabilir bir dosya değil.";
+"文件大小超过 %lld MB 上限，无法导入。" = "Dosya boyutu %lld MB sınırını aşıyor, içe aktarılamaz.";
+"请填写服务器主机名或 IP 地址。" = "Sunucu ana bilgisayar adını veya IP adresini girin.";
+"单条添加" = "Tek Proxy";
+"批量导入" = "Toplu İçe Aktar";
+"未标明协议时默认" = "Belirtilmezse varsayılan protokol";
+"粘贴剪贴板" = "Panodan Yapıştır";
+"清空" = "Temizle";
+"每行一条代理，支持：\nsocks5://user:pass@198.51.100.10:1080#US-1\n192.0.2.10:8080:alice:secret\nhttp://203.0.113.2:3128" = "Her satıra bir proxy, örn.:\nsocks5://user:pass@198.51.100.10:1080#US-1\n192.0.2.10:8080:alice:secret\nhttp://203.0.113.2:3128";
+"解析预览" = "Ayrıştırma Önizlemesi";
+"有效 %lld 条" = "%lld geçerli";
+"无法识别 %lld 行" = "%lld tanınmadı";
+"粘贴或输入多行代理后，这里会实时显示解析结果与重名自动编号预览。" = "Ayrıştırılan sonuçları ve otomatik yinelenen ad numaralandırmasını görmek için birden çok proxy satırı yapıştırın veya yazın.";
+"含认证" = "Kimlikli";
+"第 %lld 行缺少认证密码：%@" = "%lld. satırda kimlik doğrulama parolası eksik: %@";
+"第 %lld 行无法识别：%@" = "%lld. satır tanınmadı: %@";
+"无认证代理不会访问钥匙串；同名项会自动追加序号。" = "Kimlik doğrulamasız proxy'ler Anahtar Zinciri'ne erişmez; aynı adlar otomatik numaralandırılır.";
+"导入 %lld 条代理" = "%lld Proxy İçe Aktar";
+"选择包含代理列表的文本文件（最大 %lld MB）" = "Proxy listesi içeren bir metin dosyası seçin (maks. %lld MB)";
+"无法将所选文件解析为文本，请使用 UTF-8 编码的文本文件。" = "Seçilen dosya metin olarak çözümlenemedi. Lütfen UTF-8 kodlu bir metin dosyası kullanın.";
+"已导入 %lld 条，跳过 %lld 条（%@）。" = "%lld proxy içe aktarıldı, %lld atlandı (%@).";

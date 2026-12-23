@@ -324,6 +324,33 @@ final class WebViewSwapTests: XCTestCase {
         XCTAssertEqual(title.evalResultJSON, "\"Ran\"", title.error ?? "")
     }
 
+    /// A page that is set aside while it was on its way to another site must not come back under the address it never reached.
+    func testAPageThatWasLeavingComesBackUnderItsOwnAddress() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let site = try await serve("<title>Site</title>")
+        try await makeSession()
+        let tab = session.openWindow(url: site)
+        try await waitForPage("Site", in: tab)
+        let page = tab.webView
+        let other = try XCTUnwrap(URL(string: "http://localhost:\(try XCTUnwrap(server?.port))/slow"))
+        var stuck = 0
+        for milliseconds in [2, 10, 25, 50] {
+            tab.openURL(other)
+            try await Task.sleep(nanoseconds: UInt64(milliseconds) * 1_000_000)
+            tab.openURL(extensionURL)
+            XCTAssertFalse(tab.webView === page)
+            tab.stopLoading(nil)
+            XCTAssertTrue(tab.webView === page, "\(milliseconds) ms")
+            for wait in [0, 400] {
+                try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
+                XCTAssertEqual(tab.displayURL, site, "\(milliseconds) ms, +\(wait) ms")
+                XCTAssertFalse(tab.isPageLoading, "\(milliseconds) ms, +\(wait) ms")
+            }
+            if tab.webView.url?.host == "localhost" { stuck += 1 }
+        }
+        print("[stop-test] WebKit kept the abandoned address in \(stuck) of 4 swaps")
+    }
+
     // MARK: - Proxy
 
     /// Both web views of a tab keep every door around the proxy shut, and so do the pop-ups of an extension's page.

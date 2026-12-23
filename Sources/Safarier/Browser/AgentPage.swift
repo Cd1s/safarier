@@ -369,7 +369,7 @@ struct AgentPage {
             return try await readSnapshot(limit: limit)
         } catch let error as AgentDialogError {
             // The document cannot be read now, but the dialog is what the agent has to deal with first.
-            let title = webView.title ?? "", url = webView.url?.absoluteString ?? ""
+            let title = webView.title ?? "", url = controller.pageURL?.absoluteString ?? ""
             return AgentSnapshotPayload(
                 title: title, url: url, textSummary: "", elements: [],
                 formatted: "Title: \(title)\nURL: \(url)\nDialog: \(error.dialog.summary)\nElements:\n(not available until the dialog is answered)"

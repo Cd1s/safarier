@@ -555,7 +555,7 @@ final class AgentBridgeServer {
         let active = session.frontmostController
         return session.openControllers.enumerated().map { idx, controller in
             let title = controller.webView.title?.isEmpty == false ? controller.webView.title! : controller.window.title
-            let displayURL = controller.displayURL ?? controller.webView.url
+            let displayURL = controller.displayURL ?? controller.pageURL
             let candidate = (controller.requestedURL?.scheme?.lowercased() == "about" && displayURL?.scheme?.lowercased() == "about")
                 ? controller.requestedURL
                 : displayURL
@@ -614,7 +614,7 @@ final class AgentBridgeServer {
         if let question = targetController.pageQuestions.first(where: { $0.kind.blocksScripts }) {
             return makeTabsResponse(message: "the page opened a dialog: \(question.agentDialog.summary)")
         }
-        return makeTabsResponse(message: parsedURL.map { "opened \($0.absoluteString)" + (targetController.webView.isLoading ? " (still loading)" : "") } ?? "ready")
+        return makeTabsResponse(message: parsedURL.map { "opened \($0.absoluteString)" + (targetController.isPageLoading ? " (still loading)" : "") } ?? "ready")
     }
 
     private static func parseURL(_ raw: String) throws -> URL {
@@ -631,7 +631,7 @@ final class AgentBridgeServer {
     private func waitUntilLoaded(_ controller: BrowserWindowController, timeout: TimeInterval = 8) async {
         let deadline = Date().addingTimeInterval(timeout)
         try? await Task.sleep(nanoseconds: 50_000_000)
-        while controller.webView.isLoading && Date() < deadline && !Task.isCancelled && !controller.pageQuestions.contains(where: { $0.kind.blocksScripts }) {
+        while controller.isPageLoading && Date() < deadline && !Task.isCancelled && !controller.pageQuestions.contains(where: { $0.kind.blocksScripts }) {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }

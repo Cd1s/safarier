@@ -81,14 +81,14 @@ extension AgentPage {
                 return .met(Self.json(["gone": target]))
             }
         case .load:
-            guard !webView.isLoading else { return .notYet("it is still loading") }
+            guard !controller.isPageLoading else { return .notYet("it is still loading") }
             let page = try await pageState()
             return page.state == "complete" ? .met(Self.json(["url": page.url, "title": page.title])) : .notYet("the document is not complete")
         case .url:
             let page = try await pageState()
             return Self.matches(page.url, pattern: target) ? .met(Self.json(["url": page.url])) : .notYet("the address is \(page.url)")
         case .networkIdle:
-            guard !webView.isLoading else { return .notYet("it is still loading") }
+            guard !controller.isPageLoading else { return .notYet("it is still loading") }
             guard !tab.network.isActive else {
                 let addresses = tab.network.pendingAddresses.prefix(3).map { String($0.prefix(200)) }
                 return .notYet("requests are still running" + (addresses.isEmpty ? "" : ": " + addresses.joined(separator: ", ")))
@@ -147,9 +147,9 @@ extension AgentPage {
     /// What the page looked like when the time was up.
     private func describe() async -> String {
         guard let page = try? await pageState() else {
-            return "The page does not answer: \(webView.url?.absoluteString ?? "about:blank")\(webView.isLoading ? ", still loading" : "")"
+            return "The page does not answer: \(controller.pageURL?.absoluteString ?? "about:blank")\(controller.isPageLoading ? ", still loading" : "")"
         }
-        return "Page: \"\(page.title)\" \(page.url)\(webView.isLoading ? ", still loading" : "")" + (page.text.isEmpty ? ", no text" : ", text: \(page.text)")
+        return "Page: \"\(page.title)\" \(page.url)\(controller.isPageLoading ? ", still loading" : "")" + (page.text.isEmpty ? ", no text" : ", text: \(page.text)")
     }
 
     /// `*` stands for anything; without one the pattern may be any part of the address.

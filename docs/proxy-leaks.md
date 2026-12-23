@@ -18,6 +18,8 @@ Each channel has its own host name. "Through the proxy" means that the origin wa
 
 Measured on macOS 26.7.3 (WebKit 21624.5.1.11.3) and macOS 15.8.3 (WebKit 20621.3.11.11.3), over HTTP and HTTPS, with SOCKS5 and HTTP CONNECT proxies. The results are the same for all of them. macOS 14 has not been measured.
 
+On macOS 27.0.1 (WebKit 22625.1.29.11.28) no page channel was seen going around the proxy either, but the measurement is not complete there: on plain `http` pages some requests, such as HLS video and shared workers, did not arrive at all in the test. One thing does go around the proxy on macOS 27, see the next section.
+
 | Channel | With the proxy | Proxy down | Name in the test |
 |---|---|---|---|
 | Main document, redirects, frames, downloads | Through the proxy | Fails | `page`, `redirect`, `iframe`, `download` |
@@ -73,8 +75,21 @@ Everything the browser process of an environment does on the network:
 
 The environment manager is a separate process. Its update checks and subscription downloads do not use an environment's proxy.
 
+## Known leak on macOS 27: missing issuer certificates
+
+**On macOS 27 a website can find out your real IP address, although the environment uses a proxy.** macOS 15 and 26 did not do this in the same test.
+
+A website normally sends its certificate together with the certificate of the issuer. If the issuer's certificate is missing, macOS 27 downloads it from an address that is written in the website's certificate. The macOS certificate service (`trustd`) does this, not Safarier, and it does not know the environment's proxy: it looks the name up on this Mac and connects directly. The owner of that address sees your real IP address, and your network sees the name.
+
+- With an ordinary, complete certificate nothing is downloaded. That is the usual case.
+- A website can cause the download on purpose. Its certificate does not have to be valid: the download happens before the certificate is refused.
+- Only the issuer's address was contacted in the test, not the address for revocation checks (OCSP).
+- Safarier cannot switch this off. In the test, WebKit started the download before it asked the app about the certificate, and also when the app refused the certificate.
+
+If your real IP address must stay hidden on macOS 27, also send the whole Mac through a VPN, so that direct connections do not show it either. We have not tested this with particular VPN apps.
+
 ## What is not covered
 
 - **Local addresses.** macOS never sends requests for loopback and private addresses through a proxy. They are blocked by default; see [Local Network Blocking](local-network.md). An environment that allows local access reaches them directly.
-- **macOS services, not measured.** Paths that belong to macOS were not measured: certificate revocation checks, the fraudulent website list, AirPlay, printing, Handoff and the like. The system may contact Apple or a certificate authority directly, for example to check whether a certificate was revoked or to look up a partial hash of an address in the fraudulent website list. Two cases were checked and showed no direct request: neither the issuer nor the OCSP address in a certificate was contacted, and a passkey request for another site did not fetch that site's list of related origins.
+- **macOS services, not measured.** Paths that belong to macOS were not measured: certificate revocation checks, the fraudulent website list, AirPlay, printing, Handoff and the like. The system may contact Apple or a certificate authority directly, for example to check whether a certificate was revoked or to look up a partial hash of an address in the fraudulent website list. Two cases were checked on macOS 15 and 26 and showed no direct request: neither the issuer nor the OCSP address in a certificate was contacted (macOS 27 does contact the issuer, see above), and a passkey request for another site did not fetch that site's list of related origins.
 - **macOS versions not listed above.** Features that a later WebKit adds are not known here. The control run fails when a channel that used to be unused becomes active.

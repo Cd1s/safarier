@@ -42,18 +42,19 @@ Each environment is a separate extension identity:
 | What | Where it lives |
 |---|---|
 | `storage.local`, extension state, `declarativeNetRequest` rules | `~/Library/WebKit/<app>/WebExtensions/<PROFILE_ID>/`, one folder per environment. Temporary Private environments keep storage and state in memory only. |
-| Background page / service worker, popup and options pages | The environment's own website data store (cookies, cache), proxy or node, process time zone and languages, font allowlist, privacy settings and Safari user agent |
+| Background page / service worker, popup and options pages | The environment's own website data store (cookies, cache), proxy or node, process time zone and languages, font allowlist, privacy settings and Safari user agent (service workers: with the rare exception under the limits below) |
 | `browser.runtime.id` | Stable for a persistent environment and different in every environment. Temporary Private environments get a new one on every launch. |
 | `webkit-extension://` base URL | Random on every launch, like Safari, so pages cannot detect an extension by a fixed URL |
 | `tabs` / `windows` | Only the tabs and windows of the same environment. A request for a private window is refused in persistent environments instead of opening a window that shares their cookies. |
 
 Extensions never write to a shared, app-wide data store. Their network requests follow the same rules as the environment's pages: internet requests go through its proxy or node, with no fallback to a direct connection when the proxy is unreachable. Requests to this Mac and the local network (for example `127.0.0.1` or `192.168.x.x`) are blocked, as they are for pages, unless the environment allows local network access. See [Local Network Blocking](local-network.md).
 
-Limits that keep this guarantee:
+Limits:
 
 - Temporary Private environments do not enable network filtering rules (`declarativeNetRequest`): WebKit would compile them into a file in the system temporary directory that outlives the environment.
 - A manifest's `devtools_page` is removed on install. Web Inspector loads such pages with its own data store and process, outside the environment.
 - Popups use the simulated device's pixel ratio. Background pages have no window, so they report the display's own pixel ratio.
+- WebKit can start an extension's service worker before the environment's Safari user agent reaches it. In rare cases that worker therefore sends its requests with WebKit's default user agent, which lacks the `Version/… Safari/…` part, until it is started again. Pages, popups and background pages are not affected, and the worker still uses the environment's proxy and cookies.
 
 Cloning an environment copies which extensions are enabled, not their data. Deleting an environment removes it from every extension; **Delete and Clear Website Data** and **Clear Sandbox Data** also delete its extension data.
 

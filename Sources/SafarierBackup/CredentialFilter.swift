@@ -17,6 +17,7 @@ struct CredentialFilter {
     static let proxyFields: Set<String> = ["id", "name", "kind", "host", "port", "upstream"]
     static let subscriptionFields: Set<String> = ["id", "name", "url", "createdAt", "nodes"]
     static let groupFields: Set<String> = ["id", "name", "colorName"]
+    static let bookmarkFields: Set<String> = ["id", "title", "url", "children", "addedAt"]
     static let outboundFields: Set<String> = ["type", "server", "server_port", "version", "method"]
     static let favoriteFields: Set<String> = ["title", "url", "symbol", "glyph", "glyphDesign", "background", "foreground"]
     /// Takes the place of a subscription address. The name can never be resolved.
@@ -24,7 +25,7 @@ struct CredentialFilter {
 
     /// Names of what lost its login, address or nodes.
     private(set) var incomplete: [String] = []
-    /// Addresses that lost a part, by the name of their environment or favorite.
+    /// Addresses that lost a part, by the name of their environment, bookmark collection or favorite.
     private(set) var shortened: [String] = []
 
     mutating func profile(_ profile: Profile) throws -> JSONTree {
@@ -74,6 +75,29 @@ struct CredentialFilter {
         filtered.nodes = []
         incomplete.append(filtered.name)
         return try JSONTree(encoding: filtered).keeping(Self.subscriptionFields)
+    }
+
+    /// `owner` is what the note about shortened addresses calls the collection. Titles stay, so the page can be found again.
+    mutating func bookmark(_ node: BookmarkNode, owner: String) throws -> JSONTree {
+        var didShorten = false
+        func filtered(_ node: BookmarkNode) -> BookmarkNode {
+            var node = node
+            if let url = node.url {
+                let short = Self.withoutCredentials(url)
+                if short != url { didShorten = true }
+                node.url = short
+            }
+            // A page without a title of its own often has its address as one.
+            if node.title.contains("://") { node.title = "" }
+            node.children = node.children.map(filtered)
+            return node
+        }
+        func known(_ tree: JSONTree) -> JSONTree {
+            tree.keeping(Self.bookmarkFields).mapping("children") { .array(($0.items ?? []).map(known)) }
+        }
+        let result = known(try JSONTree(encoding: filtered(node)))
+        if didShorten, !shortened.contains(owner) { shortened.append(owner) }
+        return result
     }
 
     mutating func startPage(_ settings: StartPageSettings) -> StartPageSettings {

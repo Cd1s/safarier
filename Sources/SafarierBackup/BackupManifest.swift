@@ -95,6 +95,9 @@ enum BackupPath {
     static let startPage = "records/start-page.json"
     static let passwords = "records/proxy-passwords.json"
 
+    static let sharedBookmarks = "bookmarks/shared.json"
+
+    static func bookmarks(_ profile: UUID) -> String { "bookmarks/\(profile.uuidString).json" }
     static func inlineSubscription(_ id: UUID) -> String { "inline-subscriptions/\(id.uuidString).txt" }
     static func history(_ profile: UUID) -> String { "history/\(profile.uuidString).json" }
     static func script(_ id: UUID) -> String { "userscripts/\(id.uuidString).user.js" }

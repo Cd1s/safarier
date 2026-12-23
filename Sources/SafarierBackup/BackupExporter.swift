@@ -180,9 +180,15 @@ public struct BackupExporter: Sendable {
             try add(proxies, BackupPath.proxies) { try filter.proxy($0) }
             try add(subscriptions, BackupPath.subscriptions) { try filter.subscription($0) }
 
-            let groupIDs = Set(try profiles.compactMap { try JSONTree(encoding: $0)["groupID"]?.text.flatMap(UUID.init(uuidString:)) })
-            let groups = groupIDs.isEmpty ? [] : try BackupGroup.repository(in: workspace).all().filter { groupIDs.contains($0.id) }
+            let groupIDs = Set(profiles.compactMap(\.groupID))
+            let groups = try workspace.profileGroups.all().filter { groupIDs.contains($0.id) }
             try add(groups, BackupPath.groups) { try JSONTree(encoding: $0).keeping(CredentialFilter.groupFields) }
+
+            // Read through the store, which refuses a damaged file: a backup without the bookmarks must not look complete.
+            try add(workspace.bookmarks.tree(.shared).nodes, BackupPath.sharedBookmarks) { try filter.bookmark($0, owner: L10n.text("共享书签")) }
+            for profile in profiles where profile.mode == .persistent {
+                try add(workspace.bookmarks.tree(.profile(profile.id)).nodes, BackupPath.bookmarks(profile.id)) { try filter.bookmark($0, owner: profile.name) }
+            }
 
             if let data = try? Data(contentsOf: workspace.root.appendingPathComponent(StartPageStore.fileName)),
                let settings = try? JSONDecoder().decode(StartPageSettings.self, from: data) {

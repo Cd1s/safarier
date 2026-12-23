@@ -13,7 +13,7 @@ final class CredentialFilterTests: XCTestCase {
     func testEveryFieldIsKnownToBeHarmlessOrLeftOut() throws {
         let pin = LocalNetworkInterfacePin(serviceID: "s", displayName: "Wi-Fi", interfaceName: "en0")
         var profile = Profile(name: "a", mode: .persistent, proxyID: UUID(), timeZoneIdentifier: "Asia/Tokyo", startURL: URL(string: "https://example.com"),
-                              subscriptionID: UUID(), nodeName: "n", deviceModel: "m", customOutboundJSON: "{}", localNetworkInterface: pin)
+                              subscriptionID: UUID(), nodeName: "n", deviceModel: "m", customOutboundJSON: "{}", localNetworkInterface: pin, groupID: UUID(), isPinned: true)
         profile.notes = "x"
         XCTAssertEqual(try fields(profile).subtracting(CredentialFilter.profileFields), ["notes"])
         let proxy = ProxySettings(name: "a", kind: .socks5, host: "h", port: 1, username: "u", upstream: .custom("{}"))
@@ -22,6 +22,9 @@ final class CredentialFilterTests: XCTestCase {
         XCTAssertEqual(try fields(subscription).subtracting(CredentialFilter.subscriptionFields), ["updatedAt"])
         let favorite = StartPageFavorite(title: "a", url: URL(string: "https://example.com")!, symbol: "s", glyph: "g", glyphDesign: "d", background: "b", foreground: "f")
         XCTAssertEqual(try fields(favorite), CredentialFilter.favoriteFields)
+        let bookmark = BookmarkNode(title: "a", url: URL(string: "https://example.com")!, addedAt: Date())
+        XCTAssertEqual(try fields(bookmark).union(fields(BookmarkNode(folder: "b"))), CredentialFilter.bookmarkFields)
+        XCTAssertEqual(try fields(ProfileGroup(name: "a")), CredentialFilter.groupFields)
         XCTAssertEqual(try fields(StartPageSettings()), ["favorites", "hiddenSections"])
     }
 
@@ -40,7 +43,7 @@ final class CredentialFilterTests: XCTestCase {
         let codes = Set(manifest.notes.map(\.code))
         XCTAssertTrue(codes.isSuperset(of: ["credentialsRemoved", "contentLeftOut", "addressesShortened"]), "\(codes)")
         let removed = try XCTUnwrap(manifest.notes.first { $0.code == "credentialsRemoved" })
-        XCTAssertEqual(Set(removed.names), ["Entry", "Exit", "Provider", "Custom"])
+        XCTAssertEqual(Set(removed.names), ["Entry", "Exit", "Provider", "Pasted", "Custom"])
 
         // Nothing may connect directly because its proxy was taken away.
         let other = try TestMac()
@@ -51,6 +54,9 @@ final class CredentialFilterTests: XCTestCase {
         XCTAssertEqual(shop.outbound, .proxy(environment.exit.id))
         XCTAssertEqual(shop.startupTabs.map(\.url.absoluteString), ["https://example.com/start", "https://example.com/login"])
         XCTAssertEqual(try other.workspace.proxies.record(id: environment.exit.id)?.upstream, .proxy(environment.entry.id))
+        XCTAssertEqual(try other.workspace.bookmarks.tree(.shared).bookmarks.map { $0.url?.absoluteString }, ["https://shared.example.com/", "https://example.com/page"])
+        XCTAssertEqual(try other.workspace.bookmarks.tree(.profile(shop.id)).bookmarks.map(\.title), ["Page"])
+        XCTAssertTrue(manifest.notes.first { $0.code == "addressesShortened" }?.names.contains("Shop") == true)
         let node = try XCTUnwrap(profiles.first { $0.name == "Node" })
         XCTAssertThrowsError(try other.workspace.boundNode(for: node))
         let custom = try XCTUnwrap(profiles.first { $0.name == "Custom" }?.customOutboundJSON)

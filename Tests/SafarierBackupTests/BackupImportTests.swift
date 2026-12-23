@@ -32,7 +32,12 @@ final class BackupImportTests: XCTestCase {
         let profile = Profile(name: "Shop", mode: .persistent, proxyID: proxy.id, notes: "existing")
         try workspace.profiles.insert(profile)
         try workspace.subscriptions.insert(Subscription(name: "Other", url: URL(string: "https://other.example.com/")!))
-        try BackupGroup.repository(in: workspace).insert(BackupGroup(id: UUID(), name: "Work", colorName: "red"))
+        try workspace.createProfileGroup(name: "Work", color: .red)
+        try workspace.bookmarks.edit(.shared) {
+            try $0.insert([BookmarkNode(folder: "Tools", children: [BookmarkNode(title: "Mine", url: URL(string: "https://mine.example.com/")!)]),
+                           BookmarkNode(title: "Already here", url: URL(string: "https://existing.example.com/")!)])
+        }
+        try workspace.bookmarks.edit(.profile(profile.id)) { try $0.insert([BookmarkNode(title: "Own", url: URL(string: "https://own.example.com/")!)]) }
         let script = try workspace.importUserScript(code: "// ==UserScript==\n// @name Helper\n// @namespace test\n// @version 9\n// ==/UserScript==\n").record
         try workspace.enableUserScript(script.id, for: profile.id)
         let folder = target.folder.appendingPathComponent("extension")
@@ -65,7 +70,7 @@ final class BackupImportTests: XCTestCase {
         }
         let id = environment.profile.id
         for path in [
-            "workspace/history/\(id.uuidString).json", "workspace/start-page.json", "workspace/subscriptions-inline/\(environment.inline.id.uuidString).txt",
+            "workspace/history/\(id.uuidString).json", "workspace/bookmarks/\(id.uuidString).json", "workspace/start-page.json", "workspace/subscriptions-inline/\(environment.inline.id.uuidString).txt",
             "workspace/userscripts/\(environment.scriptID.uuidString).user.js", "workspace/extensions/\(environment.extensionID.uuidString)/js/background.js",
             "workspace/userscript-storage/\(id.uuidString)/\(environment.scriptID.uuidString).json", "webkit/\(id.uuidString)/session",
             "webkit/\(id.uuidString)/\(environment.extensionID.uuidString)",
@@ -176,6 +181,66 @@ final class BackupImportTests: XCTestCase {
         let blocker = try XCTUnwrap(after.extensions.first { $0.name == "Blocker" })
         XCTAssertEqual(target.websiteData.text(shop.id, blocker.id.uuidString), "SECRET-storage")
         XCTAssertEqual(blocker.enabledProfileIDs, [shop.id])
+
+        // Bookmarks: the file of the environment has its new ID, and the shared ones are both the old and the new.
+        XCTAssertEqual(try target.workspace.bookmarks.tree(.profile(shop.id)).nodes, try source.workspace.bookmarks.tree(.profile(environment.profile.id)).nodes)
+        XCTAssertFalse(after.files.keys.contains { $0.hasPrefix("workspace/bookmarks/\(environment.profile.id.uuidString)") })
+        XCTAssertEqual(plan.newSharedBookmarks, 2)
+        let shared = try target.workspace.bookmarks.tree(.shared)
+        XCTAssertEqual(shared.nodes.map(\.displayTitle), ["Tools", "Already here", "https://SECRET-title"])
+        XCTAssertEqual(shared.nodes[0].children.map(\.title), ["Mine", "Shared"])
+        XCTAssertEqual(shared.nodes[0].id, before.sharedBookmarks[0].id)
+    }
+
+    /// Older versions of the app drop groups from `profiles.json`; `organization.json` brings them back and has to fit.
+    func testGroupsAndPinsArriveAndSurviveAnOlderVersion() async throws {
+        let work = try target.workspace.createProfileGroup(name: " shops", color: .red)
+        try await source.exporter.export(to: file, options: .quick())
+        XCTAssertNil(try BackupReader(url: file, passphrase: testPassphrase).manifest.entries.first { $0.path.contains("organization") })
+        try await target.importBackup(file)
+        let shop = try imported("Shop")
+        XCTAssertEqual(shop.groupID, work.id, "the group of that name is used")
+        XCTAssertTrue(shop.isPinned)
+        XCTAssertEqual(try target.workspace.profileGroups.all().count, 1)
+
+        let url = target.workspace.root.appendingPathComponent("profiles.json")
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        document["organized"] = nil
+        document["records"] = (document["records"] as? [[String: Any]])?.map { $0.filter { !["groupID", "isPinned"].contains($0.key) } }
+        try JSONSerialization.data(withJSONObject: document).write(to: url)
+        XCTAssertEqual(try imported("Shop"), shop)
+    }
+
+    /// Browser windows go on saving shared bookmarks during an import. Undoing it must not take those away.
+    func testUndoingKeepsSharedBookmarksSavedMeanwhile() async throws {
+        struct Failure: Error {}
+        try fillTarget()
+        try await source.exporter.export(to: file, options: .quick())
+        let archive = try BackupArchive(url: file, passphrase: testPassphrase)
+        let before = try target.workspace.bookmarks.tree(.shared)
+        let store = target.workspace.bookmarks
+        var importer = target.importer
+        importer.willPerform = { step in
+            guard step == .profiles else { return }
+            try store.edit(.shared) { try $0.insert([BookmarkNode(title: "Meanwhile", url: URL(string: "https://meanwhile.example.com/")!)]) }
+            throw Failure()
+        }
+        let plan = try await importer.plan(for: archive)
+        do {
+            try await importer.perform(plan, from: archive)
+            XCTFail("no error")
+        } catch { XCTAssert(error is Failure, "\(error)") }
+        let after = try store.tree(.shared)
+        XCTAssertEqual(Array(after.nodes.dropLast()), before.nodes)
+        XCTAssertEqual(after.nodes.last?.title, "Meanwhile")
+    }
+
+    func testBookmarksMayOnlyOpenWebsites() throws {
+        let profiles = (path: BackupPath.profiles, data: try profileDocument())
+        for address in ["javascript:alert(1)", "file:///etc/passwd"] {
+            let bookmarks = Data(#"{"version": 1, "records": [{"id": "\#(UUID().uuidString)", "title": "Bank", "url": "\#(address)"}]}"#.utf8)
+            assertThrows(.damaged(BackupPath.sharedBookmarks), try open([profiles, (BackupPath.sharedBookmarks, bookmarks)]), address)
+        }
     }
 
     func testImportingTwiceReusesWhatIsTheSame() async throws {
@@ -184,8 +249,11 @@ final class BackupImportTests: XCTestCase {
         let plan = try await target.importBackup(file)
         XCTAssertEqual(Set(plan.items.filter { !$0.isReused }.map(\.name)), [], "\(plan.items)")
         XCTAssertEqual(try target.workspace.proxies.all().count, 2)
-        XCTAssertEqual(try target.workspace.subscriptions.all().count, 1)
-        XCTAssertEqual(try target.workspace.profiles.all().count, 8)
+        XCTAssertEqual(try target.workspace.subscriptions.all().count, 2)
+        XCTAssertEqual(try target.workspace.profileGroups.all().count, 1)
+        XCTAssertEqual(try target.workspace.profiles.all().count, 10)
+        XCTAssertEqual(plan.newSharedBookmarks, 0)
+        XCTAssertEqual(try target.workspace.bookmarks.tree(.shared).bookmarks.count, 2)
 
         // Another password means another login, even with the same address and user.
         try target.credentials.setPassword("changed", forKey: environment.entry.credentialKey)
@@ -211,7 +279,9 @@ final class BackupImportTests: XCTestCase {
         try source.workspace.disableUserScript(environment.scriptID, for: environment.nodeProfile.id)
         try await source.exporter.export(to: file, options: .quick())
         try await target.importBackup(file)
-        XCTAssertEqual(try target.workspace.userScriptRecords(), try source.workspace.userScriptRecords(), "a restored workspace keeps the setting")
+        let script = try XCTUnwrap(target.workspace.userScriptRecords().first)
+        XCTAssertTrue(script.enabledForAllProfiles, "a restored workspace keeps the setting")
+        XCTAssertEqual(script.disabledProfileIDs, [environment.nodeProfile.id])
 
         let filled = try TestMac()
         defer { filled.remove() }
@@ -257,7 +327,7 @@ final class BackupImportTests: XCTestCase {
         // And without a failure it still works afterwards.
         let plan = try await target.importer.plan(for: archive, replacingStartPage: true)
         try await target.importer.perform(plan, from: archive)
-        XCTAssertEqual(try target.workspace.profiles.all().count, 5)
+        XCTAssertEqual(try target.workspace.profiles.all().count, 6)
         let startPage = try JSONDecoder().decode(StartPageSettings.self, from: Data(contentsOf: target.workspace.root.appendingPathComponent(StartPageStore.fileName)))
         XCTAssertEqual(startPage.favorites.map(\.title), ["Mail"])
     }
@@ -402,7 +472,7 @@ final class BackupImportTests: XCTestCase {
         let stranger = UUID()
         let profiles = (path: BackupPath.profiles, data: try profileDocument())
         for path in [
-            BackupPath.history(stranger), BackupPath.inlineSubscription(stranger), BackupPath.script(stranger), BackupPath.scriptValues(stranger, stranger),
+            BackupPath.history(stranger), BackupPath.bookmarks(stranger), BackupPath.inlineSubscription(stranger), BackupPath.script(stranger), BackupPath.scriptValues(stranger, stranger),
             BackupPath.extensionFiles(stranger) + "/manifest.json", BackupPath.extensionData(stranger, stranger) + "/a", BackupPath.websiteData(stranger) + "/a",
             "history/other.json", "website-data/a",
         ] {

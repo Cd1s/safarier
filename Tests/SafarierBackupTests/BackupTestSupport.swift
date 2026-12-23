@@ -116,7 +116,8 @@ struct TestMac {
         var profiles: [Profile]
         var proxies: [ProxySettings]
         var subscriptions: [Subscription]
-        var groups: [BackupGroup]
+        var groups: [ProfileGroup]
+        var sharedBookmarks: [BookmarkNode]
         var extensions: [SafarierExtensionRecord]
         var scripts: [SafarierUserScriptRecord]
         var files: [String: Data]
@@ -125,14 +126,14 @@ struct TestMac {
     func state() throws -> State {
         var files: [String: Data] = [:]
         for (base, name) in [(workspace.root, "workspace"), (websiteData.root, "webkit")] where FileManager.default.fileExists(atPath: base.path) {
-            for file in try FileTree.files(in: base, skipping: { $0 == "locks" || $0.hasSuffix(".lock") }) {
+            for file in try FileTree.files(in: base, skipping: { $0 == "locks" || $0.hasSuffix(".lock") || $0 == "shared.json" }) {
                 let isStore = !file.name.contains("/") && file.name.hasSuffix(".json") && file.name != StartPageStore.fileName && file.name != ImportJournal.fileName
                 if !isStore { files[name + "/" + file.name] = try Data(contentsOf: file.url) }
             }
         }
         return State(
             profiles: try workspace.profiles.all(), proxies: try workspace.proxies.all(), subscriptions: try workspace.subscriptions.all(),
-            groups: try BackupGroup.repository(in: workspace).all(), extensions: try workspace.extensionRecords(),
+            groups: try workspace.profileGroups.all(), sharedBookmarks: try workspace.bookmarks.tree(.shared).nodes, extensions: try workspace.extensionRecords(),
             scripts: try workspace.userScriptRecords(), files: files
         )
     }
@@ -159,6 +160,7 @@ struct FullEnvironment {
     let inline: Subscription
     let nodeProfile: Profile
     let customProfile: Profile
+    let inlineProfile: Profile
     let scriptID: UUID
     let extensionID: UUID
     let groupID: UUID
@@ -180,20 +182,28 @@ struct FullEnvironment {
             try mac.credentials.setPassword("SECRET-password-\(proxy.name)", forKey: proxy.credentialKey)
         }
 
-        let group = BackupGroup(id: UUID(), name: "Shops", colorName: "teal")
-        groupID = group.id
-        try BackupGroup.repository(in: workspace).insert(group)
+        groupID = try workspace.createProfileGroup(name: "Shops", color: .teal).id
 
         profile = Profile(
             name: "Shop", mode: .persistent, proxyID: exit.id, languages: ["ja-JP"], timeZoneIdentifier: "Asia/Tokyo", notes: "SECRET-note",
-            startupTabs: [StartupTab(url: URL(string: "https://example.com/start")!), StartupTab(url: URL(string: "https://example.com/login?key=SECRET-tab")!, isEnabled: false)]
+            startupTabs: [StartupTab(url: URL(string: "https://example.com/start")!), StartupTab(url: URL(string: "https://example.com/login?key=SECRET-tab")!, isEnabled: false)],
+            groupID: groupID, isPinned: true
         )
+        inlineProfile = Profile(name: "Links", mode: .persistent, subscriptionID: inline.id, nodeName: "Osaka")
         temporary = Profile(name: "Temporary", mode: .ephemeral)
         nodeProfile = Profile(name: "Node", mode: .persistent, subscriptionID: remote.id, nodeName: "Tokyo 1")
         customProfile = Profile(name: "Custom", mode: .persistent, customOutboundJSON: """
         {"type": "shadowsocks", "server": "custom.example.com", "server_port": 8388, "method": "aes-128-gcm", "password": "SECRET-custom"}
         """)
-        for profile in [profile, temporary, nodeProfile, customProfile] { try workspace.profiles.insert(profile) }
+        for profile in [profile, temporary, nodeProfile, customProfile, inlineProfile] { try workspace.profiles.insert(profile) }
+
+        let secret = URL(string: "https://user:SECRET-bookmark@example.com/page?token=SECRET-query")!
+        try workspace.bookmarks.edit(.shared) {
+            try $0.insert([BookmarkNode(folder: "Tools", children: [BookmarkNode(title: "Shared", url: URL(string: "https://shared.example.com/")!)]), BookmarkNode(title: "https://SECRET-title", url: secret)])
+        }
+        try workspace.bookmarks.edit(.profile(profile.id)) { try $0.insert([BookmarkNode(folder: "Own", children: [BookmarkNode(title: "Page", url: secret)])]) }
+        // Left over from a time when this environment was not temporary.
+        try workspace.bookmarks.edit(.profile(temporary.id)) { try $0.insert([BookmarkNode(title: "Old", url: secret)]) }
 
         let history = HistoryDocument(version: 1, entries: [BrowsingHistoryEntry(url: URL(string: "https://example.com/SECRET-history")!, title: "Visited", visitedAt: Date(timeIntervalSinceReferenceDate: 1000))],
                                       lastSessionTabURLs: [URL(string: "https://example.com/open")!])

@@ -29,6 +29,8 @@ public struct BackupImportPlan: Sendable {
     public let items: [Item]
     /// The workspace is empty, so this restores it: IDs stay as they were.
     public let isRestore: Bool
+    /// Bookmarks that will be added to the collection all environments share. Those that are there stay.
+    public let newSharedBookmarks: Int
     public let replacesStartPage: Bool
     public let notes: [BackupNote]
 
@@ -48,7 +50,7 @@ public struct BackupImportPlan: Sendable {
 
 public struct BackupImporter: Sendable {
     /// Points at which tests make an import fail.
-    enum Step: CaseIterable { case extract, subscriptions, groups, proxies, scripts, extensions, history, startPage, websiteData, profiles }
+    enum Step: CaseIterable { case extract, subscriptions, groups, proxies, scripts, extensions, history, bookmarks, startPage, websiteData, sharedBookmarks, profiles }
 
     let workspace: SafarierWorkspace
     let credentials: any CredentialStore
@@ -68,7 +70,7 @@ public struct BackupImporter: Sendable {
         let profiles = try workspace.profiles.all()
         let proxies = try workspace.proxies.all()
         let subscriptions = try workspace.subscriptions.all()
-        let groups = try BackupGroup.repository(in: workspace).all()
+        let groups = try workspace.profileGroups.all()
         let extensions = try workspace.extensionRecords()
         let scripts = try workspace.userScriptRecords()
         let isEmpty = profiles.isEmpty && proxies.isEmpty && subscriptions.isEmpty && groups.isEmpty && extensions.isEmpty && scripts.isEmpty
@@ -85,13 +87,16 @@ public struct BackupImporter: Sendable {
         for subscription in archive.subscriptions {
             let nodes = Self.nodes(of: subscription.id, usedIn: archive)
             let existing = subscriptions.first { candidate in
-                let isSame = archive.manifest.isCredentialFree ? candidate.name == subscription.name : !subscription.url.isFileURL && candidate.url == subscription.url
-                return isSame && nodes.isSubset(of: candidate.nodes.map(\.name))
+                return isSame(subscription, candidate, in: archive) && nodes.isSubset(of: candidate.nodes.map(\.name))
             }
             use(existing?.id, for: subscription.id, .subscription, existing?.name ?? subscription.name)
         }
+        // Names of groups are unique, because the command line refers to them by name.
+        func key(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: .caseInsensitive, locale: nil) }
+        var groupIDs = Dictionary(groups.map { (key($0.name), $0.id) }, uniquingKeysWith: { first, _ in first })
         for group in archive.groups {
-            use(groups.first { $0.name.caseInsensitiveCompare(group.name) == .orderedSame }?.id, for: group.id, .group, group.name)
+            use(groupIDs[key(group.name)], for: group.id, .group, group.name)
+            groupIDs[key(group.name)] = ids[group.id]
         }
         // A proxy in front of another one comes first, so the comparison below knows its new ID.
         for proxy in archive.proxies.sorted(by: { ($0.upstream == nil ? 0 : 1) < ($1.upstream == nil ? 0 : 1) }) {
@@ -120,6 +125,10 @@ public struct BackupImporter: Sendable {
             ids[profile.id] = isEmpty && !hasData ? profile.id : UUID()
         }
 
+        // On a copy: this also finds out whether the result would be too large.
+        var shared = try workspace.bookmarks.tree(.shared)
+        let newSharedBookmarks = try archive.sharedBookmarks.isEmpty ? 0 : shared.merge(archive.sharedBookmarks).bookmarks
+
         var notes = archive.manifest.notes.filter { $0.message != nil }
         let hasStartPage = FileManager.default.fileExists(atPath: startPageURL.path)
         let replacesStartPage = archive.startPage != nil && (replacingStartPage || !hasStartPage)
@@ -136,14 +145,14 @@ public struct BackupImporter: Sendable {
                     scripts: archive.scripts.filter { $0.profiles.contains(profile.id) }.map(\.name)
                 )
             },
-            items: items, isRestore: isEmpty, replacesStartPage: replacesStartPage, notes: notes,
+            items: items, isRestore: isEmpty, newSharedBookmarks: newSharedBookmarks, replacesStartPage: replacesStartPage, notes: notes,
             ids: ids, reused: reused, newNames: newNames, fingerprint: try fingerprint()
         )
     }
 
     private func fingerprint() throws -> BackupImportPlan.Fingerprint {
         let others: [[UUID]] = [
-            try workspace.proxies.all().map(\.id), try workspace.subscriptions.all().map(\.id), try BackupGroup.repository(in: workspace).all().map(\.id),
+            try workspace.proxies.all().map(\.id), try workspace.subscriptions.all().map(\.id), try workspace.profileGroups.all().map(\.id),
             try workspace.extensionRecords().map(\.id), try workspace.userScriptRecords().map(\.id),
         ]
         let names = try workspace.profiles.all().map { ($0.id, $0.name) }
@@ -154,6 +163,14 @@ public struct BackupImporter: Sendable {
         let exits = archive.profiles.filter { $0.subscriptionID == subscription }.compactMap(\.nodeName)
         let entries = archive.proxies.filter { $0.upstream?.subscriptionID == subscription }.compactMap { $0.upstream?.nodeName }
         return Set(exits + entries)
+    }
+
+    /// The same address, or the same pasted links. Without credentials there is only the name.
+    private func isSame(_ subscription: Subscription, _ existing: Subscription, in archive: BackupArchive) -> Bool {
+        if archive.manifest.isCredentialFree { return subscription.name == existing.name }
+        guard subscription.url.isFileURL else { return subscription.url == existing.url }
+        guard InlineSubscription.isInline(existing.url, in: workspace.root), let links = try? archive.reader.data(BackupPath.inlineSubscription(subscription.id)) else { return false }
+        return (try? Data(contentsOf: existing.url)) == links
     }
 
     /// The same server with the same login. The name does not matter.
@@ -194,7 +211,9 @@ public struct BackupImporter: Sendable {
             .mapping("name") { _ in .string(plan.newNames[profile.id] ?? profile.name) }
         for key in ["proxyID", "subscriptionID", "groupID"] {
             tree = tree.mapping(key) { value in
-                .string((value.text.flatMap(UUID.init(uuidString:)).flatMap { plan.ids[$0] } ?? UUID()).uuidString)
+                if let id = value.text.flatMap(UUID.init(uuidString:)).flatMap({ plan.ids[$0] }) { return .string(id.uuidString) }
+                // Being in no group is fine. Having no proxy is not what the user asked for.
+                return key == "groupID" ? .null : .string(UUID().uuidString)
             }
         }
         return try tree.decoded(as: Profile.self)
@@ -215,10 +234,10 @@ public struct BackupImporter: Sendable {
         let staging = try StagingFolder(in: workspace)
         defer { staging.remove() }
         let startPage = plan.replacesStartPage ? try ImportJournal.StartPage(url: startPageURL) : nil
-        let journal = ImportJournal(plan: plan, archive: archive, startPage: startPage)
+        var journal = ImportJournal(plan: plan, archive: archive, startPage: startPage)
         try PrivateFile.write(JSONEncoder().encode(journal), to: journalURL)
         do {
-            try await write(plan, archive, staging: staging.url)
+            try await write(plan, archive, staging: staging.url, journal: &journal)
         } catch {
             do {
                 try await rollBack(journal)
@@ -231,7 +250,7 @@ public struct BackupImporter: Sendable {
         try? FileManager.default.removeItem(at: journalURL)
     }
 
-    private func write(_ plan: BackupImportPlan, _ archive: BackupArchive, staging: URL) async throws {
+    private func write(_ plan: BackupImportPlan, _ archive: BackupArchive, staging: URL, journal: inout ImportJournal) async throws {
         try willPerform(.extract)
         try requireSpace(for: archive)
         for path in archive.manifest.entries.map(\.path) where ["extensions/", "extension-data/", "website-data/"].contains(where: path.hasPrefix) {
@@ -257,7 +276,9 @@ public struct BackupImporter: Sendable {
 
         try willPerform(.groups)
         for group in archive.groups where !plan.reused.contains(group.id) {
-            try BackupGroup.repository(in: workspace).insert(BackupGroup(id: plan.id(group.id), name: group.name, colorName: group.colorName))
+            var imported = ProfileGroup(id: plan.id(group.id), name: group.name)
+            imported.colorName = group.colorName
+            try workspace.profileGroups.insert(imported)
         }
 
         try willPerform(.proxies)
@@ -283,6 +304,12 @@ public struct BackupImporter: Sendable {
             try PrivateFile.write(JSONEncoder().encode(history), to: workspace.historyURL(for: plan.id(profile.id)))
         }
 
+        try willPerform(.bookmarks)
+        for profile in archive.profiles {
+            guard let nodes = archive.bookmarks[profile.id], !nodes.isEmpty else { continue }
+            try workspace.bookmarks.edit(.profile(plan.id(profile.id))) { $0 = BookmarkTree(nodes) }
+        }
+
         try willPerform(.startPage)
         if plan.replacesStartPage, let settings = archive.startPage { try PrivateFile.write(JSONEncoder().encode(settings), to: startPageURL) }
 
@@ -298,11 +325,43 @@ public struct BackupImporter: Sendable {
             if FileManager.default.fileExists(atPath: folder.path) { try await websiteData.importWebsiteData(from: folder, for: new) }
         }
 
+        try willPerform(.sharedBookmarks)
+        try mergeSharedBookmarks(archive.sharedBookmarks, journal: &journal)
+
         try willPerform(.profiles)
         try Task.checkCancellation()
         let profiles = try archive.profiles.map { try Self.remapped($0, plan) }
         for profile in profiles { try profile.validate() }
         try workspace.profiles.mutateAll { $0 += profiles }
+    }
+
+    /// The one thing an import adds to that others may be changing right now. The journal gets the IDs of the additions
+    /// before they are saved, so that undoing removes exactly those and keeps what a browser window added since.
+    private func mergeSharedBookmarks(_ nodes: [BookmarkNode], journal: inout ImportJournal) throws {
+        guard !nodes.isEmpty else { return }
+        var updated = journal
+        try workspace.bookmarks.edit(.shared) { tree in
+            let before = Self.ids(in: tree)
+            try tree.merge(nodes)
+            updated.sharedBookmarks = Array(Self.ids(in: tree).subtracting(before))
+            try PrivateFile.write(JSONEncoder().encode(updated), to: journalURL)
+        }
+        journal = updated
+    }
+
+    private static func ids(in tree: BookmarkTree) -> Set<UUID> {
+        var ids = Set<UUID>()
+        tree.forEach { node, _ in ids.insert(node.id) }
+        return ids
+    }
+
+    /// Without `ids`, except for folders in which somebody has put something else.
+    private static func removing(_ ids: Set<UUID>, from nodes: [BookmarkNode]) -> [BookmarkNode] {
+        nodes.compactMap { node in
+            var node = node
+            node.children = removing(ids, from: node.children)
+            return ids.contains(node.id) && node.children.isEmpty ? nil : node
+        }
     }
 
     private func requireSpace(for archive: BackupArchive) throws {
@@ -402,7 +461,7 @@ public struct BackupImporter: Sendable {
             try workspace.subscriptions.mutateAll { $0.removeAll { subscriptions.contains($0.id) } }
         }
         for id in journal.subscriptions { try? FileManager.default.removeItem(at: InlineSubscription.fileURL(for: id, in: workspace.root)) }
-        let groupRepository = BackupGroup.repository(in: workspace)
+        let groupRepository = workspace.profileGroups
         if try groupRepository.all().contains(where: { groups.contains($0.id) }) {
             try groupRepository.mutateAll { $0.removeAll { groups.contains($0.id) } }
         }
@@ -424,6 +483,8 @@ public struct BackupImporter: Sendable {
             workspace.removeRunnerArtifacts(for: profile)
             try await websiteData.removeData(for: profile)
         }
+        let shared = Set(journal.sharedBookmarks ?? [])
+        if !shared.isEmpty { try workspace.bookmarks.edit(.shared) { $0 = BookmarkTree(Self.removing(shared, from: $0.nodes)) } }
         try journal.startPage?.restore(to: startPageURL)
         try FileManager.default.removeItem(at: journalURL)
     }
@@ -456,6 +517,8 @@ struct ImportJournal: Codable {
     var groups: [UUID]
     var scripts: [UUID]
     var extensions: [UUID]
+    /// IDs of the additions, known only when they are made.
+    var sharedBookmarks: [UUID]?
     var startPage: StartPage?
 
     init(plan: BackupImportPlan, archive: BackupArchive, startPage: StartPage?) {

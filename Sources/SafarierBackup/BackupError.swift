@@ -79,7 +79,7 @@ public struct BackupNote: Codable, Equatable, Hashable, Sendable {
         switch code {
         case .credentialsRemoved: return L10n.text("已去掉登录信息、订阅地址和节点：%@。导入后需要重新填写，在那之前使用它们的环境无法联网。", list)
         case .contentLeftOut: return L10n.text("未加密的备份不包含环境备注、浏览历史、扩展和油猴脚本，因为其中可能有登录信息。")
-        case .addressesShortened: return L10n.text("这些启动页签或个人收藏的网址里可能有登录信息，只保留了前面的部分：%@。", list)
+        case .addressesShortened: return L10n.text("这些地方的网址里可能有登录信息，只保留了前面的部分：%@。", list)
         case .passwordsNotIncluded: return L10n.text("备份不包含这些代理的密码，导入后需要重新填写：%@。", list)
         case .extensionDataSkipped: return L10n.text("这些环境正在运行，没有备份它们的扩展数据：%@。", list)
         case .websiteFilesNotFound: return L10n.text("没有找到这些环境的本地存储和 IndexedDB 文件，只备份了 Cookie：%@。", list)

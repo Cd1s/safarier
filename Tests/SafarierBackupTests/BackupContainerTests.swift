@@ -43,7 +43,7 @@ final class BackupContainerTests: XCTestCase {
             let data = try write(passphrase: passphrase)
             XCTAssertEqual(try readAll(passphrase: passphrase), contents.map(\.data))
             XCTAssertEqual(try BackupReader.isEncrypted(file), passphrase != nil)
-            XCTAssertEqual(data.range(of: Data("records/a.json".utf8)) == nil, passphrase != nil, "names are secret as well")
+            XCTAssertEqual(data.range(of: Data("a.json".utf8)) == nil, passphrase != nil, "names are secret as well")
             XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(".") }, [])

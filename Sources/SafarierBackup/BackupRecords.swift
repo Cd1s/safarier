@@ -26,21 +26,6 @@ struct RecordList<Record: Codable>: Codable {
     var records: [Record]
 }
 
-/// The part of `groups.json` a backup needs. The file is shared with the manager, which has more to say about groups.
-struct BackupGroup: ValidatableRecord, Equatable {
-    var id: UUID
-    var name: String
-    var colorName: String?
-
-    func validate() throws {
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.count <= 64 else { throw BackupError.invalidRecord(name) }
-    }
-
-    static func repository(in workspace: SafarierWorkspace) -> RecordRepository<BackupGroup> {
-        RecordRepository(store: JSONDocumentStore<BackupGroup>(fileURL: workspace.root.appendingPathComponent("groups.json"), privateFile: true))
-    }
-}
-
 /// The history file of an environment, as `BrowsingHistoryStore` writes it.
 struct HistoryDocument: Codable {
     var version: Int

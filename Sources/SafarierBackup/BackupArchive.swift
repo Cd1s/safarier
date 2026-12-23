@@ -11,7 +11,9 @@ public final class BackupArchive: @unchecked Sendable {
     let profiles: [Profile]
     let proxies: [ProxySettings]
     let subscriptions: [Subscription]
-    let groups: [BackupGroup]
+    let groups: [ProfileGroup]
+    let sharedBookmarks: [BookmarkNode]
+    let bookmarks: [UUID: [BookmarkNode]]
     let extensions: [BackupExtension]
     let scripts: [BackupScript]
     let startPage: StartPageSettings?
@@ -33,6 +35,10 @@ public final class BackupArchive: @unchecked Sendable {
         proxies = try Self.documents(reader, BackupPath.proxies, &unknown)
         subscriptions = try Self.documents(reader, BackupPath.subscriptions, &unknown)
         groups = try Self.documents(reader, BackupPath.groups, &unknown)
+        sharedBookmarks = try Self.bookmarks(reader, BackupPath.sharedBookmarks, &unknown)
+        var bookmarks: [UUID: [BookmarkNode]] = [:]
+        for profile in profiles where profile.mode == .persistent { bookmarks[profile.id] = try Self.bookmarks(reader, BackupPath.bookmarks(profile.id), &unknown) }
+        self.bookmarks = bookmarks
         extensions = try Self.list(reader, BackupPath.extensions, &unknown)
         scripts = try Self.list(reader, BackupPath.scripts, &unknown)
         startPage = try Self.value(reader, BackupPath.startPage).map { (settings: StartPageSettings) in
@@ -71,6 +77,15 @@ public final class BackupArchive: @unchecked Sendable {
         }
         try addUnknownFields(of: records, in: data, to: &unknown)
         return records
+    }
+
+    /// Only addresses of websites, and within the limits of a collection.
+    private static func bookmarks(_ reader: BackupReader, _ path: String, _ unknown: inout Set<String>) throws -> [BookmarkNode] {
+        let nodes: [BookmarkNode] = try documents(reader, path, &unknown)
+        var tree = BookmarkTree()
+        do { try tree.insert(nodes) } catch { throw BackupError.damaged(path) }
+        // Not `nodes`: an ID that appears twice has been replaced here.
+        return tree.nodes
     }
 
     private static func list<Record: Codable>(_ reader: BackupReader, _ path: String, _ unknown: inout Set<String>) throws -> [Record] {
@@ -124,6 +139,8 @@ public final class BackupArchive: @unchecked Sendable {
             case "history":
                 try require(parts.count == 2 && id(1, ".json").map(persistent.contains) == true)
                 let _: HistoryDocument? = try value(reader, path)
+            case "bookmarks":
+                try require(path == BackupPath.sharedBookmarks || (parts.count == 2 && id(1, ".json").map(persistent.contains) == true))
             case "userscripts":
                 try require(parts.count == 2 && id(1, ".user.js").map(scriptIDs.contains) == true)
             case "userscript-values":

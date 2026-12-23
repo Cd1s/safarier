@@ -182,6 +182,7 @@ enum BackupText {
         var lines = plan.items.map { item in
             item.isReused ? L10n.text("%@「%@」：使用已有的", title(item.kind), item.name) : L10n.text("%@「%@」：新建", title(item.kind), item.name)
         }
+        if plan.newSharedBookmarks > 0 { lines.append(L10n.text("共享书签：新增 %lld 个，保留已有的", plan.newSharedBookmarks)) }
         if plan.replacesStartPage { lines.append(L10n.text("起始页设置：使用备份里的")) }
         return lines.map(plain)
     }

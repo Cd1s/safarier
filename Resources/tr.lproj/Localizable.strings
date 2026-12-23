@@ -1190,7 +1190,9 @@
 "导入失败，部分已写入的内容还没有清理，下次启动 Safarier 时会再次清理：%@" = "İçe aktarma başarısız oldu ve yazılanların bir bölümü henüz kaldırılamadı. Safarier bir sonraki açılışta yeniden dener: %@";
 "已去掉登录信息、订阅地址和节点：%@。导入后需要重新填写，在那之前使用它们的环境无法联网。" = "Giriş bilgileri, abonelik adresleri ve düğümler çıkarıldı: %@. İçe aktardıktan sonra yeniden ekleyin; o zamana kadar bunları kullanan ortamlar bağlanamaz.";
 "未加密的备份不包含环境备注、浏览历史、扩展和油猴脚本，因为其中可能有登录信息。" = "Şifresiz yedek notları, geçmişi, uzantıları ve betikleri içermez; çünkü bunlarda giriş bilgileri olabilir.";
-"这些启动页签或个人收藏的网址里可能有登录信息，只保留了前面的部分：%@。" = "Giriş bilgisi içerebilecek başlangıç sekmesi veya favori adresleri kısaltıldı: %@.";
+"这些地方的网址里可能有登录信息，只保留了前面的部分：%@。" = "Giriş bilgisi içerebilecek adresler şuralarda kısaltıldı: %@.";
+"共享书签：新增 %lld 个，保留已有的" = "Paylaşılan yer imleri: %lld yeni; mevcut olanlar kalır";
+"共享书签" = "Paylaşılan Yer İmleri";
 "备份不包含这些代理的密码，导入后需要重新填写：%@。" = "Yedek şu proxy'lerin parolalarını içermez. İçe aktardıktan sonra yeniden girin: %@.";
 "这些环境正在运行，没有备份它们的扩展数据：%@。" = "Şu ortamlar çalıştığı için uzantı verileri yedeklenmedi: %@.";
 "没有找到这些环境的本地存储和 IndexedDB 文件，只备份了 Cookie：%@。" = "Şu ortamlar için yerel depolama veya IndexedDB dosyası bulunamadı. Yalnızca çerezler yedeklendi: %@.";

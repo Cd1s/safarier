@@ -9,6 +9,14 @@ on:
     branches: [main, "claude/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      filter:
+        description: "Run only matching tests (regular expression for swift test --filter). Leave empty for the full suite."
+        required: false
+        default: ""
+
+# A focused run proves only the tests it ran, so its name says so. Pushes and pull requests always run everything.
+run-name: ${{ inputs.filter && format('Partial CI ({0})', inputs.filter) || '' }}
 
 permissions:
   contents: read
@@ -24,7 +32,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The helper only changes with its build script. release.yml never uses this cache: it always builds from source.
+      - name: Restore bundled sing-box
+        id: sing-box
+        uses: actions/cache@v6
+        with:
+          path: out/sing-box
+          key: sing-box-arm64-go1.26-${{ hashFiles('scripts/build-singbox.sh') }}
+
       - uses: actions/setup-go@v6
+        if: steps.sing-box.outputs.cache-hit != 'true'
         with:
           go-version: "1.26.x"
           cache: false
@@ -34,14 +51,13 @@ jobs:
           sw_vers
           xcodebuild -version
           swift --version
-          go version
 
       - name: Build bundled sing-box
+        if: steps.sing-box.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SINGBOX_ARCHS=arm64 scripts/build-singbox.sh
-          out/sing-box/sing-box-arm64 version
 
       - name: Build
         run: swift build --build-tests
@@ -49,6 +65,17 @@ jobs:
       # Canvas 噪声检测要求未开噪声时两次渲染逐像素一致，只在实体 Mac 的 GPU 上成立；
       # 运行器是虚拟机（半虚拟化显卡），两次渲染本身就不一致，所以只在这里跳过这一项，发版前仍在实体机上跑。
       - name: Test
+        env:
+          TEST_FILTER: ${{ inputs.filter }}
         run: |
-          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test --skip-build \
-            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise'
+          out/sing-box/sing-box-arm64 version
+          args=(--skip-build --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise')
+          if [ -n "$TEST_FILTER" ]; then args+=(--filter "$TEST_FILTER"); fi
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}"
+
+      # A Swift trap ends the whole test process with only "unexpected signal code 5" in the log.
+      - name: Crash backtraces
+        if: failure()
+        run: |
+          sleep 10  # ReportCrash writes the report a few seconds after the process dies
+          python3 scripts/ci-crash-summary.py

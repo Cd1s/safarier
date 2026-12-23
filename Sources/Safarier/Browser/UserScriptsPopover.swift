@@ -256,7 +256,8 @@ final class UserScriptsPopoverController: NSViewController {
             let extHeader = makeSectionHeader(L10n.text("已安装扩展（%lld）", extensions.count))
             listStack.addArrangedSubview(extHeader)
             for ext in extensions {
-                let isEnabled = ext.enabledProfileIDs.contains(profileID)
+                // Off until the user has confirmed the permissions it asks for now.
+                let isEnabled = session.workspace.isExtensionEnabled(ext, for: profileID)
                 let loadState = session.extensionRuntime?.states[ext.id]
                 let row = makeExtensionRow(ext, isEnabled: isEnabled, loadState: loadState)
                 listStack.addArrangedSubview(row)

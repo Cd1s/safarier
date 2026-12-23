@@ -1074,6 +1074,9 @@
 "缺少 --profile PROFILE_ID" = "--profile PROFILE_ID eksik";
 "已在「%@」启用扩展 %@。扩展数据只保存在这个环境里。" = "“%@” profilinde %@ genişletmesi etkinleştirildi. Genişletme verileri yalnızca bu profilde saklanır.";
 "已在「%@」停用扩展 %@" = "“%@” profilinde %@ genişletmesi devre dışı bırakıldı";
+"已在运行中的「%@」生效，已打开的网页刷新后更新。" = "Çalışan “%@” profiline uygulandı. Açık sayfaları yenileyin.";
+"「%@」正在运行但没有同步，重新启动这个环境后生效：%@" = "“%@” çalışıyor ancak değişikliği uygulamadı. Profil yeniden başlatıldıktan sonra geçerli olur: %@";
+"油猴脚本和扩展默认关闭，按环境分别启用；扩展启用前会列出它申请的权限，数据和后台请求只属于这个环境。运行中的环境会自动同步，刷新网页即可生效。" = "Betikler ve genişletmeler varsayılan olarak kapalıdır ve profil bazında etkinleştirilir. Bir genişletme etkinleştirilmeden önce istediği izinler listelenir; verileri ve arka plan istekleri yalnızca bu profile aittir. Çalışan profiller otomatik eşitlenir; sayfaları yenileyin.";
 "已在这个环境启用「%@」，重新启动这个环境后生效。" = "“%@” bu profilde etkinleştirildi. Profil yeniden başlatıldıktan sonra geçerli olur.";
 "这个环境正在运行，重新启动后生效。" = "Bu profil çalışıyor; değişiklik yeniden başlatıldıktan sonra geçerli olur.";
 "没有载入的扩展" = "Yüklü genişletme yok";
@@ -1161,8 +1164,6 @@
 "当前没有已安装油猴脚本。" = "Kurulu kullanıcı betiği yok.";
 "无法读取油猴脚本列表：%@" = "Kullanıcı betiği listesi okunamadı: %@";
 "Safarier 油猴脚本" = "Safarier Kullanıcı Betikleri";
-"已为环境「%@」启用扩展 %@" = "“%@” profilinde %@ genişletmesi etkinleştirildi";
-"已为环境「%@」停用扩展 %@" = "“%@” profilinde %@ genişletmesi devre dışı bırakıldı";
 "已安装油猴脚本 %@ %@（%@）" = "%@ %@ kullanıcı betiği kuruldu (%@)";
 "已全局启用油猴脚本 %@" = "%@ kullanıcı betiği tüm profillerde etkinleştirildi";
 "已关闭油猴脚本 %@ 的全局启用" = "%@ kullanıcı betiğinin tüm profillerde etkin olması kapatıldı";
@@ -1203,8 +1204,6 @@
 "扩展与油猴脚本" = "Genişletmeler ve Kullanıcı Betikleri";
 "还没有安装油猴脚本。可导入 .user.js 文件并按环境独立启停。" = "Henüz kullanıcı betiği kurulmadı. Bir .user.js dosyası içe aktarıp her profilde ayrı ayrı açıp kapatabilirsiniz.";
 "导入油猴脚本…" = "Kullanıcı Betiği İçe Aktar…";
-"导入扩展…" = "Genişletme İçe Aktar…";
-"油猴脚本默认关闭，仅在已启用的环境中生效；运行中的环境切换开关后会自动热重载，刷新网页即可生效。扩展变更在下次启动环境时生效。" = "Kullanıcı betikleri varsayılan olarak kapalıdır ve yalnızca etkinleştirildikleri profillerde çalışır. Çalışan bir profilde anahtarı değiştirince betikler otomatik olarak yeniden yüklenir; uygulamak için sayfayı yenileyin. Genişletme değişiklikleri profilin bir sonraki açılışında geçerli olur.";
 "为当前环境停用此脚本" = "Bu betiği bu profilde devre dışı bırak";
 "为当前环境启用此脚本" = "Bu betiği bu profilde etkinleştir";
 "取消全局启用" = "Tüm Profillerde Etkin Olmasını Kapat";
@@ -1214,11 +1213,9 @@
 "扩展 MV%lld" = "Genişletme MV%lld";
 "当前环境已启用" = "Bu profilde etkin";
 "当前环境未启用" = "Bu profilde devre dışı";
-"卸载扩展" = "Genişletmeyi Kaldır";
 "油猴脚本加载失败" = "Kullanıcı Betiği Yüklenemedi";
 "更新油猴脚本状态失败" = "Kullanıcı Betiği Durumu Güncellenemedi";
 "删除油猴脚本失败" = "Kullanıcı Betiği Silinemedi";
-"扩展加载失败" = "Genişletme Yüklenemedi";
 "更新扩展状态失败" = "Genişletme Durumu Güncellenemedi";
 "删除扩展失败" = "Genişletme Silinemedi";
 "当前页匹配 %lld（待刷新）" = "Bu sayfayla eşleşen: %lld (yenileme gerekli)";
@@ -1237,10 +1234,6 @@
 "请求匹配网站范围：%@" = "İstenen eşleşme kalıpları: %@";
 "--all 和 --profile 不能同时使用" = "--all ve --profile birlikte kullanılamaz";
 "--lines 必须是 1 到 2000 之间的整数" = "--lines 1 ile 2000 arasında bir tam sayı olmalıdır";
-"允许无痕访问" = "Özel dolaşmada izinli";
-"禁止在临时无痕环境运行" = "Geçici Profillerde Çalışmasına İzin Verme";
-"允许在临时无痕环境运行" = "Geçici Profillerde Çalışmasına İzin Ver";
-"更多扩展操作" = "Diğer genişletme işlemleri";
 "已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "%lld kullanıcı betiği ve genişletme çalışırken yeniden yüklendi ve sayfa yenilendi.";
 "搜索环境、账号或备注" = "Profil, hesap veya not ara";
 "没有与「%@」匹配的环境" = "“%@” ile eşleşen profil yok";

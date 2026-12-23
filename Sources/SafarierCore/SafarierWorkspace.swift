@@ -41,33 +41,44 @@ public struct SafarierWorkspace: Sendable {
     public func importExtension(from source: URL, replaceExisting: Bool = false) throws -> SafarierExtensionRecord {
         let resourceRoot = try Self.extensionResourceRoot(source)
         let manifest = try ExtensionManifestInfo(resourceRoot: resourceRoot)
-        let records = try extensionRecords()
-        if let existing = records.first(where: { isSameExtension($0, as: manifest.name, rawName: manifest.rawName, version: manifest.version) }) {
-            guard replaceExisting else { throw WorkspaceError.extensionAlreadyInstalled(manifest.name) }
-            let destination = extensionsDirectory.appendingPathComponent(existing.id.uuidString, isDirectory: true)
-            let staging = extensionsDirectory.appendingPathComponent(".\(existing.id.uuidString).staging", isDirectory: true)
-            try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
-            try? FileManager.default.removeItem(at: staging)
-            try FileManager.default.copyItem(at: resourceRoot, to: staging)
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: staging, to: destination)
-            try sanitizeExtensionManifest(for: existing)
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
+        func isInstalled(_ record: SafarierExtensionRecord) -> Bool {
+            isSameExtension(record, as: manifest.name, rawName: manifest.rawName, version: manifest.version)
+        }
+        try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
+        if replaceExisting, let existing = try extensionRecords().first(where: isInstalled) {
+            try replaceFiles(of: existing, with: resourceRoot)
             return existing
         }
         let id = UUID()
         let destination = extensionsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: resourceRoot, to: destination)
         let record = SafarierExtensionRecord(id: id, name: manifest.name, version: manifest.version, manifestVersion: manifest.manifestVersion)
         do {
             try sanitizeExtensionManifest(for: record)
-            try extensionRepository.insert(record)
+            // Checked under the store's lock: the manager, the CLI and every Runner can install at the same time.
+            try extensionRepository.insert(record) { records in
+                if records.contains(where: isInstalled) { throw WorkspaceError.extensionAlreadyInstalled(manifest.name) }
+            }
         } catch {
             try? FileManager.default.removeItem(at: destination)
             throw error
         }
         return record
+    }
+
+    /// Swaps in a new copy of an installed extension. The copy is cleaned before it takes the installed folder's place,
+    /// so a running environment never loads the original manifest. Environments where the new copy asks for other
+    /// permissions than the user confirmed stay off until they are confirmed again (see `isExtensionEnabled`).
+    private func replaceFiles(of record: SafarierExtensionRecord, with resourceRoot: URL) throws {
+        let destination = extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true)
+        let staging = extensionsDirectory.appendingPathComponent(".\(record.id.uuidString).staging", isDirectory: true)
+        try? FileManager.default.removeItem(at: staging)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try FileManager.default.copyItem(at: resourceRoot, to: staging)
+        try sanitizeManifest(in: staging)
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: staging, to: destination)
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
     }
 
     /// 本机 App 里的这个 Safari 扩展是否已经安装过（同名同版本，和安装时的查重规则一致）。
@@ -90,19 +101,6 @@ public struct SafarierWorkspace: Sendable {
         try mutateExtension(id) { record in
             record.enabledProfileIDs.insert(profileID)
             record.consents[profileID.uuidString] = summary.fingerprint
-        }
-    }
-
-    /// Compatibility overload used by the manager and CLI: enabling an extension records
-    /// the current manifest permissions as the user's consent.
-    public func enableExtension(_ id: UUID, for profileID: UUID) throws {
-        let record = try extensionRecord(matching: id.uuidString)
-        try enableExtension(id, for: profileID, consentedTo: try extensionPermissions(for: record))
-    }
-
-    public func setExtensionPrivateBrowsing(_ id: UUID, allowed: Bool) throws {
-        try mutateExtension(id) { record in
-            record.allowInPrivateBrowsing = allowed
         }
     }
 
@@ -181,23 +179,28 @@ public struct SafarierWorkspace: Sendable {
     /// 去掉会绕开环境隔离的 manifest 项（幂等，只改 Safarier 自己的副本）：
     /// `devtools_page` 在网页检查器里用检查器自己的数据存储和进程池加载，不走环境的代理和 Cookie。
     public func sanitizeExtensionManifest(for record: SafarierExtensionRecord) throws {
-        // 只改受管副本：安装目录或 manifest 若是指向别处的链接（早期版本按链接复制），拒绝而不是改写用户的源文件。
-        let managed = extensionsDirectory.resolvingSymlinksInPath().appendingPathComponent(record.id.uuidString, isDirectory: true).path + "/"
-        guard extensionManifestURL(for: record).resolvingSymlinksInPath().path.hasPrefix(managed) else {
-            throw WorkspaceError.extensionSourceNotFound(extensionManifestURL(for: record).path)
-        }
-        var manifest = try extensionManifest(for: record)
-        guard manifest.removeValue(forKey: "devtools_page") != nil else { return }
-        let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes])
-        try data.write(to: extensionManifestURL(for: record), options: .atomic)
+        try sanitizeManifest(in: extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true))
     }
 
-    private func extensionManifestURL(for record: SafarierExtensionRecord) -> URL {
-        extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true).appendingPathComponent("manifest.json")
+    private func sanitizeManifest(in folder: URL) throws {
+        let url = folder.appendingPathComponent("manifest.json")
+        // 只改受管副本：安装目录或 manifest 若是指向别处的链接（早期版本按链接复制），拒绝而不是改写用户的源文件。
+        let managed = extensionsDirectory.resolvingSymlinksInPath().appendingPathComponent(folder.lastPathComponent, isDirectory: true).path + "/"
+        guard url.resolvingSymlinksInPath().path.hasPrefix(managed) else {
+            throw WorkspaceError.extensionSourceNotFound(url.path)
+        }
+        var manifest = try Self.manifest(at: url)
+        guard manifest.removeValue(forKey: "devtools_page") != nil else { return }
+        let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes])
+        try data.write(to: url, options: .atomic)
     }
 
     private func extensionManifest(for record: SafarierExtensionRecord) throws -> [String: Any] {
-        guard let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: extensionManifestURL(for: record))) as? [String: Any] else {
+        try Self.manifest(at: extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true).appendingPathComponent("manifest.json"))
+    }
+
+    private static func manifest(at url: URL) throws -> [String: Any] {
+        guard let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
             throw WorkspaceError.invalidExtensionManifest
         }
         return manifest
@@ -386,7 +389,9 @@ public struct ExtensionPermissionSummary: Equatable, Sendable {
     /// 用户确认的内容：API 权限和网站。可选权限运行时另行询问，不在其中。
     public var fingerprint: String {
         // JSON 数组编码：条目里含逗号等分隔符也不会和别的集合撞成同一个指纹。
-        let canonical: [String: [String]] = ["hosts": hosts.sorted(), "permissions": permissions.sorted()]
+        // `shown` marks consents given after the permissions were listed: 1.7.0 recorded the same fingerprint without
+        // showing anything, so those do not match and the extension stays off until the user confirms it.
+        let canonical: [String: [String]] = ["hosts": hosts.sorted(), "permissions": permissions.sorted(), "shown": ["1"]]
         let data = (try? JSONSerialization.data(withJSONObject: canonical, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
@@ -416,17 +421,14 @@ public struct SafarierExtensionRecord: Codable, Equatable, Identifiable, Sendabl
     /// 每个环境里用户确认过的权限（环境 ID → `ExtensionPermissionSummary.fingerprint`）。
     /// 早期版本只记 `enabledProfileIDs`、从没让用户确认权限，这些记录在重新确认前不生效。
     public var consents: [String: String]
-    /// Whether this extension may access private/ephemeral profile data.
-    public var allowInPrivateBrowsing: Bool
 
-    public init(id: UUID = UUID(), name: String, version: String, manifestVersion: Double, enabledProfileIDs: Set<UUID> = [], consents: [String: String] = [:], allowInPrivateBrowsing: Bool = false) {
+    public init(id: UUID = UUID(), name: String, version: String, manifestVersion: Double, enabledProfileIDs: Set<UUID> = [], consents: [String: String] = [:]) {
         self.id = id
         self.name = name
         self.version = version
         self.manifestVersion = manifestVersion
         self.enabledProfileIDs = enabledProfileIDs
         self.consents = consents
-        self.allowInPrivateBrowsing = allowInPrivateBrowsing
     }
 
     public init(from decoder: Decoder) throws {
@@ -437,12 +439,7 @@ public struct SafarierExtensionRecord: Codable, Equatable, Identifiable, Sendabl
         manifestVersion = try container.decode(Double.self, forKey: .manifestVersion)
         enabledProfileIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .enabledProfileIDs) ?? []
         consents = try container.decodeIfPresent([String: String].self, forKey: .consents) ?? [:]
-        allowInPrivateBrowsing = try container.decodeIfPresent(Bool.self, forKey: .allowInPrivateBrowsing) ?? false
     }
 
     public func validate() throws {}
-
-    private enum CodingKeys: String, CodingKey {
-        case id, name, version, manifestVersion, enabledProfileIDs, consents, allowInPrivateBrowsing
-    }
 }

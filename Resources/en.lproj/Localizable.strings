@@ -1059,6 +1059,9 @@
 "删除扩展…" = "Delete Extension…";
 "删除扩展「%@」？" = "Delete Extension “%@”?";
 "会从所有环境移除这个扩展。它在各环境里保存的数据，会在环境下次启动时清除。" = "The extension is removed from all profiles. The data it saved in each profile is deleted the next time that profile starts.";
+"已在运行中的「%@」生效，已打开的网页刷新后更新。" = "Applied to “%@”, which is running. Refresh open pages to update them.";
+"「%@」正在运行但没有同步，重新启动这个环境后生效：%@" = "“%@” is running but did not apply the change. It takes effect after the profile restarts: %@";
+"油猴脚本和扩展默认关闭，按环境分别启用；扩展启用前会列出它申请的权限，数据和后台请求只属于这个环境。运行中的环境会自动同步，刷新网页即可生效。" = "Userscripts and extensions are off by default and enabled per profile. Before an extension is enabled, the permissions it requests are listed; its data and background requests belong to this profile only. Running profiles sync automatically; refresh pages to apply.";
 "允许「%@」打开「%@」吗？" = "Allow “%@” to open “%@”?";
 "要在「%@」中打开此链接吗？" = "Open this link in “%@”?";
 "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。" = "This will use “%@” to open the external app “%@”. External apps don't use this environment's proxy, time zone, or language, and don't share its cookies or logins.";
@@ -1075,8 +1078,6 @@
 "当前没有已安装油猴脚本。" = "No userscripts installed.";
 "无法读取油猴脚本列表：%@" = "Unable to read userscripts: %@";
 "Safarier 油猴脚本" = "Safarier Userscripts";
-"已为环境「%@」启用扩展 %@" = "Profile \"%@\": enabled extension %@";
-"已为环境「%@」停用扩展 %@" = "Profile \"%@\": disabled extension %@";
 "已安装油猴脚本 %@ %@（%@）" = "Installed userscript %@ %@ (%@)";
 "已全局启用油猴脚本 %@" = "Enabled userscript %@ globally";
 "已关闭油猴脚本 %@ 的全局启用" = "Disabled global userscript %@";
@@ -1158,8 +1159,6 @@
 "扩展与油猴脚本" = "Extensions & Userscripts";
 "还没有安装油猴脚本。可导入 .user.js 文件并按环境独立启停。" = "No userscripts installed. Import a .user.js file and toggle it per profile.";
 "导入油猴脚本…" = "Import Userscript…";
-"导入扩展…" = "Import Extension…";
-"油猴脚本默认关闭，仅在已启用的环境中生效；运行中的环境切换开关后会自动热重载，刷新网页即可生效。扩展变更在下次启动环境时生效。" = "Userscripts are off by default and only run in enabled profiles. Toggling a script hot-reloads running profiles; refresh the page to apply. Extension changes take effect on next launch.";
 "为当前环境停用此脚本" = "Disable this script for this profile";
 "为当前环境启用此脚本" = "Enable this script for this profile";
 "取消全局启用" = "Disable Globally";
@@ -1169,11 +1168,9 @@
 "扩展 MV%lld" = "Extension MV%lld";
 "当前环境已启用" = "Enabled for this profile";
 "当前环境未启用" = "Disabled for this profile";
-"卸载扩展" = "Uninstall Extension";
 "油猴脚本加载失败" = "Failed to Load Userscript";
 "更新油猴脚本状态失败" = "Failed to Update Userscript";
 "删除油猴脚本失败" = "Failed to Remove Userscript";
-"扩展加载失败" = "Failed to Load Extension";
 "更新扩展状态失败" = "Failed to Update Extension";
 "删除扩展失败" = "Failed to Remove Extension";
 "当前页匹配 %lld（待刷新）" = "%lld matched (refresh needed)";
@@ -1188,17 +1185,12 @@
 
 "扩展「%@」请求额外权限" = "Extension “%@” Requests Additional Permissions";
 "拒绝" = "Deny";
-"扩展" = "Extensions";
 "请求 API 权限：%@" = "Requested API permissions: %@";
 "请求访问网站：%@" = "Requested website access: %@";
 "指定网址" = "Specified URLs";
 "请求匹配网站范围：%@" = "Requested match patterns: %@";
 "--all 和 --profile 不能同时使用" = "--all and --profile cannot be used together";
 "--lines 必须是 1 到 2000 之间的整数" = "--lines must be an integer between 1 and 2000";
-"允许无痕访问" = "Private browsing allowed";
-"禁止在临时无痕环境运行" = "Disallow in Ephemeral/Private Profiles";
-"允许在临时无痕环境运行" = "Allow in Ephemeral/Private Profiles";
-"更多扩展操作" = "More extension actions";
 "已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and extensions, and refreshed the page.";
 "搜索环境、账号或备注" = "Search profiles, accounts, or notes";
 "没有与「%@」匹配的环境" = "No profiles match “%@”";

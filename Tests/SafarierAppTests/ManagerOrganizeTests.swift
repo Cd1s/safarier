@@ -447,8 +447,8 @@ final class ManagerOrganizeTests: XCTestCase {
     func testBulkActionsTakeBookmarksIntoAccount() async throws {
         let a = try insert("a", mode: .persistent), b = try insert("b", mode: .persistent), c = try insert("c")
         let store = workspace.bookmarks
-        let site = BookmarkNode(title: "Site", url: try XCTUnwrap(URL(string: "https://site.example/")))
-        for profile in [a, b] { try store.edit(.profile(profile.id)) { try $0.insert([site.copied()]) } }
+        let site = try XCTUnwrap(URL(string: "https://site.example/"))
+        for profile in [a, b] { try store.edit(.profile(profile.id)) { try $0.insert([BookmarkNode(title: "Site", url: site)]) } }
         let model = makeModel()
         XCTAssertNil(model.bookmarksNote(deleting: [c]))
         XCTAssertTrue(model.bookmarksNote(deleting: [a])?.contains("这个环境自己的 1 个书签") == true)

@@ -22,18 +22,17 @@ public final class ManagerLock {
     }
 
     /// 已被其它图形管理器进程持有时抛 `ManagerLockError.alreadyRunning`。
+    /// Processes of an older version that only look at the lock are waited for.
     public static func acquire(in directory: URL) throws -> ManagerLock {
+        try acquire(in: directory, whileWaiting: {})
+    }
+
+    static func acquire(in directory: URL, whileWaiting: () -> Void) throws -> ManagerLock {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = lockURL(in: directory)
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ManagerLockError.cannotOpen(url.path, errno) }
-        // Browsers of an older version take the lock for an instant to look at it. A manager that starts in that instant
-        // would think another one is running and exit, so only a lock that stays taken counts.
-        var code = flock(fd, LOCK_EX | LOCK_NB) == 0 ? 0 : errno
-        for _ in 0..<5 where code == EWOULDBLOCK {
-            usleep(10_000)
-            code = flock(fd, LOCK_EX | LOCK_NB) == 0 ? 0 : errno
-        }
+        let code = LockFile.lock(fd, isPassing: { false }, whileWaiting: whileWaiting)
         guard code == 0 else {
             close(fd)
             if code == EWOULDBLOCK {

@@ -239,9 +239,9 @@ final class BookmarkManagerWindowController: NSObject, NSWindowDelegate, NSOutli
         do { try action() } catch { show(error) }
     }
 
-    private func show(_ error: Error) {
+    private func show(_ error: Error, title: String = L10n.text("无法修改书签")) {
         let alert = NSAlert()
-        alert.messageText = L10n.text("无法修改书签")
+        alert.messageText = title
         alert.informativeText = DisplayText.describe(error)
         guard window.isVisible, window.attachedSheet == nil else {
             FileHandle.standardError.write(Data("[bookmarks] \(DisplayText.describe(error))\n".utf8))
@@ -376,11 +376,7 @@ final class BookmarkManagerWindowController: NSObject, NSWindowDelegate, NSOutli
             guard let self else { return }
             switch result {
             case .success(let file): self.confirmImport(file, name: url.lastPathComponent)
-            case .failure(let error):
-                let alert = NSAlert()
-                alert.messageText = L10n.text("无法导入「%@」", url.lastPathComponent)
-                alert.informativeText = DisplayText.describe(error)
-                alert.beginSheetModal(for: self.window)
+            case .failure(let error): self.show(error, title: L10n.text("无法导入「%@」", url.lastPathComponent))
             }
         }
     }

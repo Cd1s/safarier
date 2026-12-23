@@ -44,13 +44,9 @@ public enum InlineSubscription {
         }
         guard !result.nodes.isEmpty else { throw InlineSubscriptionError.noNodes }
 
-        let manager = FileManager.default
-        let directory = directory(in: root)
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try PrivateFile.createDirectory(at: directory(in: root))
         let url = fileURL(for: id, in: root)
-        guard manager.createFile(atPath: url.path, contents: Data((text + "\n").utf8), attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
-        }
+        try PrivateFile.write(Data((text + "\n").utf8), to: url)
         return (url, result)
     }
 

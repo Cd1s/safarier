@@ -10,7 +10,12 @@ public struct SafarierWorkspace: Sendable {
     }
 
     public static func `default`() throws -> SafarierWorkspace {
-        SafarierWorkspace(root: try FileManager.safarierSupportDirectory())
+        let root = try FileManager.safarierSupportDirectory()
+        // Closing the folder also protects files that older versions left readable for other accounts. A folder that the
+        // user named in SAFARIER_HOME may hold other things; its mode is theirs.
+        let isOverridden = ProcessInfo.processInfo.environment["SAFARIER_HOME"]?.isEmpty == false
+        try PrivateFile.createDirectory(at: root, closing: !isOverridden)
+        return SafarierWorkspace(root: root)
     }
 
     public var profiles: ProfileRepository { .profiles(in: root) }

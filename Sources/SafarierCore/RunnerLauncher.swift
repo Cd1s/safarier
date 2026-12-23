@@ -40,15 +40,8 @@ public struct FoundationProcessSpawner: ProcessSpawning {
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         if let logURL {
-            try FileManager.default.createDirectory(
-                at: logURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            if !FileManager.default.fileExists(atPath: logURL.path) {
-                FileManager.default.createFile(atPath: logURL.path, contents: nil)
-            }
-            let handle = try FileHandle(forWritingTo: logURL)
-            try handle.seekToEnd()
+            try PrivateFile.createDirectory(at: logURL.deletingLastPathComponent(), closing: false)
+            let handle = try PrivateFile.openForAppending(logURL)
             process.standardOutput = handle
             process.standardError = handle
         }

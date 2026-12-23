@@ -296,8 +296,9 @@ public final class SingboxProcessManager: @unchecked Sendable {
 
         let config = try configuration()
         let configURL = configurationFileURL(for: profileID)
-        try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true)
-        try Self.writePrivate(config, to: configURL)
+        try PrivateFile.createDirectory(at: stateDirectory)
+        // 配置里有节点密码，只给自己读写。
+        try PrivateFile.write(config, to: configURL)
 
         let process = Process()
         process.executableURL = executable
@@ -316,7 +317,7 @@ public final class SingboxProcessManager: @unchecked Sendable {
             try process.run()
             if let identity = Self.processIdentity(of: process.processIdentifier) {
                 let record = ProcessRecord(pid: process.processIdentifier, identity: identity, configurationPath: configURL.standardizedFileURL.path)
-                try Self.writePrivate(JSONEncoder().encode(record), to: pidFileURL(for: profileID))
+                try PrivateFile.write(JSONEncoder().encode(record), to: pidFileURL(for: profileID))
             } else if process.isRunning {
                 throw SingboxProcessError.processIdentityUnavailable(process.processIdentifier)
             }
@@ -468,14 +469,6 @@ public final class SingboxProcessManager: @unchecked Sendable {
     private static func removeStateFiles(for profileID: UUID, in directory: URL) {
         try? FileManager.default.removeItem(at: configurationFileURL(for: profileID, in: directory))
         try? FileManager.default.removeItem(at: pidFileURL(for: profileID, in: directory))
-    }
-
-    /// 配置里有节点密码，只给自己读写。
-    private static func writePrivate(_ data: Data, to url: URL) throws {
-        try? FileManager.default.removeItem(at: url)
-        guard FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
-        }
     }
 
     deinit {

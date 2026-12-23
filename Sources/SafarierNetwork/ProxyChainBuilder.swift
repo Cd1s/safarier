@@ -92,7 +92,7 @@ public extension ProxyConnectionTester {
         start: @escaping @Sendable (SingboxProcessManager, UUID) throws -> Int32
     ) async throws -> ProxyConnectionResult {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("safarier-chain-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try PrivateFile.createDirectory(at: directory)
         let manager = SingboxProcessManager(executableURL: executableURL, stateDirectory: directory)
         defer {
             manager.stopAll()

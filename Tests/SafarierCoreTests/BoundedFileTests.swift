@@ -53,6 +53,40 @@ final class BoundedFileTests: XCTestCase {
         }
     }
 
+    /// The source folder changes after it was checked and before it is copied.
+    func testRecordAndPermissionsDescribeTheInstalledCopy() throws {
+        let workspace = SafarierWorkspace(root: root.appendingPathComponent("store"))
+        let manifest = source.appendingPathComponent("manifest.json")
+        func importChanging(replaceExisting: Bool = false, _ change: @escaping () throws -> Void) throws -> SafarierExtensionRecord {
+            try workspace.importExtension(from: source, replaceExisting: replaceExisting) { from, to in
+                try change()
+                try FileManager.default.copyItem(at: from, to: to)
+            }
+        }
+        let changed = #"{"manifest_version":2,"name":"Changed","version":"9","devtools_page":"d.html","permissions":["cookies"]}"#
+        let record = try importChanging { try Data(changed.utf8).write(to: manifest) }
+        XCTAssertEqual(record.name, "Changed")
+        XCTAssertEqual(record.version, "9")
+        XCTAssertEqual(record.manifestVersion, 2)
+        XCTAssertEqual(try workspace.extensionRecords(), [record])
+        XCTAssertEqual(try workspace.extensionPermissions(for: record).permissions, ["cookies"])
+        let installed = try String(contentsOf: workspace.extensionsDirectory.appendingPathComponent("\(record.id.uuidString)/manifest.json"), encoding: .utf8)
+        XCTAssertFalse(installed.contains("devtools_page"))
+
+        // Replacing must match the installed extension by the copy, too: this one turned into another extension.
+        let other = try importChanging(replaceExisting: true) {
+            try Data(#"{"manifest_version":3,"name":"Other","version":"1"}"#.utf8).write(to: manifest)
+        }
+        XCTAssertNotEqual(other.id, record.id)
+        XCTAssertEqual(try workspace.extensionPermissions(for: record).permissions, ["cookies"], "the first extension keeps its files")
+
+        XCTAssertThrowsError(try importChanging { try self.link("sub/late", to: "/etc/hosts") }) {
+            XCTAssertEqual($0 as? FileImportError, .linkLeavesFolder("sub/late"))
+        }
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: workspace.extensionsDirectory.path)),
+                       [record.id.uuidString, other.id.uuidString], "a refused import leaves nothing behind")
+    }
+
     func testExtensionWithPipeOrTooMuchContentIsRefused() throws {
         XCTAssertThrowsError(try BoundedFile.checkTree(source, maximumItems: 1)) { XCTAssertEqual($0 as? FileImportError, .tooLarge(megabytes: 512)) }
         try Data(count: 2 << 20).write(to: source.appendingPathComponent("big"))

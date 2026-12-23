@@ -44,22 +44,31 @@ public struct SafarierWorkspace: Sendable {
     /// The copied resource is addressed by a generated ID; the source path is never persisted.
     @discardableResult
     public func importExtension(from source: URL, replaceExisting: Bool = false) throws -> SafarierExtensionRecord {
+        try importExtension(from: source, replaceExisting: replaceExisting) { try FileManager.default.copyItem(at: $0, to: $1) }
+    }
+
+    /// The source can change at any time, so everything that is recorded or trusted comes from the finished copy.
+    func importExtension(from source: URL, replaceExisting: Bool, copy: (URL, URL) throws -> Void) throws -> SafarierExtensionRecord {
         let resourceRoot = try Self.extensionResourceRoot(source)
-        let manifest = try ExtensionManifestInfo(resourceRoot: resourceRoot)
+        try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
+        let id = UUID()
+        let staging = extensionsDirectory.appendingPathComponent(".\(id.uuidString).staging", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try copy(resourceRoot, staging)
+        try BoundedFile.checkTree(staging)
+        try sanitizeManifest(in: staging)
+        let manifest = try ExtensionManifestInfo(resourceRoot: staging)
         func isInstalled(_ record: SafarierExtensionRecord) -> Bool {
             isSameExtension(record, as: manifest.name, rawName: manifest.rawName, version: manifest.version)
         }
-        try FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
         if replaceExisting, let existing = try extensionRecords().first(where: isInstalled) {
-            try replaceFiles(of: existing, with: resourceRoot)
+            try replaceFiles(of: existing, with: staging)
             return existing
         }
-        let id = UUID()
         let destination = extensionsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-        try FileManager.default.copyItem(at: resourceRoot, to: destination)
+        try FileManager.default.moveItem(at: staging, to: destination)
         let record = SafarierExtensionRecord(id: id, name: manifest.name, version: manifest.version, manifestVersion: manifest.manifestVersion)
         do {
-            try sanitizeExtensionManifest(for: record)
             // Checked under the store's lock: the manager, the CLI and every Runner can install at the same time.
             try extensionRepository.insert(record) { records in
                 if records.contains(where: isInstalled) { throw WorkspaceError.extensionAlreadyInstalled(manifest.name) }
@@ -71,16 +80,11 @@ public struct SafarierWorkspace: Sendable {
         return record
     }
 
-    /// Swaps in a new copy of an installed extension. The copy is cleaned before it takes the installed folder's place,
-    /// so a running environment never loads the original manifest. Environments where the new copy asks for other
+    /// Swaps in a new copy of an installed extension. The copy has been cleaned before it takes the installed folder's
+    /// place, so a running environment never loads the original manifest. Environments where the new copy asks for other
     /// permissions than the user confirmed stay off until they are confirmed again (see `isExtensionEnabled`).
-    private func replaceFiles(of record: SafarierExtensionRecord, with resourceRoot: URL) throws {
+    private func replaceFiles(of record: SafarierExtensionRecord, with staging: URL) throws {
         let destination = extensionsDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true)
-        let staging = extensionsDirectory.appendingPathComponent(".\(record.id.uuidString).staging", isDirectory: true)
-        try? FileManager.default.removeItem(at: staging)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        try FileManager.default.copyItem(at: resourceRoot, to: staging)
-        try sanitizeManifest(in: staging)
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: staging, to: destination)
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)

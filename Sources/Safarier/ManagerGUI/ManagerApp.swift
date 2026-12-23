@@ -58,11 +58,11 @@ enum ManagerGUI {
     /// 在释放锁后执行重启启动；若启动失败则尝试重新拿回单实例锁。
     static func withLockReleasedForRelaunch(
         workspace: SafarierWorkspace?,
-        launch: () throws -> Void
-    ) rethrows {
+        launch: () async throws -> Void
+    ) async rethrows {
         releaseManagerLock()
         do {
-            try launch()
+            try await launch()
         } catch {
             if let workspace { _ = acquireManagerLock(for: workspace) }
             throw error

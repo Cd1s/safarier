@@ -507,6 +507,7 @@
 "更新包里没有 Safarier.app" = "Güncelleme paketi Safarier.app içermiyor.";
 "更新包里有不该出现的内容（%@），已放弃安装" = "Güncelleme paketinde olmaması gereken bir öğe var (%@); kurulum iptal edildi.";
 "更新包里的 App 不是 Safarier，已放弃安装" = "Güncelleme paketindeki uygulama Safarier değil; kurulum iptal edildi.";
+"更新没有完成，原来的版本也没能放回原处。它现在在 %@，请把它改名为 Safarier.app" = "Güncelleme tamamlanamadı ve önceki sürüm yerine geri konamadı. Şu anda burada: %@. Adını Safarier.app olarak değiştirin.";
 "更新包里的版本是 %@，不是发布的 %@，已放弃安装" = "Güncelleme paketi %@ sürümünü içeriyor, yayımlanan sürüm ise %@; kurulum iptal edildi.";
 "更新包的版本 %@ 不高于已安装的 %@，已放弃安装" = "Paketteki %@ sürümü yüklü olan %@ sürümünden yeni değil; kurulum iptal edildi.";
 "新版本需要 macOS %@ 或更高版本，已保留当前版本" = "Yeni sürüm macOS %@ veya üstünü gerektiriyor. Geçerli sürüm korundu.";
@@ -514,6 +515,9 @@
 "没有权限写入 %@，无法更新。请把 Safarier.app 移到「应用程序」文件夹，或手动下载安装" = "Güncellenemiyor: %@ konumuna yazma izni yok. Safarier.app'i Uygulamalar klasörüne taşıyın veya güncellemeyi elle yükleyin.";
 "还有 %lld 个环境正在运行。请先关闭它们的浏览器窗口再更新" = "Çalışan ortam sayısı: %lld. Güncellemeden önce tarayıcı pencerelerini kapatın.";
 "更新失败" = "Güncelleme Başarısız";
+"显示完整地址" = "Tam Adresi Göster";
+"隐藏完整地址" = "Tam Adresi Gizle";
+"拷贝完整地址" = "Tam Adresi Kopyala";
 "更早" = "Daha Eski";
 "最小化" = "Simge Durumuna Küçült";
 "服务器" = "Sunucu";

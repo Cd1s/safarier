@@ -142,12 +142,16 @@ enum AboutAndUpdateController {
             runningEnvironments: { runningEnvironmentCount(appURL: target) }
         )
         try await installer.install(release, zip: zipAsset, onProgress: onProgress) { app in
-            let relaunch = Process()
-            relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
-            relaunch.arguments = ["-c", "(sleep 0.5; /usr/bin/open -n \"$1\") >/dev/null 2>&1 &", "sh", app.path]
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.activates = true
+            if let home = ProcessInfo.processInfo.environment["SAFARIER_HOME"], !home.isEmpty {
+                configuration.environment = ["SAFARIER_HOME": home]
+            }
             // 先释放单实例锁再启动新版，避免新版启动时撞到旧进程持有的 manager.lock。
-            try ManagerGUI.withLockReleasedForRelaunch(workspace: ManagerApp.workspace) {
-                try relaunch.run()
+            try await ManagerGUI.withLockReleasedForRelaunch(workspace: ManagerApp.workspace) {
+                // Returns once macOS has started the process, and throws when it could not.
+                _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
             }
         }
         NSApp.terminate(nil)

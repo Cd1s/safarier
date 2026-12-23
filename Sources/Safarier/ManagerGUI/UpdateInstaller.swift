@@ -3,7 +3,7 @@ import Foundation
 import SafarierCore
 
 /// Downloads, checks and installs one release. Every step that can refuse runs before the installed app is touched,
-/// and the old app stays on disk until the new one has been handed to `relaunch`.
+/// and the old app stays on disk until `relaunch` has seen the new one start.
 @MainActor
 struct UpdateInstaller {
     enum InstallError: LocalizedError, Equatable {
@@ -21,6 +21,7 @@ struct UpdateInstaller {
         case translocated
         case locationNotWritable(String)
         case environmentsRunning(Int)
+        case previousVersionMoved(String)
 
         var errorDescription: String? {
             switch self {
@@ -37,6 +38,7 @@ struct UpdateInstaller {
             case .systemTooOld(let version): return L10n.text("新版本需要 macOS %@ 或更高版本，已保留当前版本", version)
             case .translocated: return L10n.text("Safarier 正在从系统的临时位置运行，无法更新。请退出后把 Safarier.app 移到「应用程序」文件夹再打开")
             case .locationNotWritable(let path): return L10n.text("没有权限写入 %@，无法更新。请把 Safarier.app 移到「应用程序」文件夹，或手动下载安装", path)
+            case .previousVersionMoved(let path): return L10n.text("更新没有完成，原来的版本也没能放回原处。它现在在 %@，请把它改名为 Safarier.app", path)
             case .environmentsRunning(let count): return L10n.text("还有 %lld 个环境正在运行。请先关闭它们的浏览器窗口再更新", count)
             }
         }
@@ -60,7 +62,7 @@ struct UpdateInstaller {
         _ release: ReleaseInfo,
         zip: ReleaseAsset,
         onProgress: ((String) -> Void)? = nil,
-        relaunch: (URL) throws -> Void
+        relaunch: (URL) async throws -> Void
     ) async throws {
         try checkTarget()
         guard let checksum = release.sha256Asset(for: zip) else { throw InstallError.checksumMissing }
@@ -87,7 +89,7 @@ struct UpdateInstaller {
         onProgress?(L10n.text("正在替换并重启…"))
         // The download takes a while: an environment may have been started since the first check.
         try checkTarget()
-        try replaceTarget(with: newApp, relaunch: relaunch)
+        try await replaceTarget(with: newApp, relaunch: relaunch)
     }
 
     // MARK: - Checks
@@ -162,11 +164,12 @@ struct UpdateInstaller {
 
     // MARK: - Replacing
 
-    private func replaceTarget(with newApp: URL, relaunch: (URL) throws -> Void) throws {
+    private func replaceTarget(with newApp: URL, relaunch: (URL) async throws -> Void) async throws {
         let files = FileManager.default
         let folder = target.deletingLastPathComponent()
-        for name in (try? files.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix(Self.stagedPrefix) {
-            try? files.removeItem(at: folder.appendingPathComponent(name))
+        for name in (try? files.contentsOfDirectory(atPath: folder.path)) ?? [] {
+            let item = folder.appendingPathComponent(name)
+            if Self.isStagedName(name), (try? Self.fileType(item.path)) == .typeDirectory { try? files.removeItem(at: item) }
         }
         let staged = folder.appendingPathComponent("\(Self.stagedPrefix)\(UUID().uuidString).app", isDirectory: true)
         do {
@@ -178,17 +181,41 @@ struct UpdateInstaller {
         }
         // `staged` holds the old version from here on.
         do {
-            try relaunch(target)
+            try await relaunch(target)
         } catch {
-            // Delete the new version only if the old one is really back in place.
-            try swap(staged, target)
+            do {
+                try swap(staged, target)
+            } catch let failure as InstallError {
+                throw failure
+            } catch {
+                throw InstallError.previousVersionMoved(keepPrevious(staged).path)
+            }
+            // Only now is the new version at `staged`.
             try? files.removeItem(at: staged)
             throw error
         }
         try? files.removeItem(at: staged)
     }
 
-    /// Swaps two directories. On failure both are where they were.
+    /// Gives an old version that could not be put back a name that the clean-up of a later update does not match.
+    private func keepPrevious(_ staged: URL) -> URL {
+        let kept = Self.previousURL(in: staged.deletingLastPathComponent())
+        do { try FileManager.default.moveItem(at: staged, to: kept) } catch { return staged }
+        return kept
+    }
+
+    /// Exactly the names this installer creates.
+    static func isStagedName(_ name: String) -> Bool {
+        guard name.hasPrefix(stagedPrefix), name.hasSuffix(".app") else { return false }
+        let id = String(name.dropFirst(stagedPrefix.count).dropLast(4))
+        return UUID(uuidString: id)?.uuidString == id
+    }
+
+    private nonisolated static func previousURL(in folder: URL) -> URL {
+        folder.appendingPathComponent(".Safarier-previous-\(UUID().uuidString).app", isDirectory: true)
+    }
+
+    /// Swaps two directories. On failure both are where they were, or the error says where the second one is.
     nonisolated static func swapDirectories(_ first: URL, _ second: URL) throws {
         if renamex_np(first.path, second.path, UInt32(RENAME_SWAP)) == 0 { return }
         let code = errno
@@ -197,17 +224,23 @@ struct UpdateInstaller {
         try swapByMoving(first, second)
     }
 
-    nonisolated static func swapByMoving(_ first: URL, _ second: URL) throws {
-        let files = FileManager.default
-        let parked = second.deletingLastPathComponent().appendingPathComponent(".Safarier-previous-\(UUID().uuidString).app", isDirectory: true)
-        try files.moveItem(at: second, to: parked)
+    nonisolated static func swapByMoving(
+        _ first: URL, _ second: URL, move: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
+    ) throws {
+        let parked = previousURL(in: second.deletingLastPathComponent())
+        try move(second, parked)
         do {
-            try files.moveItem(at: first, to: second)
+            try move(first, second)
+            do {
+                try move(parked, first)
+            } catch {
+                try move(second, first)
+                throw error
+            }
         } catch {
-            try files.moveItem(at: parked, to: second)
+            do { try move(parked, second) } catch { throw InstallError.previousVersionMoved(parked.path) }
             throw error
         }
-        try files.moveItem(at: parked, to: first)
     }
 
     // MARK: - Helpers

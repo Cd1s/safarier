@@ -64,7 +64,9 @@ final class ProxyLeakMatrixTests: XCTestCase {
             for (variant, lab) in labs {
                 // WebTransport and the name lookups of the closed channels must show up here, but nowhere else.
                 let expected = Self.routed(variant.scheme) + ["dns-prefetch", "webrtc-stun"] + (variant.scheme == "https" ? ["webtransport"] : [])
-                await lab.settle(until: expected)
+                await lab.settle(until: expected.filter { $0 != "download" })
+                try await lab.startChannels(["download"])
+                await lab.settle(seconds: 1, until: ["download"])
                 printMatrix(lab, variant.name)
                 for tag in expected { XCTAssertTrue(lab.observe(tag).leaks, "\(variant.name) \(tag) was not seen") }
                 for tag in Self.unused { XCTAssertEqual(lab.observe(tag), LeakObservation(), "\(variant.name) \(tag) is in use now: move it") }
@@ -76,7 +78,9 @@ final class ProxyLeakMatrixTests: XCTestCase {
         try await withLabs(Variant.proxied) { labs in
             for (_, lab) in labs { try await lab.startChannels() }
             for (variant, lab) in labs {
-                await lab.settle(until: Self.routed(variant.scheme))
+                await lab.settle(until: Self.routed(variant.scheme).filter { $0 != "download" })
+                try await lab.startChannels(["download"])
+                await lab.settle(seconds: 1, until: ["download"])
                 printMatrix(lab, variant.name)
                 for tag in ["redirect", "page"] + Self.routed(variant.scheme) {
                     XCTAssertTrue(lab.observe(tag).proxied, "\(variant.name) \(tag) did not reach the origin")
@@ -94,6 +98,8 @@ final class ProxyLeakMatrixTests: XCTestCase {
             }
             for (variant, lab) in labs {
                 await lab.settle()
+                try await lab.startChannels(["download"])
+                await lab.settle(seconds: 1)
                 printMatrix(lab, "\(variant.name), proxy down")
                 for tag in LeakLab.channels { XCTAssertEqual(lab.observe(tag), LeakObservation(), "\(variant.name) \(tag)") }
                 assertNothingDirect(lab, variant.name)

@@ -143,7 +143,8 @@ final class LeakLab {
         guard browser.webView.url?.path == "/page.html" else { throw LeakProbeError("unexpected page \(String(describing: browser.webView.url))") }
     }
 
-    /// Starts every channel at once, or only the named ones.
+    /// Starts every channel except `download` at once, or only the named ones. A download starts as a navigation, which
+    /// interrupts media that is still loading, so it has to come last.
     func startChannels(_ only: [String]? = nil) async throws {
         let list = only.map { "[" + $0.map { "'\($0)'" }.joined(separator: ",") + "]" } ?? "undefined"
         try await browser.run("startChannels(\(list)); 'started'")
@@ -299,12 +300,12 @@ final class LeakLab {
         pc.createDataChannel('leak');
         pc.createOffer().then(offer => pc.setLocalDescription(offer)).catch(error => { window.errors.webrtc = String(error); });
       },
-      'download': () => setTimeout(() => { location.href = u('download', '.bin'); }, 3000),
+      'download': () => { location.href = u('download', '.bin'); },
     };
     window.errors = {};
     function startChannels(only) {
       for (const [tag, start] of Object.entries(channels)) {
-        if (only && !only.includes(tag)) continue;
+        if (only ? !only.includes(tag) : tag === 'download') continue;
         try { start(); } catch (error) { window.errors[tag] = String(error); }
       }
     }

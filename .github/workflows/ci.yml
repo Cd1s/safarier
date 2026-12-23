@@ -14,22 +14,32 @@ on:
         description: "Run only matching tests (regular expression for swift test --filter). Leave empty for the full suite."
         required: false
         default: ""
+      os:
+        description: "Runner image. The image named xcode-27 runs macOS 27."
+        type: choice
+        options: [macos-26, macos-15, xcode-27]
+        default: macos-26
 
 # A focused run proves only the tests it ran, so its name says so. Pushes and pull requests always run everything.
-run-name: ${{ inputs.filter && format('Partial CI ({0})', inputs.filter) || '' }}
+# A run on another system than usual says so too.
+run-name: >-
+  ${{ inputs.filter && inputs.os != 'macos-26' && format('Partial CI ({0}) on {1}', inputs.filter, inputs.os)
+  || inputs.filter && format('Partial CI ({0})', inputs.filter)
+  || inputs.os && inputs.os != 'macos-26' && format('Full CI on {0}', inputs.os)
+  || '' }}
 
 permissions:
   contents: read
 
-# A newer run replaces the older one for the same branch and filter; different filters can run side by side.
+# A newer run replaces the older one for the same branch, system and filter; different ones can run side by side.
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.filter }}
+  group: ci-${{ github.ref }}-${{ inputs.os || 'macos-26' }}-${{ inputs.filter }}
   cancel-in-progress: true
 
 jobs:
   test:
     name: test (${{ matrix.part }})
-    runs-on: macos-26
+    runs-on: ${{ inputs.os || 'macos-26' }}
     timeout-minutes: 40
     # Three independent parts at the same time, so a crash in one does not hide the others. `rest` is defined by what the
     # other two leave out: a new suite or test target always runs without touching this file.
@@ -56,6 +66,11 @@ jobs:
         with:
           go-version: "1.26.x"
           cache: false
+
+      # The app is released from Xcode 26, but this image selects Xcode 16 by default. Test on the old system what we ship.
+      - name: Select the newest Xcode
+        if: inputs.os == 'macos-15'
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
 
       - name: Toolchain
         run: |

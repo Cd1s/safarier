@@ -27,14 +27,22 @@ public final class ManagerLock {
         let url = lockURL(in: directory)
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ManagerLockError.cannotOpen(url.path, errno) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            let code = errno
+        // Browsers of an older version take the lock for an instant to look at it. A manager that starts in that instant
+        // would think another one is running and exit, so only a lock that stays taken counts.
+        var code = flock(fd, LOCK_EX | LOCK_NB) == 0 ? 0 : errno
+        for _ in 0..<5 where code == EWOULDBLOCK {
+            usleep(10_000)
+            code = flock(fd, LOCK_EX | LOCK_NB) == 0 ? 0 : errno
+        }
+        guard code == 0 else {
             close(fd)
             if code == EWOULDBLOCK {
                 throw ManagerLockError.alreadyRunning(pid: readPID(at: url))
             }
             throw ManagerLockError.cannotLock(url.path, code)
         }
+        // Left by an earlier manager; process IDs are reused.
+        try? FileManager.default.removeItem(at: readyURL(in: directory))
         let pid = "\(getpid())\n"
         _ = ftruncate(fd, 0)
         _ = pid.withCString { write(fd, $0, strlen($0)) }
@@ -43,21 +51,34 @@ public final class ManagerLock {
 
     /// 只检查不加锁，供浏览器进程或测试判断图形管理器是否在运行。
     public static func isHeld(in directory: URL) -> Bool {
-        let url = lockURL(in: directory)
-        let fd = open(url.path, O_RDONLY | O_CLOEXEC)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-        if flock(fd, LOCK_SH | LOCK_NB) == 0 {
-            flock(fd, LOCK_UN)
-            return false
-        }
-        return errno == EWOULDBLOCK
+        LockFile.isHeld(at: lockURL(in: directory))
     }
 
     /// 持有者写进锁文件的 pid；没被持有（或持有者还没写完）时返回 nil。
     public static func holderPID(in directory: URL) -> Int32? {
         guard isHeld(in: directory) else { return nil }
         return readPID(at: lockURL(in: directory))
+    }
+
+    /// The process that acquired the lock most recently, whether or not it still holds it.
+    public static func lastOwnerPID(in directory: URL) -> Int32? {
+        readPID(at: lockURL(in: directory))
+    }
+
+    private static func readyURL(in directory: URL) -> URL {
+        directory.appendingPathComponent("manager.ready")
+    }
+
+    /// Says that this manager has finished starting: it has its interface and listens for requests. Holding the lock
+    /// does not say that, because it is taken first. A file of its own, since other versions read the lock file.
+    public func markReady() {
+        try? Data("\(getpid())\n".utf8).write(to: Self.readyURL(in: fileURL.deletingLastPathComponent()), options: .atomic)
+    }
+
+    /// The manager that owns the lock and has finished starting. May have exited since; never touches the lock.
+    public static func readyPID(in directory: URL) -> Int32? {
+        guard let pid = readPID(at: readyURL(in: directory)), pid == lastOwnerPID(in: directory) else { return nil }
+        return pid
     }
 
     public func release() {
@@ -83,6 +104,10 @@ public enum ManagerLockError: Error, Equatable {
 /// 通知 `object` 绑定规范化的工作目录路径，使 `SAFARIER_HOME` 隔离环境与单元测试不会误唤醒正式管理器。
 public enum ManagerWakeup: Sendable {
     public static let notificationName = Notification.Name("sh.safarier.manager.reopen")
+    /// Asks the manager for its quick switcher instead of the main window.
+    public static let quickSwitcherNotificationName = Notification.Name("sh.safarier.manager.quick-switcher")
+    /// The process that gets the focus back when the quick switcher is dismissed.
+    public static let requesterKey = "requester"
 
     public static func workspaceScope(for root: URL) -> String {
         root.resolvingSymlinksInPath().standardizedFileURL.path

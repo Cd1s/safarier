@@ -229,7 +229,7 @@ public struct SafarierWorkspace: Sendable {
     }
 
     public func isRunning(_ profileID: UUID) -> Bool {
-        ProfileLock.isHeld(profileID: profileID, in: locksDirectory)
+        ProfileLock.isHeldByRunner(profileID: profileID, in: locksDirectory)
     }
 
     /// 正在运行的 Runner 的 pid（从锁文件读）。

@@ -1106,10 +1106,7 @@
 "已启用「%@」并热重载，刷新网页后生效。" = "Enabled “%@” and hot-reloaded. Refresh the page to apply.";
 "已停用「%@」并热重载，刷新网页后生效。" = "Disabled “%@” and hot-reloaded. Refresh the page to apply.";
 "更新油猴脚本状态失败：%@" = "Failed to update userscript state: %@";
-"扩展「%@」加载失败：%@" = "Extension “%@” failed to load: %@";
-"已启用并加载扩展「%@」。" = "Enabled and loaded extension “%@”.";
 "已停用扩展「%@」。" = "Disabled extension “%@”.";
-"已启用扩展「%@」，重启环境后生效。" = "Enabled extension “%@”. Restart the profile to apply.";
 "已停用扩展「%@」，重启环境后生效。" = "Disabled extension “%@”. Restart the profile to apply.";
 "更新扩展状态失败：%@" = "Failed to update extension state: %@";
 "已热重载 %lld 个油猴脚本并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and refreshed the page.";
@@ -1144,7 +1141,6 @@
 "当前页匹配 %lld" = "%lld matched";
 "已启用待重载" = "Reload needed";
 "运行时已加载（配置已停用）" = "Loaded (disabled in config)";
-"正在加载扩展「%@」…" = "Loading extension “%@”…";
 "扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。" = "Disabled extension “%@” in config, but runtime unload failed: %@ (restart profile to apply).";
 
 "扩展「%@」请求额外权限" = "Extension “%@” Requests Additional Permissions";
@@ -1163,9 +1159,6 @@
 "已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and extensions, and refreshed the page.";
 "搜索环境、账号或备注" = "Search profiles, accounts, or notes";
 "没有匹配的环境" = "No matching profiles";
-"在当前环境启用「%@」？" = "Enable “%@” in this profile?";
-"扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。" = "The extension will receive the permissions declared in its manifest. You can disable it later in the Userscripts & Extensions panel.";
-"已安装并启用扩展：%@" = "Installed and enabled extension: %@";
 "已原地更新油猴脚本 %@（%@ → %@，%@）" = "Updated userscript %@ (%@ → %@, %@)";
 "已原地更新油猴脚本 %@ %@（%@）" = "Updated userscript %@ %@ (%@)";
 "此次原地更新影响 %lld 个已启用环境：%@" = "This in-place update affects %lld enabled profiles: %@";

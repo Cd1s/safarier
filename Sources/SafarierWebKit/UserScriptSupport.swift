@@ -75,7 +75,8 @@ public final class UserScriptRuntime: NSObject {
     public let userContentController: WKUserContentController
     public private(set) var loadedScripts: [SafarierUserScriptRecord] = []
     public private(set) var generation: UInt64 = 0
-    public var onOpenTab: (@MainActor (URL, Bool) -> Void)?
+    /// Address to open, whether to switch to it, and the address of the page the script runs in.
+    public var onOpenTab: (@MainActor (URL, Bool, URL) -> Void)?
 
     private let valueStore: UserScriptValueStore
     private let urlSession: URLSession
@@ -344,7 +345,7 @@ public final class UserScriptRuntime: NSObject {
             }
             let active = payload["active"] as? Bool ?? true
             log("openInTab [\(scriptName)]: \(rawURL) (active=\(active))")
-            onOpenTab?(url, active)
+            onOpenTab?(url, active, frameURL)
             replyHandler(["ok": true], nil)
 
         case "notification":

@@ -606,7 +606,10 @@ final class SafariBehaviorTests: XCTestCase {
         let controller = session.openWindow(url: nil)
         let html = "<!doctype html><!-- original --><p id=x>before</p><script>document.getElementById('x').textContent='after'</script>"
         controller.webView.loadHTMLString(html, baseURL: URL(string: "https://example.invalid/source"))
-        spin(1.5)
+        // Until the page has loaded WebKit reports an empty main resource, and a busy machine needs more than a fixed pause.
+        let deadline = Date().addingTimeInterval(20)
+        while controller.webView.isLoading || controller.webView.url?.path != "/source", Date() < deadline { spin(0.05) }
+        XCTAssertFalse(controller.webView.isLoading, "the page did not finish loading")
         let fetched = expectation(description: "source")
         var source: String?
         var dom: String?

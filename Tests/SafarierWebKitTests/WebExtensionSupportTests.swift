@@ -846,6 +846,43 @@ final class WebExtensionSupportTests: XCTestCase {
         gate.open()
     }
 
+    /// Off and on again while the background script is still starting, then off once more: the first load's wait ends
+    /// before the second load creates its own, so the second wait is still there to be ended. If the first load dropped
+    /// it, the last unload could not end it and the second load would hold the operation lock for good.
+    func testReloadWhileBackgroundStartsKeepsItsOwnWait() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let profile = Profile(name: "waits", mode: .ephemeral)
+        let record = try install(#"{"manifest_version":3,"name":"Waits","version":"1","background":{"service_worker":"background.js"}}"#,
+                                 enabledFor: [profile.id], files: ["background.js": "void 0;"])
+        let runtime = makeRuntime(profile)
+        let gates = [Gate(), Gate()]        // neither background ever reports back
+        var starts = 0
+        runtime.loadBackgroundContent = { _ in
+            starts += 1
+            if starts <= gates.count { await gates[starts - 1].wait() }
+            return nil
+        }
+        var settled: [Int] = []
+        let first = Task { _ = await runtime.load(record); settled.append(1) }
+        await gates[0].reached()
+        runtime.unload(record)
+        let second = Task { _ = await runtime.load(record); settled.append(2) }
+        await gates[1].reached()
+        XCTAssertEqual(settled, [1], "the first load is over before the second one starts its background")
+        XCTAssertEqual(runtime.states[record.id], .pending)
+
+        runtime.unload(record)
+        for _ in 0..<100 where settled.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(settled, [1, 2], "the second load did not settle")
+        XCTAssertTrue(runtime.controller.extensionContexts.isEmpty)
+        guard settled.count == 2 else { return }
+        // The lock is free: the next load, whose background does start, goes through.
+        let state = await runtime.load(record)
+        XCTAssertEqual(state, .loaded)
+        gates.forEach { $0.open() }
+        _ = await (first.value, second.value)
+    }
+
     /// A permission allowed while the environment runs ends with it, and never reaches another environment.
     func testOptionalPermissionsEndWithTheLaunchAndStayInTheEnvironment() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }

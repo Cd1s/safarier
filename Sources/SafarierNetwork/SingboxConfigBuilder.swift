@@ -246,7 +246,8 @@ public struct SingboxConfigBuilder: Sendable {
                 let pluginName = parts[0].trimmingCharacters(in: .whitespaces)
                 if !pluginName.isEmpty {
                     result["plugin"] = .string(pluginName == "simple-obfs" ? "obfs-local" : pluginName)
-                    if parts.count > 1, !parts[1].isEmpty { result["plugin_opts"] = .string(parts[1]) }
+                    let options = parts.count > 1 ? OutboundPolicy.safePluginOptions(parts[1]) : ""
+                    if !options.isEmpty { result["plugin_opts"] = .string(options) }
                 }
             }
             if node.parameters["uot"].map({ ["1", "true"].contains($0.lowercased()) }) == true {

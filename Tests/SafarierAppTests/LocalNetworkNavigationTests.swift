@@ -315,7 +315,9 @@ final class LocalNetworkNavigationTests: XCTestCase {
         defer { slow.stop() }
         let tab = publicPage(in: try makeSession())
         tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed")))
-        XCTAssertTrue(spin { slow.accepted > 0 }, "the typed local address is being loaded")
+        // A connection alone is not enough: WebKit opens it before it asks for a decision, and a page that navigates then
+        // cancels the user's load.
+        XCTAssertTrue(spin { slow.paths == ["/typed"] }, "the typed local address is being loaded: \(slow.paths)")
         _ = evaluate("location.href = '\(base)/sneak'; 1", in: tab.webView)
         XCTAssertTrue(spin { tab.webView.url?.path == "/landing" && !tab.webView.isLoading }, "\(slow.paths) \(String(describing: tab.webView.url))")
         XCTAssertEqual(slow.paths, ["/typed", "/landing"])

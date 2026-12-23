@@ -372,9 +372,11 @@ extension ManagerCLI {
         try workspace.copyExtensionEnablement(from: source.id, to: copy.id)
         afterCloneLinksWritten?()
         do {
+            try workspace.bookmarks.copyBookmarks(from: source, to: copy)
             try workspace.profiles.insert(copy)
         } catch {
             try? workspace.forgetExtensions(for: copy.id)
+            workspace.bookmarks.removeBookmarks(of: copy.id)
             throw error
         }
         print(copy.id.uuidString)

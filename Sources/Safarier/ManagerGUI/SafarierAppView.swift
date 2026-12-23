@@ -190,9 +190,12 @@ struct SafarierAppView: View {
     private func confirmationMessage(_ confirmation: ManagerModel.Confirmation) -> some View {
         switch confirmation {
         case .deleteProfile(let profile):
-            return Text(L10n.text(profile.mode == .persistent
+            let text = L10n.text(profile.mode == .persistent
                 ? "环境配置会被删除。网站数据（Cookie、登录状态、缓存）可以一起清除，也可以留在磁盘上。"
-                : "临时环境没有保存在磁盘上的网站数据。"))
+                : "临时环境没有保存在磁盘上的网站数据。")
+            let bookmarks = (try? model.workspace.bookmarks.tree(.profile(profile.id)))?.bookmarks.count ?? 0
+            guard bookmarks > 0 else { return Text(text) }
+            return Text(text + "\n" + L10n.text("这个环境自己的 %lld 个书签也会删除。要保留的话，先在「书签」窗口里把它们移到所有环境共享的书签。", bookmarks))
         case .purgeProfile:
             return Text("会删除这个环境的 Cookie、登录状态、本地存储和缓存，环境配置保留。此操作不能撤销。")
         case .deleteSubscription:

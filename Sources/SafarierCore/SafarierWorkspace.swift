@@ -298,7 +298,7 @@ public struct SafarierWorkspace: Sendable {
         historyDirectory.appendingPathComponent("\(profileID.uuidString).json")
     }
 
-    /// 删除环境之后清掉它留下的文件：Runner 日志、锁文件、Agent socket、sing-box 的配置（含节点凭据）和 pid、浏览历史。
+    /// 删除环境之后清掉它留下的文件：Runner 日志、锁文件、Agent socket、sing-box 的配置（含节点凭据）和 pid、浏览历史、它自己的书签。
     /// 只在环境没在运行时调用。
     public func removeRunnerArtifacts(for profileID: UUID) {
         let id = profileID.uuidString
@@ -315,6 +315,7 @@ public struct SafarierWorkspace: Sendable {
         ] {
             try? FileManager.default.removeItem(at: url)
         }
+        bookmarks.removeBookmarks(of: profileID)
     }
 
     /// 显式网址覆盖本次启动列表；否则按顺序打开启用项，探针只取第一项。

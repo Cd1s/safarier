@@ -58,6 +58,7 @@ Runtime data lives in `~/Library/Application Support/Safarier/`. Set `SAFARIER_H
 | `profiles.json`, `proxies.json`, `subscriptions.json` | Metadata. Standalone proxy passwords are in Keychain; custom outbounds and subscription nodes may contain credentials. `profiles.json` and `proxies.json` use `0600` permissions. |
 | `groups.json`, `organization.json` | Groups of environments (name and color), and a copy of which environment is in which group. The assignment itself is `groupID` in `profiles.json`; the copy restores it after an older version, which does not know the field, has saved that file. |
 | `subscriptions-inline/<ID>.txt` | Node links pasted directly as a subscription (`0600`) |
+| `bookmarks/shared.json`, `bookmarks/<PROFILE_ID>.json` | Bookmarks, shared and per environment (`0600`) |
 | `logs/<PROFILE_ID>.log` | Runner log: `[capability]`, `[spi]`, `[geo]`, `[load-error]` lines |
 | `locks/`, `sing-box/` | Per-environment lock files, and `sing-box` configs / pids while running |
 | `import-journal.json`, `.backup-*` | Only during a backup or import. The journal names what an import adds, so the next start can undo one that was cut off. |

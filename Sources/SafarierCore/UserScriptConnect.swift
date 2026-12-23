@@ -60,6 +60,9 @@ public struct UserScriptOrigin: Equatable, Sendable {
     public init?(_ url: URL) {
         self.init(scheme: url.scheme ?? "", host: url.host(percentEncoded: false) ?? "", port: url.port ?? 0)
     }
+
+    /// Always with the port, so that every origin has one spelling: `http://127.0.0.1:80`.
+    public var text: String { "\(scheme)://\(host.contains(":") ? "[\(host)]" : host):\(port)" }
 }
 
 /// The hosts a userscript names in `@connect`, with Tampermonkey's meaning: a domain includes its subdomains, `self` is
@@ -111,7 +114,8 @@ public enum UserScriptConnectDecision: String, Codable, Equatable, Sendable {
 }
 
 /// Remembered decisions, one file per environment and script next to the script's values. A decision that cannot be
-/// read counts as not made: the user is asked again.
+/// read counts as not made: the user is asked again. The key is a host, or for a local address the origin
+/// (`UserScriptOrigin.text`): there, every port is another program.
 public final class UserScriptConnectStore: @unchecked Sendable {
     /// Key for "allow every host". Never covers local addresses.
     public static let allHosts = "*"

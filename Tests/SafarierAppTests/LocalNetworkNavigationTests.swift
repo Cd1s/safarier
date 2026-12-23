@@ -390,6 +390,40 @@ final class LocalNetworkNavigationTests: XCTestCase {
         }
     }
 
+    /// WebKit gives up a load that has not started when the page navigates at that moment, and tells nobody. The page must not
+    /// use the trust of that load, and the tab must show the page that is there. A load that does start still arrives.
+    func testPageGetsNoTrustFromALoadItReplaced() throws {
+        let session = try makeSession()
+        var replaced = 0
+        for _ in 0..<8 where replaced < 2 {
+            let server = try LocalServer(delay: 0.2)
+            defer { server.stop() }
+            let tab = publicPage(in: session)
+            defer { tab.window.close() }
+            tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/typed")))
+            _ = evaluate("location.href = '\(base)/sneak'; 1", in: tab.webView)
+            if spin(5, until: { tab.webView.url?.path == "/landing" }) { continue }
+            replaced += 1
+            assertPageGetsNoTrust(tab, on: server, after: "its own navigation")
+            XCTAssertFalse(tab.isPageLoading, "\(String(describing: tab.displayURL))")
+        }
+        XCTAssertGreaterThan(replaced, 0, "the page never replaced the load")
+        XCTAssertEqual(target.accepted, 0, "\(target.paths)")
+    }
+
+    func testTabStopsLoadingWhenThePageReplacesAReload() throws {
+        let proxy = try LocalServer()
+        defer { proxy.stop() }
+        let tab = try makeSession(proxy: proxy).openWindow(url: URL(string: "http://public.example.invalid/one"))
+        XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(proxy.paths)")
+        for round in 1...20 {
+            tab.reloadPage(nil)
+            _ = evaluate("location.href = '\(base)/sneak'; 1", in: tab.webView)
+            XCTAssertTrue(spin(5) { tab.displayURL?.path == "/one" && !tab.isPageLoading }, "round \(round): \(String(describing: tab.displayURL))")
+        }
+        XCTAssertEqual(target.accepted, 0, "\(target.paths)")
+    }
+
     func testPageGetsNoTrustFromADownload() throws {
         let session = try makeSession()
         let tab = publicPage(in: session)

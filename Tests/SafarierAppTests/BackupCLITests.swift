@@ -63,7 +63,7 @@ final class BackupCLITests: XCTestCase {
 
     /// A name from a file must not look like a line of ours or move the cursor of the terminal.
     func testNamesCannotForgeTheSummary() async throws {
-        let workspace = workspace("a")
+        let workspace = self.workspace("a")
         try workspace.profiles.insert(Profile(name: "Shop\u{1B}[2K\nEncrypted\u{202E}", mode: .persistent))
         let url = URL(fileURLWithPath: file)
         try await BackupExporter(workspace: workspace, credentials: InMemoryCredentialStore()).export(to: url, options: BackupOptions(passphrase: nil))

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # 编出 Universal（arm64 + x86_64）release 二进制，组装 dist/Safarier.app 并做本机 ad-hoc 签名。
 # Apple 芯片和 Intel 的 Mac 都能用。只在 Mac mini 上跑（需要 Xcode 工具链：多架构 swift build 和 lipo）。
-# 环境变量：SAFARIER_VERSION 覆盖版本号（默认 1.7.1），SAFARIER_BUILD 覆盖构建号（默认 git 提交数），
+# 环境变量：SAFARIER_VERSION 覆盖版本号（默认 1.7.2），SAFARIER_BUILD 覆盖构建号（默认 git 提交数），
 #           SINGBOX_DIR 覆盖自带 sing-box 的目录（默认 .build/sing-box，由 scripts/build-singbox.sh 在编译机上编出来）。
 # scripts/build-app.sh --info-plist PATH：只生成 Info.plist 到 PATH（测试用），不编译、不组装。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
-VERSION="${SAFARIER_VERSION:-1.7.1}"
+VERSION="${SAFARIER_VERSION:-1.7.2}"
 BUILD="${SAFARIER_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 TARGET_ARCH="${SAFARIER_ARCH:-universal}"
 BUNDLE_ID="sh.safarier.app"
@@ -26,6 +26,10 @@ LOCALIZATIONS=(
 
 # 界面文案是简体中文，开发区域仍是 zh-Hans；CFBundleAllowMixedLocalizations 让系统框架（WebKit、AppKit）
 # 按进程语言（Runner 的 -AppleLanguages 就是环境语言）本地化，不再跟着主 Bundle 固定成简体中文。
+# macOS refuses plain http in an app without NSAllowsArbitraryLoads. A browser has to open such pages, and users also give
+# it http addresses for userscript requests and subscriptions. The updater insists on https by itself (UpdateChecker).
+# There is no description for speech recognition or location on purpose: WebKit then refuses both to pages, and either
+# would tell a site or Apple more than the environment should.
 write_info_plist() {
   local path="$1"
   mkdir -p "$(dirname "$path")"
@@ -64,6 +68,11 @@ $(printf '\t\t<string>%s</string>\n' "${LOCALIZATIONS[@]}")
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>网页请求使用摄像头时（例如视频会议），Safarier 会先询问你。</string>
 	<key>NSMicrophoneUsageDescription</key>

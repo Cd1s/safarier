@@ -312,7 +312,9 @@ final class LocalNetworkNavigationTests: XCTestCase {
         defer { slow.stop() }
         let tab = publicPage(in: try makeSession())
         tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed")))
-        XCTAssertTrue(spin { slow.accepted > 0 }, "the typed local address is being loaded")
+        // A connection alone is not enough: WebKit opens it before it asks for a decision, and a page that navigates then
+        // cancels the user's load.
+        XCTAssertTrue(spin { slow.paths == ["/typed"] }, "the typed local address is being loaded: \(slow.paths)")
         _ = evaluate("location.href = '\(base)/sneak'; 1", in: tab.webView)
         XCTAssertTrue(spin { tab.webView.url?.path == "/landing" && !tab.webView.isLoading }, "\(slow.paths) \(String(describing: tab.webView.url))")
         XCTAssertEqual(slow.paths, ["/typed", "/landing"])
@@ -329,7 +331,97 @@ final class LocalNetworkNavigationTests: XCTestCase {
         spin(1.5) { false }
         XCTAssertEqual(server.accepted, before, "after \(event) the page reached the address: \(server.paths)", file: file, line: line)
         XCTAssertFalse(server.paths.contains("/steal"), "after \(event)", file: file, line: line)
-        XCTAssertEqual(tab.webView.url?.host, "public.example.invalid", "after \(event)", file: file, line: line)
+        XCTAssertEqual(tab.displayURL?.host, "public.example.invalid", "after \(event)", file: file, line: line)
+    }
+
+    /// Stopped before the new page has started, WebKit reports the address that was never reached for good. The tab must
+    /// show the page that is still there, and nothing may take the stopped address for it.
+    func testStoppedLoadLeavesTheAddressOfThePageThatIsThere() throws {
+        let proxy = try LocalServer(delay: 8)
+        defer { proxy.stop() }
+        let tab = try makeSession(proxy: proxy).openWindow(url: URL(string: "http://public.example.invalid/one"))
+        XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(proxy.paths)")
+        _ = evaluate("history.pushState({}, '', '/moved'); 1", in: tab.webView)
+        XCTAssertTrue(spin { tab.webView.backForwardList.currentItem?.url.path == "/moved" })
+
+        var stuck = 0
+        for milliseconds in [2, 10, 25, 50] {
+            tab.openURL(try XCTUnwrap(URL(string: "http://other.example.invalid/typed")))
+            XCTAssertEqual(tab.displayURL?.host, "other.example.invalid", "a load under way shows where it goes")
+            RunLoop.main.run(until: Date().addingTimeInterval(Double(milliseconds) / 1000))
+            tab.stopLoading(nil)
+            for wait in [0, 0.5] {
+                spin(wait) { false }
+                XCTAssertEqual(tab.displayURL?.absoluteString, "http://public.example.invalid/moved", "\(milliseconds) ms, +\(wait) s")
+                XCTAssertFalse(tab.isPageLoading, "\(milliseconds) ms, +\(wait) s")
+            }
+            if tab.webView.url?.host == "other.example.invalid" { stuck += 1 }
+        }
+        // Zero everywhere means that WebKit takes such loads back now, and `stoppedLoad` is no longer needed.
+        print("[stop-test] WebKit kept the stopped address in \(stuck) of 4 stops")
+
+        // What the page does next is shown again.
+        _ = evaluate("history.pushState({}, '', '/later'); 1", in: tab.webView)
+        XCTAssertTrue(spin { tab.displayURL?.path == "/later" }, "\(String(describing: tab.displayURL))")
+        tab.openURL(try XCTUnwrap(URL(string: "http://other.example.invalid/two")))
+        XCTAssertTrue(spin { tab.webView.url?.path == "/two" && !tab.webView.isLoading }, "\(proxy.paths)")
+        XCTAssertEqual(tab.displayURL?.absoluteString, "http://other.example.invalid/two")
+    }
+
+    /// Reloading after such a stop is a reload of the page in the tab: the page gets no trust for the stopped address.
+    func testReloadAfterAStoppedLoadDoesNotTrustTheStoppedAddress() throws {
+        let proxy = try LocalServer()
+        defer { proxy.stop() }
+        let tab = try makeSession(proxy: proxy).openWindow(url: URL(string: "http://public.example.invalid/one"))
+        XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(proxy.paths)")
+        for milliseconds in [30, 60, 90] {
+            let slow = try LocalServer(delay: 8)
+            defer { slow.stop() }
+            tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(slow.port)/typed")))
+            RunLoop.main.run(until: Date().addingTimeInterval(Double(milliseconds) / 1000))
+            tab.stopLoading(nil)
+            spin(0.5) { false }
+            let before = slow.accepted
+            tab.reloadPage(nil)
+            _ = evaluate("location.href = 'http://127.0.0.1:\(slow.port)/steal'; 1", in: tab.webView)
+            spin(1.5) { false }
+            XCTAssertEqual(slow.accepted, before, "\(milliseconds) ms: \(slow.paths)")
+            XCTAssertTrue(spin { tab.displayURL?.path == "/one" && !tab.isPageLoading }, "\(String(describing: tab.displayURL))")
+        }
+    }
+
+    /// WebKit gives up a load that has not started when the page navigates at that moment, and tells nobody. The page must not
+    /// use the trust of that load, and the tab must show the page that is there. A load that does start still arrives.
+    func testPageGetsNoTrustFromALoadItReplaced() throws {
+        let session = try makeSession()
+        var replaced = 0
+        for _ in 0..<8 where replaced < 2 {
+            let server = try LocalServer(delay: 0.2)
+            defer { server.stop() }
+            let tab = publicPage(in: session)
+            defer { tab.window.close() }
+            tab.openURL(try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)/typed")))
+            _ = evaluate("location.href = '\(base)/sneak'; 1", in: tab.webView)
+            if spin(5, until: { tab.webView.url?.path == "/landing" }) { continue }
+            replaced += 1
+            assertPageGetsNoTrust(tab, on: server, after: "its own navigation")
+            XCTAssertFalse(tab.isPageLoading, "\(String(describing: tab.displayURL))")
+        }
+        XCTAssertGreaterThan(replaced, 0, "the page never replaced the load")
+        XCTAssertEqual(target.accepted, 0, "\(target.paths)")
+    }
+
+    func testTabStopsLoadingWhenThePageReplacesAReload() throws {
+        let proxy = try LocalServer()
+        defer { proxy.stop() }
+        let tab = try makeSession(proxy: proxy).openWindow(url: URL(string: "http://public.example.invalid/one"))
+        XCTAssertTrue(spin { tab.webView.url?.path == "/one" && !tab.webView.isLoading }, "\(proxy.paths)")
+        for round in 1...20 {
+            tab.reloadPage(nil)
+            _ = evaluate("location.href = '\(base)/sneak'; 1", in: tab.webView)
+            XCTAssertTrue(spin(5) { tab.displayURL?.path == "/one" && !tab.isPageLoading }, "round \(round): \(String(describing: tab.displayURL))")
+        }
+        XCTAssertEqual(target.accepted, 0, "\(target.paths)")
     }
 
     func testPageGetsNoTrustFromADownload() throws {

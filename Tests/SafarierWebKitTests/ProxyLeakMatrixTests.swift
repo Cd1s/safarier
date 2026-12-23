@@ -30,11 +30,11 @@ final class ProxyLeakMatrixTests: XCTestCase {
     private func withLabs(
         _ variants: [Variant], mode: ProfileMode = .ephemeral, catchesClickMeasurement: Bool = false, _ body: ([(variant: Variant, lab: LeakLab)]) async throws -> Void
     ) async throws {
+        try XCTSkipIf(LeakNameServer.shared == nil, "needs a name server for test domains, which only the CI runner can install")
         var labs: [(variant: Variant, lab: LeakLab)] = []
         var failure: Error?
         do {
             for variant in variants { labs.append((variant, try await LeakLab(proxy: variant.proxy, mode: mode, catchesClickMeasurement: catchesClickMeasurement))) }
-            try XCTSkipIf(labs[0].lab.names == nil, "needs a name server for test domains, which only the CI runner can install")
             for (variant, lab) in labs { try await lab.loadPage(variant.scheme) }
             try await body(labs)
         } catch {

@@ -64,8 +64,17 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let url: URL
         let initiator: BrowserSession.NavigationInitiator
         var matched = false
+        var started = false
+        /// WebKit asks once about a load before it starts. When it asks again, the page has navigated, and WebKit has given
+        /// up the load without telling anyone, unless that load moves to another process: then it counts again once it starts.
+        var mayBeReplaced: Bool { matched && !started }
     }
     private var pendingLoad: PendingLoad?
+    /// A load that the user stopped or the page replaced. If that happens before the new page has started, WebKit may never
+    /// take the load back: `webView.url` keeps the address that was not reached and `isLoading` stays true. `url` is what
+    /// WebKit reported at that moment; as long as it still does, the tab shows `pageURL`, the address of the page that is
+    /// really there.
+    private var stoppedLoad: (url: URL?, pageURL: URL?)?
     /// 正在载入我们自己的出错页：这次载入再失败就不再生成出错页，避免来回循环。
     private(set) var isLoadingErrorPage = false
     /// 新标签 / 新窗口要在成为 key window 之后再把焦点放进地址栏，早了会被系统重置。
@@ -245,17 +254,23 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 标签底层当前对应的网页地址真源（含待加载后台标签、出错页与当前网页；处于 ⇧⌘H 空白主页时为 nil）。
     private var currentPageURL: URL? {
-        showingHome ? nil : (deferredURL ?? failedURL ?? webView.url)
+        showingHome ? nil : (deferredURL ?? failedURL ?? pageURL)
     }
+
+    private var showsStoppedLoad: Bool { stoppedLoad.map { $0.url == webView.url } ?? false }
+    /// The address of the page in the tab or of the load that is under way. Use it instead of `webView.url`, see `stoppedLoad`.
+    var pageURL: URL? { showsStoppedLoad ? stoppedLoad?.pageURL : webView.url }
+    /// Use it instead of `webView.isLoading`, see `stoppedLoad`.
+    var isPageLoading: Bool { webView.isLoading && !showsStoppedLoad }
 
     /// 地址栏、标题、菜单用的当前网址：起始页（新标签或 ⇧⌘H）和历史记录视图时为 nil；后台待加载标签回退 deferredURL。
     var displayURL: URL? {
-        showingHome || showingHistory ? nil : (webView.url ?? deferredURL)
+        showingHome || showingHistory ? nil : (pageURL ?? deferredURL)
     }
 
     /// 还是没打开过网页的空白起始页（恢复上次会话时第一个网址直接开在这里）。
     var isBlankStartPage: Bool {
-        isShowingStartPage && !showingHistory && !webView.isLoading && failedURL == nil && deferredURL == nil
+        isShowingStartPage && !showingHistory && !isPageLoading && failedURL == nil && deferredURL == nil
     }
 
     /// 环境关闭时要记下、下次恢复的网址：包含待加载后台标签、出错页与当前网页；起始页、about: 等不算。
@@ -279,19 +294,19 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func updateState() {
         // 后退 / 前进回到 ⇧⌘H 留下的 about:blank 时也显示起始页；网页打开的空白弹窗（isPopup）或已打开检查器的空白页不算。
-        if let url = webView.url {
+        if let url = pageURL {
             if url.absoluteString != "about:blank" { inspectorDismissedStartPage = false }
             showingHome = !isPopup && !inspectorDismissedStartPage && url.absoluteString == "about:blank"
         }
         let url = displayURL
-        let hideStartPage = showingHistory || isPopup || inspectorDismissedStartPage || url != nil || (webView.isLoading && !showingHome)
+        let hideStartPage = showingHistory || isPopup || inspectorDismissedStartPage || url != nil || (isPageLoading && !showingHome)
         if hideStartPage {
             startPage?.isHidden = true
         } else {
             let page = ensureStartPage()
             if page.isHidden { page.isHidden = false }
         }
-        addressBar.update(url: url, isLoading: webView.isLoading && !showingHome, progress: webView.estimatedProgress, secure: webView.hasOnlySecureContent)
+        addressBar.update(url: url, isLoading: isPageLoading && !showingHome, progress: webView.estimatedProgress, secure: webView.hasOnlySecureContent)
         updateTitle()
         if userScriptsPopover?.isShown == true, lastPopoverURL != url {
             refreshUserScriptsPopoverIfShown()
@@ -305,7 +320,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     private func updateProgress() {
-        addressBar.updateProgress(webView.estimatedProgress, isLoading: webView.isLoading && !showingHome)
+        addressBar.updateProgress(webView.estimatedProgress, isLoading: isPageLoading && !showingHome)
     }
 
     /// 标签上显示网页标题；没有标题时显示域名，和 Safari 一样。
@@ -368,7 +383,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// 网页改了标题（单页应用常在载入完之后才改）：历史记录跟着更新。
     private func titleChanged() {
         updateTitle()
-        if failedURL == nil, let url = webView.url, let title = webView.title { session.history.updateTitle(title, for: url) }
+        if failedURL == nil, let url = pageURL, let title = webView.title { session.history.updateTitle(title, for: url) }
     }
 
     private func navigate(to text: String) {
@@ -394,12 +409,16 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 重新载入当前页，记下发起方：浏览器的按钮和菜单，或扩展（按当前页的地址判断）。
     func reload(fromOrigin: Bool, initiator: BrowserSession.NavigationInitiator) {
+        // Asked first: the trust of a reload is for the page in the tab, never for an address whose load was stopped.
+        let url = pageURL
+        stoppedLoad = nil
         let navigation = fromOrigin ? webView.reloadFromOrigin() : webView.reload()
-        if let url = webView.url { pendingLoad = PendingLoad(navigation: navigation, url: url, initiator: initiator) }
+        if let url { pendingLoad = PendingLoad(navigation: navigation, url: url, initiator: initiator) }
     }
 
     /// Every load the browser starts itself goes through here, so that `pendingLoad` never describes an older one.
     private func start(_ request: URLRequest, url: URL, initiator: BrowserSession.NavigationInitiator) {
+        stoppedLoad = nil
         pendingLoad = PendingLoad(navigation: webView.load(request), url: url, initiator: initiator)
     }
 
@@ -417,14 +436,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     /// 主框架导航去本地地址时按发起方判断（见 `LocalNetworkGuard.allowsTopLevelNavigation`）。环境没装拦截规则时不拦。
     private func allowsTopLevelNavigation(_ navigationAction: WKNavigationAction, to url: URL) -> Bool {
-        // 网页在这段时间抢着导航到同一地址（含 http→https 升级后的 443）也会算作这次载入：它只能连到用户正在打开的地址，
+        // 载入开始后，网页抢着导航到同一地址（含 http→https 升级后的 443）也会算作这次载入：它只能连到用户正在打开的地址，
         // 选不了别的端口，构不成扫描，接受这个窗口。
-        let sameEndpoint = pendingLoad.map { LocalNetworkGuard.continues(loading: $0.url, at: url) } ?? false
+        let pending = pendingLoad.flatMap { $0.mayBeReplaced ? nil : $0 }
+        let sameEndpoint = pending.map { LocalNetworkGuard.continues(loading: $0.url, at: url) } ?? false
         if sameEndpoint { pendingLoad?.matched = true }
         guard session.blocksLocalNetwork else { return true }
         let source: URL?
         var browserInitiated = false
-        switch pendingLoad?.initiator {
+        switch pending?.initiator {
         case .browser?:
             browserInitiated = sameEndpoint
             source = nil
@@ -748,6 +768,24 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         // Stopped before WebKit asked for a decision, a load ends without any callback. Its trust must end here, or the page
         // that stays in the tab could use it to reach the same local address.
         pendingLoad = nil
+        pendingNavigationURL = nil
+        showPageInsteadOfLoad()
+    }
+
+    /// See `stoppedLoad`.
+    private func showPageInsteadOfLoad() {
+        guard webView.isLoading else { return }
+        // The page may have changed its own address since it was committed, which only the history entry tells.
+        let entry = webView.backForwardList.currentItem?.url
+        let isSamePage = entry.flatMap { entry in committedURL.map { LocalNetworkGuard.continues(loading: $0, at: entry) } } ?? false
+        stoppedLoad = (webView.url, isSamePage ? entry : committedURL)
+        loadStateChanged()
+    }
+
+    private func loadStateChanged() {
+        updateState()
+        session.notifyExtensionTabChanged(url: true, for: self)
+        session.notifyExtensionTabChanged(loading: true, for: self)
     }
     @objc func reloadPage(_ sender: Any?) {
         hideHistory()
@@ -799,12 +837,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         hideHistory()
         failedURL = nil
         // Going elsewhere gives up a load that has not been committed, and its trust with it.
-        if webView.goBack() != nil { pendingLoad = nil }
+        if webView.goBack() != nil { pendingLoad = nil; stoppedLoad = nil }
     }
     @objc func goForward(_ sender: Any?) {
         hideHistory()
         failedURL = nil
-        if webView.goForward() != nil { pendingLoad = nil }
+        if webView.goForward() != nil { pendingLoad = nil; stoppedLoad = nil }
     }
     /// ⌘D：弹出原生 Safari 风格下拉表单，把当前网页（或手动编辑的网址）加入本环境的启动页签。
     @objc func addStartupTab(_ sender: Any?) {
@@ -1198,7 +1236,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         switch item.action {
         case #selector(goBack(_:)): return webView.canGoBack && !arrowKeyWhileEditing(item)
         case #selector(goForward(_:)): return webView.canGoForward && !arrowKeyWhileEditing(item)
-        case #selector(stopLoading(_:)): return webView.isLoading
+        case #selector(stopLoading(_:)): return isPageLoading
         case #selector(actualSizePage(_:)): return webView.pageZoom != 1 || (WebViewSPI.textZoomFactor(of: webView) ?? 1) != 1
         case #selector(zoomInPage(_:)): return displayURL != nil && webView.pageZoom < (Self.zoomLevels.last ?? 3) - 0.001
         case #selector(zoomOutPage(_:)): return displayURL != nil && webView.pageZoom > (Self.zoomLevels.first ?? 0.5) + 0.001
@@ -1540,9 +1578,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private func decideNavigation(_ navigationAction: WKNavigationAction, in webView: WKWebView, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let decisionHandler: (WKNavigationActionPolicy) -> Void = { [weak self] policy in
             // 我们发起的载入被取消或转成下载后不会再提交，不能让它的放行留给之后的导航；拒绝的是别的导航时保留它。
-            if policy != .allow, navigationAction.targetFrame?.isMainFrame == true, let self, let pending = self.pendingLoad,
-               let url = navigationAction.request.url, LocalNetworkGuard.continues(loading: pending.url, at: url) {
-                self.pendingLoad = nil
+            if policy != .allow, navigationAction.targetFrame?.isMainFrame == true, let self, let pending = self.pendingLoad {
+                if let url = navigationAction.request.url, LocalNetworkGuard.continues(loading: pending.url, at: url) { self.pendingLoad = nil }
+                if pending.mayBeReplaced { self.showPageInsteadOfLoad() }
             }
             decisionHandler(policy)
         }
@@ -1668,6 +1706,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if pendingLoad?.navigation === navigation { pendingLoad?.started = true }
+        if stoppedLoad != nil {
+            stoppedLoad = nil
+            loadStateChanged()
+        }
         navigationDiagnostics.lastMainFrameStatusCode = nil
         navigationDiagnostics.redirectCount = 0
     }
@@ -1683,6 +1726,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         // 别的导航先提交了也说明我们那次已经结束；还没对上决策的载入只认自己的提交。
         if pendingLoad?.navigation === navigation || pendingLoad?.matched == true { pendingLoad = nil }
         if let failedURL, webView.url != failedURL { self.failedURL = nil }
+        stoppedLoad = nil
         committedURL = webView.url
         committedScriptGeneration = session.userScriptReloadGeneration
         // WebKit reports the commit before any script of the new page runs, so this only ends the old page's requests.
@@ -1842,7 +1886,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             ],
             "navigation": [
                 "page": Self.sanitizeURL(displayURL) as Any? ?? NSNull(),
-                "isLoading": webView.isLoading,
+                "isLoading": isPageLoading,
                 "showingErrorPage": failedURL != nil,
                 "lastMainFrameStatusCode": navigationDiagnostics.lastMainFrameStatusCode as Any? ?? NSNull(),
                 "redirectCount": navigationDiagnostics.redirectCount,

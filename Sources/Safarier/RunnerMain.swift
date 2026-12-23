@@ -199,7 +199,7 @@ enum RunnerMain {
             app.run()
             exit(0)
         } catch {
-            fail(L10n.text("Runner 启动失败：%@", String(describing: error)))
+            fail(L10n.text("Runner 启动失败：%@", DisplayText.describeForLog(error)))
         }
     }
 

@@ -1796,7 +1796,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
         navigationDiagnostics.lastErrorDomain = nsError.domain
         navigationDiagnostics.lastErrorCode = nsError.code
-        FileHandle.standardError.write(Data("[load-error] \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)\n".utf8))
+        FileHandle.standardError.write(Data("[load-error] \(nsError.domain) \(nsError.code) \(DisplayText.describe(nsError))\n".utf8))
         if isLoadingErrorPage {
             // 出错页自己没载入成功：不再生成新的出错页。
             isLoadingErrorPage = false

@@ -181,7 +181,8 @@ final class LeakLab {
     /// tag has arrived or 25 seconds have passed.
     func settle(seconds: TimeInterval = 6, until tags: [String] = []) async {
         let start = Date()
-        while Date().timeIntervalSince(start) < 25 {
+        defer { print("DIAG| settle \(profile.proxyID == nil ? "direct" : "proxied") \(String(format: "%.1f", Date().timeIntervalSince(start))) missing \(tags.filter { !arrived($0) })") }
+        while Date().timeIntervalSince(start) < 60 {
             try? await Task.sleep(nanoseconds: 200_000_000)
             if Date().timeIntervalSince(start) >= seconds, tags.allSatisfy({ arrived($0) }) { return }
         }

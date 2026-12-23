@@ -160,12 +160,7 @@ struct ManagerApp: App {
                 }
                 .keyboardShortcut("k", modifiers: [.command, .option])
                 Divider()
-                Button("启动浏览器") { model.selectedProfile.map(model.launch) }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.selectedProfile.map { model.runState($0.id) != .stopped } ?? true)
-                Button("复制环境") { model.selectedProfile.map { _ = model.duplicate($0) } }
-                    .keyboardShortcut("d", modifiers: .command)
-                    .disabled(model.selectedProfile == nil)
+                ProfileCommands(model: model)
                 Divider()
                 Button("刷新全部订阅") { model.refreshAllSubscriptions() }
                     .disabled(model.subscriptions.isEmpty)

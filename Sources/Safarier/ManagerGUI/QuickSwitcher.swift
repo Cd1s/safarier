@@ -184,7 +184,7 @@ struct QuickSwitcherView: View {
                 LazyVStack(spacing: 2) {
                     ForEach(hits) { hit in
                         ProfileRow(profile: hit.profile, proxy: model.proxyBinding(for: hit.profile),
-                                   state: model.runState(hit.id), match: hit.match)
+                                   state: model.runState(hit.id), match: hit.match, group: model.group(of: hit.profile))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 8)
                             .background(RoundedRectangle(cornerRadius: 7)

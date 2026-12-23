@@ -157,8 +157,10 @@ final class ProfileEditorState: ObservableObject {
     }
 
     func receive(_ profile: Profile) {
-        guard !isSaving, !hasChanges, profile != original else { return }
-        reset(to: profile)
+        guard !isSaving, profile != original else { return }
+        guard hasChanges else { return reset(to: profile) }
+        // Groups and pins are not part of the form: they change under a draft without making it outdated.
+        original?.organization = profile.organization
     }
 
     func reset(to profile: Profile) {

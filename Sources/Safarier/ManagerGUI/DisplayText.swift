@@ -706,6 +706,12 @@ enum DisplayText {
             case .unknownDeviceModel(let id): return L10n.text("未知机型：%@。", id)
             case .invalidLocalNetworkInterface: return L10n.text("锁定的本机物理网卡配置无效，请重新选择出网网卡。")
             }
+        case let error as ProfileGroupError:
+            switch error {
+            case .emptyName: return L10n.text("组名不能为空。")
+            case .nameTooLong(let count): return L10n.text("组名太长（%lld 个字符，最多 64）。", count)
+            case .duplicateName(let name): return L10n.text("已经有名为「%@」的组。", name)
+            }
         case let error as ProxyValidationError:
             switch error {
             case .emptyHost: return L10n.text("代理服务器地址不能为空。")

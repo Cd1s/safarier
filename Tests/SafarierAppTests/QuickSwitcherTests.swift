@@ -186,7 +186,9 @@ final class QuickSwitcherTests: XCTestCase {
     // MARK: - From the browser
 
     private func launcherEnvironment(
-        pid: Int32?, woken: @escaping () -> Void, requested: @escaping (String, Int32) -> Void, opened: @escaping ([String: String]) -> Void
+        pid: Int32?, woken: @escaping () -> Void, requested: @escaping (String, Int32, Int32) -> Void,
+        opened: @escaping ([String: String]) -> Void, isReady: @escaping () -> Bool = { true },
+        retryLater: @escaping (@escaping @MainActor () -> Void) -> Void = { _ in XCTFail("nothing to wait for") }
     ) -> ManagerLauncher.Environment {
         ManagerLauncher.Environment(
             managerPID: { pid },
@@ -196,10 +198,12 @@ final class QuickSwitcherTests: XCTestCase {
             bundleURL: { URL(fileURLWithPath: "/Applications/Safarier.app") },
             executableURL: { URL(fileURLWithPath: "/tmp/Safarier") },
             // A Runner started by a manager that was itself started for the switcher.
-            processEnvironment: { [ManagerLauncher.quickSwitcherEnvironmentKey: "1", "SAFARIER_HOME": "/tmp/home", "TZ": "UTC"] },
+            processEnvironment: { [ManagerLauncher.quickSwitcherEnvironmentKey: "77", "SAFARIER_HOME": "/tmp/home", "TZ": "UTC"] },
             openAppBundle: { _, environment in opened(environment) },
             spawnExecutable: { _, _ in XCTFail("not in an app bundle") },
-            requestQuickSwitcher: { requested($0, $1) }
+            requestQuickSwitcher: { requested($0, $1, $2) },
+            isManagerReady: { _ in isReady() },
+            retryLater: retryLater
         )
     }
 
@@ -207,24 +211,121 @@ final class QuickSwitcherTests: XCTestCase {
         var requests: [String] = []
         let environment = launcherEnvironment(
             pid: 42, woken: { XCTFail("would bring up the main window") },
-            requested: { scope, pid in requests.append("\(pid) \(scope)") }, opened: { _ in XCTFail("already running") }
+            requested: { scope, pid, requester in requests.append("\(pid) \(scope) \(requester)") },
+            opened: { _ in XCTFail("already running") }
         )
         XCTAssertEqual(ManagerLauncher.openOrWakeManager(workspace: workspace, request: .showQuickSwitcher, environment: environment),
                        .wokeRunningManager(pid: 42))
-        XCTAssertEqual(requests, ["42 \(workspace.managerWakeupScope)"])
+        XCTAssertEqual(requests, ["42 \(workspace.managerWakeupScope) \(getpid())"])
+    }
+
+    /// The manager holds its lock long before it listens; a request sent then would be lost.
+    func testRequestWaitsForManagerThatIsStarting() {
+        var isReady = false
+        var requests = 0
+        var wakeups = 0
+        var retry: (@MainActor () -> Void)?
+        let environment = launcherEnvironment(
+            pid: 42, woken: { wakeups += 1 }, requested: { _, _, _ in requests += 1 },
+            opened: { _ in XCTFail("already running") }, isReady: { isReady }, retryLater: { retry = $0 }
+        )
+        func request() -> ManagerLauncher.ActionResult {
+            ManagerLauncher.openOrWakeManager(workspace: workspace, request: .showQuickSwitcher, environment: environment)
+        }
+        XCTAssertEqual(request(), .requestPending)
+        retry?()
+        XCTAssertEqual(requests, 0)
+        isReady = true
+        XCTAssertEqual(request(), .requestPending, "a second press must not close the switcher again")
+        XCTAssertEqual(requests, 0)
+        retry?()
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(request(), .wokeRunningManager(pid: 42))
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(wakeups, 0)
+    }
+
+    func testRequestFallsBackToMainWindowWhenManagerNeverGetsReady() {
+        var wakeups = 0
+        var retry: (@MainActor () -> Void)?
+        let environment = launcherEnvironment(
+            pid: 42, woken: { wakeups += 1 }, requested: { _, _, _ in XCTFail("not ready") },
+            opened: { _ in XCTFail("already running") }, isReady: { false }, retryLater: { retry = $0 }
+        )
+        ManagerLauncher.openOrWakeManager(workspace: workspace, request: .showQuickSwitcher, environment: environment)
+        var rounds = 0
+        while let next = retry, rounds < 1000 {
+            retry = nil
+            rounds += 1
+            next()
+        }
+        XCTAssertLessThan(rounds, 1000)
+        XCTAssertEqual(wakeups, 2, "notification and activation, once")
+    }
+
+    /// Started for the switcher, but another manager was faster and is itself still starting.
+    func testSecondManagerPassesRequestOn() {
+        var pauses = 0
+        var requesters: [Int32] = []
+        let environment = launcherEnvironment(
+            pid: 42, woken: { XCTFail("not the main window") }, requested: { _, _, requester in requesters.append(requester) },
+            opened: { _ in XCTFail("already running") }, isReady: { pauses == 3 }
+        )
+        XCTAssertTrue(ManagerLauncher.passOnQuickSwitcherRequest(workspace: workspace, environment: environment, pause: { pauses += 1 }))
+        XCTAssertEqual(requesters, [77], "the browser that asked, not this process")
+    }
+
+    func testFocusReturnsToTheProcessThatAsked() throws {
+        _ = NSApplication.shared
+        let other = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
+            $0.processIdentifier > 0 && $0.processIdentifier != getpid()
+                && $0.processIdentifier != NSWorkspace.shared.frontmostApplication?.processIdentifier
+        })
+        let delegate = ManagerAppDelegate()
+        delegate.startObservingWakeup(scope: workspace.managerWakeupScope)
+        defer { delegate.stopObservingWakeup() }
+        delegate.registerModel(ManagerModel(workspace: workspace))
+        let switcher = try XCTUnwrap(delegate.quickSwitcher)
+        ManagerLauncher.requestQuickSwitcher(scope: workspace.managerWakeupScope, pid: getpid(), requester: other.processIdentifier)
+        spin(until: { switcher.isVisible })
+        XCTAssertEqual(switcher.previousApplication?.processIdentifier, other.processIdentifier)
+        switcher.toggle()
+
+        // The same for a manager that was started for the request.
+        let starting = ManagerAppDelegate()
+        starting.toggleQuickSwitcher(requester: other.processIdentifier)
+        starting.registerModel(ManagerModel(workspace: workspace))
+        spin(until: { starting.quickSwitcher?.isVisible == true })
+        XCTAssertEqual(starting.quickSwitcher?.previousApplication?.processIdentifier, other.processIdentifier)
+        starting.toggleQuickSwitcher()
+    }
+
+    func testOnlyProblemsOfTheLaunchOpenTheMainWindow() throws {
+        let profile = Profile(name: "a", mode: .persistent)
+        try workspace.profiles.insert(profile)
+        let model = ManagerModel(workspace: workspace)
+        var opened = 0
+        let switcher = QuickSwitcherController(model: model) { opened += 1 }
+        // Unsaved changes: the model refuses to launch and says why.
+        model.editor(for: profile).values.name = "changed"
+        switcher.open(profile)
+        XCTAssertNotNil(model.message)
+        XCTAssertEqual(opened, 1)
+        model.message = .init(title: "later", detail: "")
+        XCTAssertEqual(opened, 1, "nothing to do with the launch")
     }
 
     func testBrowserStartsManagerWithRequest() {
         var environments: [[String: String]] = []
         let environment = launcherEnvironment(
-            pid: nil, woken: { XCTFail("not running") }, requested: { _, _ in XCTFail("not running") }, opened: { environments.append($0) }
+            pid: nil, woken: { XCTFail("not running") }, requested: { _, _, _ in XCTFail("not running") }, opened: { environments.append($0) }
         )
         ManagerLauncher.openOrWakeManager(workspace: workspace, request: .showQuickSwitcher, environment: environment)
         ManagerLauncher.openOrWakeManager(workspace: workspace, environment: environment)
-        XCTAssertEqual(environments.map { $0[ManagerLauncher.quickSwitcherEnvironmentKey] }, ["1", nil],
+        XCTAssertEqual(environments.map { $0[ManagerLauncher.quickSwitcherEnvironmentKey] }, [String(getpid()), nil],
                        "opening the manager must not inherit an old request")
         XCTAssertEqual(environments.first.map { ManagerLauncher.forwardedEnvironment($0) },
-                       [ManagerLauncher.quickSwitcherEnvironmentKey: "1", "SAFARIER_HOME": "/tmp/home"])
+                       [ManagerLauncher.quickSwitcherEnvironmentKey: String(getpid()), "SAFARIER_HOME": "/tmp/home"])
     }
 
     func testManagerShowsSwitcherOnRequestFromItsWorkspace() throws {

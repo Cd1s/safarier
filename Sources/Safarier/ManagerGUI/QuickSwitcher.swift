@@ -19,8 +19,9 @@ final class QuickSwitcherController: NSObject, NSWindowDelegate {
     /// Launch problems are shown by the main window, which may be closed.
     private let showMainWindow: () -> Void
     private var panel: Panel?
-    private var previousApplication: NSRunningApplication?
+    private(set) var previousApplication: NSRunningApplication?
     private var messageObserver: AnyCancellable?
+    private var launchObserver: AnyCancellable?
     private var shownAt = Date.distantPast
 
     init(model: ManagerModel, showMainWindow: @escaping () -> Void) {
@@ -30,22 +31,23 @@ final class QuickSwitcherController: NSObject, NSWindowDelegate {
 
     var isVisible: Bool { panel?.isVisible == true }
 
-    func toggle() {
+    func toggle(returningTo requester: Int32? = nil) {
         if isVisible {
             dismiss(returning: true)
         } else {
-            show()
+            show(returningTo: requester)
         }
     }
 
-    func show() {
+    func show(returningTo requester: Int32? = nil) {
         guard !isVisible else {
             panel?.makeKeyAndOrderFront(nil)
             return
         }
         model.reload()
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        previousApplication = frontmost?.processIdentifier == getpid() ? nil : frontmost
+        // A manager that has just been started for this is in front already, so the browser says who it is.
+        let previous = requester.flatMap { NSRunningApplication(processIdentifier: $0) } ?? NSWorkspace.shared.frontmostApplication
+        previousApplication = previous?.processIdentifier == getpid() ? nil : previous
 
         let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
                           styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true)
@@ -82,12 +84,23 @@ final class QuickSwitcherController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func open(_ profile: Profile) {
+    func open(_ profile: Profile) {
         dismiss(returning: false)
         messageObserver = model.$message.dropFirst().compactMap { $0 }.sink { [weak self] _ in
             MainActor.assumeIsolated { self?.showMainWindow() }
         }
         model.openOrBringToFront(profile)
+        // Later messages have nothing to do with this launch and must not bring up the main window.
+        guard model.runState(profile.id) == .starting else { return stopObservingLaunch() }
+        launchObserver = model.$starting.filter { !$0.contains(profile.id) }.sink { [weak self] _ in
+            // The model clears the state first and reports the reason right after.
+            DispatchQueue.main.async { [weak self] in self?.stopObservingLaunch() }
+        }
+    }
+
+    private func stopObservingLaunch() {
+        messageObserver = nil
+        launchObserver = nil
     }
 
     private func dismiss(returning: Bool) {

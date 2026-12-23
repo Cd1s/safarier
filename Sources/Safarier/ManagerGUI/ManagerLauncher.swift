@@ -13,6 +13,8 @@ enum ManagerLauncher {
         case launchedAppBundle(URL)
         case launchedRawExecutable(URL)
         case failed
+        /// An earlier request is still waiting for a manager that is starting.
+        case requestPending
     }
 
     /// What the manager should do once it is there.
@@ -22,6 +24,7 @@ enum ManagerLauncher {
     }
 
     /// Tells a manager that is only just starting to open the quick switcher; one that runs gets a notification.
+    /// The value is the process that asked.
     static let quickSwitcherEnvironmentKey = "SAFARIER_QUICK_SWITCHER"
 
     struct Environment {
@@ -34,7 +37,14 @@ enum ManagerLauncher {
         var processEnvironment: () -> [String: String]
         var openAppBundle: (URL, [String: String]) -> Void
         var spawnExecutable: (URL, [String: String]) throws -> Void
-        var requestQuickSwitcher: @MainActor (String, Int32) -> Void = { ManagerLauncher.requestQuickSwitcher(scope: $0, pid: $1) }
+        var requestQuickSwitcher: @MainActor (_ scope: String, _ manager: Int32, _ requester: Int32) -> Void = {
+            ManagerLauncher.requestQuickSwitcher(scope: $0, pid: $1, requester: $2)
+        }
+        /// False while the manager is starting and would miss a notification.
+        var isManagerReady: (Int32) -> Bool = { _ in true }
+        var retryLater: (@escaping @MainActor () -> Void) -> Void = { retry in
+            DispatchQueue.main.asyncAfter(deadline: .now() + ManagerLauncher.retryInterval) { MainActor.assumeIsolated { retry() } }
+        }
     }
 
     static func liveEnvironment(workspace: SafarierWorkspace) -> Environment {
@@ -66,7 +76,8 @@ enum ManagerLauncher {
                 process.arguments = []
                 process.environment = env
                 try process.run()
-            }
+            },
+            isManagerReady: { ManagerLock.readyPID(in: workspace.locksDirectory) == $0 }
         )
     }
 
@@ -75,12 +86,40 @@ enum ManagerLauncher {
         environment.filter { ["SAFARIER_HOME", quickSwitcherEnvironmentKey].contains($0.key) && !$0.value.isEmpty }
     }
 
-    private static func requestQuickSwitcher(scope: String, pid: Int32) {
+    static func requester(in environment: [String: String]) -> Int32? {
+        environment[quickSwitcherEnvironmentKey].flatMap { Int32($0) }
+    }
+
+    nonisolated private static let retryInterval: TimeInterval = 0.1
+    /// Together about as long as a manager may take to replace itself.
+    private static let maximumRetries = 150
+    private static var isRequestPending = false
+
+    /// For a manager that was started to show the switcher and found another one running, which may itself be starting.
+    /// Blocks until that one has been asked; false when there was no request or nobody to ask.
+    static func passOnQuickSwitcherRequest(
+        workspace: SafarierWorkspace, environment: Environment? = nil, pause: () -> Void = { Thread.sleep(forTimeInterval: retryInterval) }
+    ) -> Bool {
+        let env = environment ?? liveEnvironment(workspace: workspace)
+        guard let requester = Self.requester(in: env.processEnvironment()) else { return false }
+        for _ in 0..<maximumRetries {
+            guard let pid = env.managerPID() else { return false }
+            if env.isManagerReady(pid) {
+                env.requestQuickSwitcher(workspace.managerWakeupScope, pid, requester)
+                return true
+            }
+            pause()
+        }
+        return false
+    }
+
+    static func requestQuickSwitcher(scope: String, pid: Int32, requester: Int32) {
         // The manager shows its panel first and activates itself then. Activating it from here could be faster than the
         // notification, and an active manager without a window opens the main window.
-        if let app = NSRunningApplication(processIdentifier: pid) { NSApp.yieldActivation(to: app) }
+        if let app = NSRunningApplication(processIdentifier: pid) { NSApp?.yieldActivation(to: app) }
         DistributedNotificationCenter.default().postNotificationName(
-            ManagerWakeup.quickSwitcherNotificationName, object: scope, userInfo: nil, deliverImmediately: true
+            ManagerWakeup.quickSwitcherNotificationName, object: scope,
+            userInfo: [ManagerWakeup.requesterKey: Int(requester)], deliverImmediately: true
         )
     }
 
@@ -107,22 +146,36 @@ enum ManagerLauncher {
         request: Request = .showMainWindow,
         environment: Environment? = nil
     ) -> ActionResult {
+        // Pressing the shortcut again while waiting would close the switcher as soon as it opens.
+        if request == .showQuickSwitcher, isRequestPending { return .requestPending }
+        return openOrWakeManager(workspace: workspace, request: request, environment: environment, retries: maximumRetries)
+    }
+
+    private static func openOrWakeManager(
+        workspace: SafarierWorkspace, request: Request, environment: Environment?, retries: Int
+    ) -> ActionResult {
         let env = environment ?? liveEnvironment(workspace: workspace)
         let scope = workspace.managerWakeupScope
 
         if let pid = env.managerPID(), env.isProcessAlive(pid) {
-            switch request {
-            case .showMainWindow:
+            if request == .showQuickSwitcher, env.isManagerReady(pid) {
+                env.requestQuickSwitcher(scope, pid, getpid())
+            } else if request == .showQuickSwitcher, retries > 0 {
+                isRequestPending = true
+                env.retryLater {
+                    isRequestPending = false
+                    _ = openOrWakeManager(workspace: workspace, request: request, environment: environment, retries: retries - 1)
+                }
+                return .requestPending
+            } else {
                 env.postWakeupNotification(scope)
                 _ = env.activateProcess(pid)
-            case .showQuickSwitcher:
-                env.requestQuickSwitcher(scope, pid)
             }
             return .wokeRunningManager(pid: pid)
         }
 
         var currentEnv = env.processEnvironment()
-        currentEnv[quickSwitcherEnvironmentKey] = request == .showQuickSwitcher ? "1" : nil
+        currentEnv[quickSwitcherEnvironmentKey] = request == .showQuickSwitcher ? String(getpid()) : nil
         let bundle = env.bundleURL()
         if bundle.pathExtension == "app" {
             env.openAppBundle(bundle, currentEnv)

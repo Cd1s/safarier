@@ -9,6 +9,15 @@ enum UILanguageLaunchPolicy {
     struct Attempt: Equatable {
         var language: String
         var date: Date
+        /// How often this language was asked for in a row.
+        var count = 1
+
+        static func next(_ language: String, after previous: Attempt?, now: Date) -> Attempt {
+            let continues = previous.map { $0.isRecent(at: now) && UILanguageLaunchPolicy.same($0.language, language) } ?? false
+            return Attempt(language: language, date: now, count: continues ? (previous?.count ?? 0) + 1 : 1)
+        }
+
+        func isRecent(at now: Date) -> Bool { abs(now.timeIntervalSince(date)) < UILanguageLaunchPolicy.attemptLifetime }
     }
 
     enum Decision: Equatable {
@@ -19,6 +28,10 @@ enum UILanguageLaunchPolicy {
 
     /// Long enough for a slow first launch, short enough that starting the app again later gets a new try.
     static let attemptLifetime: TimeInterval = 60
+
+    /// Two, because a process without the language argument is either our own child that lost it, which must not go on
+    /// forever, or a manager the user started while the lock was free for our child, which still needs its language.
+    static let maximumAttempts = 2
 
     /// The saved choice as a language we ship. An update can drop a table; asking for a missing one would
     /// silently give the user the development language (Chinese), so such a choice counts as "follow system".
@@ -48,17 +61,16 @@ enum UILanguageLaunchPolicy {
         now: Date
     ) -> Decision {
         let wanted = effectiveLanguage(stored: stored, shipped: shipped)
-        let recent = lastAttempt.flatMap { abs(now.timeIntervalSince($0.date)) < attemptLifetime ? $0.language : nil }
+        let recent = lastAttempt.flatMap { $0.isRecent(at: now) ? $0 : nil }
 
         if let requested {
             // Started in a language already. If that was not the last thing we asked for, somebody passed it on purpose.
             // If it was, the only reason to start over is that the user picked another language in the meantime.
-            guard let recent, same(requested, recent), !same(requested, wanted) else { return .proceed }
+            guard let recent, same(requested, recent.language), !same(requested, wanted) else { return .proceed }
             return .relaunch(wanted)
         }
-        // A recent attempt for this language without its argument means the argument does not reach the new process.
-        // Another attempt would end the same way, forever.
-        guard let wanted, !same(wanted, active), !same(wanted, recent) else { return .proceed }
+        guard let wanted, !same(wanted, active) else { return .proceed }
+        if let recent, same(wanted, recent.language), recent.count >= maximumAttempts { return .proceed }
         return .relaunch(wanted)
     }
 
@@ -80,8 +92,9 @@ enum UILanguageLaunchPolicy {
 /// Replaces the running manager with a new instance without ever leaving the user with none.
 ///
 /// The new instance needs `manager.lock`, so the old one lets go of it first. "The app was opened" is not proof that
-/// the new instance survived: the old one leaves only after another process owns the lock, and in every other case
-/// (launch failed, new instance died, nothing happened in time) takes the lock back and stays.
+/// the new instance survived, and neither is the lock, which it takes before it has an interface: the old one leaves only
+/// after another manager has reported that it is ready. In every other case (launch failed, new instance died, nothing
+/// happened in time) it takes the lock back and stays.
 /// A new instance that shows up after that finds the lock taken, brings this one to the front and exits.
 @MainActor
 final class UILanguageRelauncher {
@@ -107,12 +120,16 @@ final class UILanguageRelauncher {
         var releaseLock: () -> Void
         /// False when another process has taken the lock in the meantime.
         var reclaimLock: () -> Bool
-        /// The process that took the lock last, read without touching the lock.
-        var lockOwner: () -> Int32?
+        /// Another process that owns the lock and has finished starting, read without touching the lock.
+        var readyManager: () -> Int32?
         var isAlive: (Int32) -> Bool
+        var lastAttempt: () -> UILanguageLaunchPolicy.Attempt?
         var recordAttempt: (UILanguageLaunchPolicy.Attempt?) -> Void
-        /// Starts the new instance and returns a way to ask how far it got.
-        var open: (String?) -> () -> LaunchState
+        /// Starts the new instance under this identifier and returns a way to ask how far it got.
+        var open: (_ language: String?, _ id: String) -> () -> LaunchState
+        /// Makes the instance with this identifier exit by itself, however late it shows up.
+        var revoke: (_ id: String) -> Void
+        var terminate: (Int32) -> Void
         var now: () -> Date
     }
 
@@ -120,12 +137,11 @@ final class UILanguageRelauncher {
     static let handoverTimeout: TimeInterval = 15
 
     private struct Launch {
-        let language: String?
+        let id: String
         let state: () -> LaunchState
         let deadline: Date
         /// False when the lock is unusable; then "the app was opened" has to do.
         let watchesLock: Bool
-        let previousOwner: Int32?
     }
 
     private let environment: Environment
@@ -141,16 +157,16 @@ final class UILanguageRelauncher {
     func begin(language: String?) {
         guard launch == nil else { return }
         let watchesLock = environment.ownsLock()
-        let previousOwner = environment.lockOwner()
         // Before opening: the new process reads this record as soon as it runs.
-        environment.recordAttempt(language.map { .init(language: $0, date: environment.now()) })
+        environment.recordAttempt(language.map { .next($0, after: environment.lastAttempt(), now: environment.now()) })
         environment.releaseLock()
+        // An instance that replaces itself passes its identifier on, so that revoking it reaches the last one.
+        let id = UILanguage.relaunchID ?? UUID().uuidString
         launch = Launch(
-            language: language,
-            state: environment.open(language),
+            id: id,
+            state: environment.open(language, id),
             deadline: environment.now().addingTimeInterval(Self.handoverTimeout),
-            watchesLock: watchesLock,
-            previousOwner: previousOwner
+            watchesLock: watchesLock
         )
     }
 
@@ -161,21 +177,28 @@ final class UILanguageRelauncher {
         if launch.watchesLock {
             // Any other process will do: the instance we started may itself have been replaced
             // because the user switched the language once more.
-            if let owner = environment.lockOwner(), owner != launch.previousOwner, environment.isAlive(owner) {
-                return finish(.handedOver)
-            }
+            if let manager = environment.readyManager(), environment.isAlive(manager) { return finish(.handedOver) }
         } else if case .running = state {
             return finish(.handedOver)
         }
 
         switch state {
         case .failed:
-            return giveUp()
+            return giveUp(launch)
         case .running(let pid) where !environment.isAlive(pid):
-            return giveUp()
+            return giveUp(launch)
         case .pending, .running:
-            return environment.now() < launch.deadline ? .waiting : giveUp()
+            return environment.now() < launch.deadline ? .waiting : giveUp(launch)
         }
+    }
+
+    /// The user quits: the new instance must not come up after that.
+    func cancel() {
+        guard let launch else { return }
+        self.launch = nil
+        environment.revoke(launch.id)
+        environment.recordAttempt(nil)
+        if case .running(let pid) = launch.state(), environment.isAlive(pid) { environment.terminate(pid) }
     }
 
     /// The choice may have changed while a relaunch that then failed was under way.
@@ -183,9 +206,12 @@ final class UILanguageRelauncher {
         !UILanguageLaunchPolicy.same(environment.wantedLanguage(), language)
     }
 
-    private func giveUp() -> Outcome {
-        // Losing this race means somebody else became the manager after all.
-        guard environment.reclaimLock() else { return finish(.handedOver) }
+    private func giveUp(_ launch: Launch) -> Outcome {
+        // Somebody else holds the lock after all: a manager that is starting and may still fail. There cannot be two,
+        // so when the time is up it is the manager even if it has not reported.
+        guard environment.reclaimLock() else {
+            return environment.now() < launch.deadline ? .waiting : finish(.handedOver)
+        }
         // The attempt did not get as far as a wrong language, so it says nothing about loops: allow the next one.
         environment.recordAttempt(nil)
         return finish(.failed)
@@ -223,15 +249,21 @@ extension UILanguageRelauncher {
             ownsLock: { ManagerGUI.managerLock != nil },
             releaseLock: { ManagerGUI.releaseManagerLock() },
             reclaimLock: { ManagerGUI.acquireManagerLock(for: workspace) },
-            lockOwner: { ManagerLock.lastOwnerPID(in: workspace.locksDirectory) },
+            readyManager: {
+                let pid = ManagerLock.readyPID(in: workspace.locksDirectory)
+                return pid == getpid() ? nil : pid
+            },
             isAlive: { kill($0, 0) == 0 || errno == EPERM },
+            lastAttempt: { UILanguage.lastAttempt() },
             recordAttempt: { UILanguage.recordAttempt($0) },
-            open: { language in
+            open: { language, id in
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.createsNewApplicationInstance = true
                 configuration.arguments = UILanguage.launchArguments(for: language)
                 configuration.activates = true
-                configuration.environment = ManagerLauncher.forwardedEnvironment(ProcessInfo.processInfo.environment)
+                var variables = ManagerLauncher.forwardedEnvironment(ProcessInfo.processInfo.environment)
+                variables[UILanguage.relaunchIDKey] = id
+                configuration.environment = variables
                 let box = LaunchStateBox()
                 NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { @Sendable app, error in
                     if let app, error == nil {
@@ -242,6 +274,8 @@ extension UILanguageRelauncher {
                 }
                 return { box.get() }
             },
+            revoke: { UILanguage.revokeRelaunch($0) },
+            terminate: { kill($0, SIGTERM) },
             now: { Date() }
         )
     }

@@ -65,20 +65,46 @@ enum UILanguage {
 
     private static let attemptLanguageKey = "SafarierUILanguageRelaunchLanguage"
     private static let attemptDateKey = "SafarierUILanguageRelaunchDate"
+    private static let attemptCountKey = "SafarierUILanguageRelaunchCount"
+    private static let revokedKey = "SafarierRevokedUILanguageRelaunch"
+
+    static let relaunchIDKey = "SAFARIER_RELAUNCH_ID"
+
+    /// Set when this process was started to replace another manager. Taken out of the environment on the first use:
+    /// browser processes inherit the variables.
+    static let relaunchID: String? = {
+        let id = ProcessInfo.processInfo.environment[relaunchIDKey]
+        unsetenv(relaunchIDKey)
+        return id
+    }()
+
+    static func revokeRelaunch(_ id: String, in defaults: UserDefaults = .standard) {
+        defaults.set(id, forKey: revokedKey)
+        defaults.synchronize()
+    }
+
+    /// True when the manager that started this process was quit in the meantime.
+    static func isRevoked(_ id: String? = relaunchID, in defaults: UserDefaults = .standard) -> Bool {
+        guard let id else { return false }
+        defaults.synchronize()
+        return defaults.string(forKey: revokedKey) == id
+    }
 
     static func lastAttempt(in defaults: UserDefaults = .standard) -> UILanguageLaunchPolicy.Attempt? {
         guard let language = defaults.string(forKey: attemptLanguageKey),
               let date = defaults.object(forKey: attemptDateKey) as? Date else { return nil }
-        return .init(language: language, date: date)
+        return .init(language: language, date: date, count: max(1, defaults.integer(forKey: attemptCountKey)))
     }
 
     static func recordAttempt(_ attempt: UILanguageLaunchPolicy.Attempt?, in defaults: UserDefaults = .standard) {
         if let attempt {
             defaults.set(attempt.language, forKey: attemptLanguageKey)
             defaults.set(attempt.date, forKey: attemptDateKey)
+            defaults.set(attempt.count, forKey: attemptCountKey)
         } else {
             defaults.removeObject(forKey: attemptLanguageKey)
             defaults.removeObject(forKey: attemptDateKey)
+            defaults.removeObject(forKey: attemptCountKey)
         }
         // The other process reads this within milliseconds, and this one may exit right after.
         defaults.synchronize()
@@ -124,7 +150,8 @@ enum UILanguage {
                 NotificationCenter.default.addObserver(
                     forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main
                 ) { _ in
-                    DispatchQueue.main.async { showRelaunchFailure() }
+                    // Not right away: the alert would hold up the rest of the start until it is dismissed.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showRelaunchFailure() }
                 }
                 return true
             }
@@ -135,6 +162,9 @@ enum UILanguage {
 
     /// Kept for the lifetime of the process: it knows whether a relaunch is under way.
     @MainActor private static var menuRelauncher: UILanguageRelauncher?
+
+    @MainActor
+    static func cancelPendingRelaunch() { menuRelauncher?.cancel() }
 
     @MainActor
     private static func makeRelauncher(workspace: SafarierWorkspace) -> UILanguageRelauncher? {

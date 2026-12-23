@@ -59,6 +59,34 @@ final class ProfileLockTests: XCTestCase {
         reacquired.release()
     }
 
+    /// `isHeld` takes the lock for an instant. A manager that starts then must not take it for a running one and exit.
+    func testManagerLockSurvivesAnotherProcessLookingAtIt() throws {
+        let workspace = SafarierWorkspace(root: directory)
+        try ManagerLock.acquire(in: workspace.locksDirectory).release()
+        let probe = open(ManagerLock.lockURL(in: workspace.locksDirectory).path, O_RDONLY)
+        XCTAssertGreaterThanOrEqual(probe, 0)
+        XCTAssertEqual(flock(probe, LOCK_SH | LOCK_NB), 0)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.015) { close(probe) }
+        let lock = try ManagerLock.acquire(in: workspace.locksDirectory)
+        lock.release()
+    }
+
+    func testManagerIsReadyOnlyAfterItSaysSo() throws {
+        let locks = SafarierWorkspace(root: directory).locksDirectory
+        let first = try ManagerLock.acquire(in: locks)
+        XCTAssertNil(ManagerLock.readyPID(in: locks), "the lock is taken before there is an interface")
+        first.markReady()
+        XCTAssertEqual(ManagerLock.readyPID(in: locks), getpid())
+        first.release()
+
+        let second = try ManagerLock.acquire(in: locks)
+        defer { second.release() }
+        XCTAssertNil(ManagerLock.readyPID(in: locks), "a new owner with the same process ID starts over")
+        second.markReady()
+        try "4242\n".write(to: ManagerLock.lockURL(in: locks), atomically: false, encoding: .utf8)
+        XCTAssertNil(ManagerLock.readyPID(in: locks), "somebody else owns the lock now")
+    }
+
     /// A relaunching manager watches this to learn that its successor has taken over, so it must work after the
     /// release and must not take the lock itself, not even for a moment.
     func testManagerLockLastOwnerIsReadWithoutTouchingLock() throws {

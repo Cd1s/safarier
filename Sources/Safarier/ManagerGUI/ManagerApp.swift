@@ -9,6 +9,7 @@ enum ManagerGUI {
     private(set) static var managerLock: ManagerLock?
 
     static func start() -> Never {
+        if UILanguage.isRevoked() { exit(0) }
         let workspace: SafarierWorkspace
         do {
             workspace = try SafarierWorkspace.default()
@@ -18,6 +19,7 @@ enum ManagerGUI {
             exit(1)
         }
         guard acquireManagerLock(for: workspace, onAlreadyRunning: { pid in
+            guard !ManagerLauncher.passOnQuickSwitcherRequest(workspace: workspace) else { return }
             ManagerLauncher.wakeExistingManager(pid: pid, workspace: workspace)
         }) else {
             exit(0)
@@ -40,6 +42,8 @@ enum ManagerGUI {
         if managerLock != nil { return true }
         do {
             managerLock = try ManagerLock.acquire(in: workspace.locksDirectory)
+            // Taken back after a relaunch that failed: this manager has been up all the time.
+            if hasFinishedStarting { managerLock?.markReady() }
             return true
         } catch ManagerLockError.alreadyRunning(let pid) {
             onAlreadyRunning?(pid)
@@ -49,6 +53,15 @@ enum ManagerGUI {
             return true
         }
     }
+
+    /// The interface is up and requests are heard: a manager that waits to be replaced by this one can go now.
+    static func finishedStarting() {
+        if UILanguage.isRevoked() { exit(0) }
+        hasFinishedStarting = true
+        managerLock?.markReady()
+    }
+
+    private static var hasFinishedStarting = false
 
     /// 重启拉起新实例或退出前释放单实例锁，避免新实例误判双开。
     static func releaseManagerLock() {
@@ -212,6 +225,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     private(set) var quickSwitcher: QuickSwitcherController?
     /// The request arrived before the app had a model.
     private var wantsQuickSwitcher = false
+    private var quickSwitcherRequester: Int32?
     private var quickSwitcherObserver: NSObjectProtocol?
 
     func registerModel(_ model: ManagerModel) {
@@ -220,14 +234,18 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         guard wantsQuickSwitcher else { return }
         wantsQuickSwitcher = false
         // The main window is just being shown and would take the focus back.
-        DispatchQueue.main.async { [weak self] in self?.quickSwitcher?.show() }
+        DispatchQueue.main.async { [weak self] in
+            self?.quickSwitcher?.show(returningTo: self?.quickSwitcherRequester)
+        }
     }
 
-    func toggleQuickSwitcher() {
+    /// `requester`: the browser process that asked and gets the focus back.
+    func toggleQuickSwitcher(requester: Int32? = nil) {
         if let quickSwitcher {
-            quickSwitcher.toggle()
+            quickSwitcher.toggle(returningTo: requester)
         } else {
             wantsQuickSwitcher = true
+            quickSwitcherRequester = requester
         }
     }
 
@@ -246,10 +264,10 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         hasFinishedLaunching = true
-        if ProcessInfo.processInfo.environment[ManagerLauncher.quickSwitcherEnvironmentKey] != nil {
+        if let requester = ManagerLauncher.requester(in: ProcessInfo.processInfo.environment) {
             // Environments started from here inherit the variables and would pass the request on.
             unsetenv(ManagerLauncher.quickSwitcherEnvironmentKey)
-            toggleQuickSwitcher()
+            toggleQuickSwitcher(requester: requester)
         }
         // SwiftUI 的 Commands 会把嵌套语言菜单摊平，二级菜单用 AppKit 插进 App 菜单；
         // 放到下一个 runloop，等 SwiftUI 把主菜单建好。
@@ -258,6 +276,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         if let workspace = ManagerApp.workspace {
             startObservingWakeup(scope: workspace.managerWakeupScope)
         }
+        DispatchQueue.main.async { ManagerGUI.finishedStarting() }
         // SwiftUI 菜单不能放隐藏的备用快捷键：⌘·（中文输入法下的 ⌘`）和 ⇧⌘` 等反向组合在这里接住。⌘` 本身交给菜单。
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard let forward = WindowCycler.direction(for: event),
@@ -270,6 +289,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        UILanguage.cancelPendingRelaunch()
         stopObservingWakeup()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
@@ -322,9 +342,10 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             forName: ManagerWakeup.quickSwitcherNotificationName,
             object: scope,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] notification in
+            let requester = notification.userInfo?[ManagerWakeup.requesterKey] as? Int
             MainActor.assumeIsolated {
-                self?.toggleQuickSwitcher()
+                self?.toggleQuickSwitcher(requester: requester.flatMap { Int32(exactly: $0) })
             }
         }
     }

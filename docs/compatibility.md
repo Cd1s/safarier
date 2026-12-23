@@ -13,9 +13,18 @@ Safarier runs on macOS 14 and later. Private WebKit interfaces can change with e
 
 To run the suite on another system: `gh workflow run ci.yml --ref BRANCH -f os=macos-15` (or `xcode-27`).
 
-The tests use a debug build made on the system they run on. Users run a release build made on macOS 26. So a second check builds the arm64 package the way `release.yml` does and starts it on macOS 15, 26 and 27 with `scripts/smoke-test-package.py`: default and full privacy features, a proxy, a proxy chain, a browser window, and a proxy that is down. It runs once a day and on request: `gh workflow run ci.yml --ref BRANCH -f package=true`.
+The tests use a debug build without an app bundle, made on the system they run on. Users run a release build made on macOS 26, and macOS treats a bundled app differently: until v1.7.1 the released app refused every plain `http` address, and no test noticed. So `scripts/smoke-test-package.py` starts the package itself. It opens `http` pages with and without a proxy and through a proxy chain, imports an `http` subscription, runs two environments and a userscript at the same time, takes the proxy down, and starts the manager. It runs
+
+- in `release.yml`, on macOS 26, before the draft release is created;
+- once a day on macOS 15, 26 and 27, with an arm64 package built the way `release.yml` does;
+- on request: `gh workflow run ci.yml --ref BRANCH -f package=true`.
 
 Runners are Apple silicon virtual machines. Intel Macs, Touch ID, HDR displays and the canvas noise check on a real GPU are not covered.
+
+## Known differences
+
+- **macOS 27, plain `http` pages:** WebKit runs them in its Enhanced Security mode by default. JavaScript was about seven times slower there than on `https` pages in our measurement on a virtual machine (723 ms against 104 ms for the same loop; macOS 26: 118 ms against 113 ms). Safari uses the same engine default; Safarier does not change it.
+- **Location and speech recognition:** the app has no usage description for either, so WebKit refuses speech recognition with `service-not-allowed`. A page that asks for the location gets no answer. macOS does not end the app in either case.
 
 ## Private interfaces
 

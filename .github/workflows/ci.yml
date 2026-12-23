@@ -8,6 +8,9 @@ on:
   push:
     branches: [main, "claude/**"]
   pull_request:
+  # Once a day: the systems that pushes and pull requests do not cover. GitHub has no macOS 14 image any more.
+  schedule:
+    - cron: "17 19 * * *"
   workflow_dispatch:
     inputs:
       filter:
@@ -27,7 +30,8 @@ on:
 # A focused run proves only the tests it ran, so its name says so. Pushes and pull requests always run everything.
 # A run on another system than usual says so too.
 run-name: >-
-  ${{ inputs.package && 'Package check'
+  ${{ github.event_name == 'schedule' && 'Daily CI on the other macOS versions'
+  || inputs.package && 'Package check'
   || inputs.filter && inputs.os != 'macos-26' && format('Partial CI ({0}) on {1}', inputs.filter, inputs.os)
   || inputs.filter && format('Partial CI ({0})', inputs.filter)
   || inputs.os && inputs.os != 'macos-26' && format('Full CI on {0}', inputs.os)
@@ -38,20 +42,21 @@ permissions:
 
 # A newer run replaces the older one for the same branch, system and filter; different ones can run side by side.
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.package && 'package' || 'test' }}-${{ inputs.os || 'macos-26' }}-${{ inputs.filter }}
+  group: ci-${{ github.ref }}-${{ inputs.package && 'package' || 'test' }}-${{ github.event_name == 'schedule' && 'daily' || inputs.os || 'macos-26' }}-${{ inputs.filter }}
   cancel-in-progress: true
 
 jobs:
   test:
     if: ${{ !inputs.package }}
-    name: test (${{ matrix.part }})
-    runs-on: ${{ inputs.os || 'macos-26' }}
+    name: test (${{ matrix.part }})${{ matrix.os != 'macos-26' && format(' on {0}', matrix.os) || '' }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     # Three independent parts at the same time, so a crash in one does not hide the others. `rest` is defined by what the
     # other two leave out: a new suite or test target always runs without touching this file.
     strategy:
       fail-fast: false
       matrix:
+        os: ${{ github.event_name == 'schedule' && fromJSON('["macos-15", "xcode-27"]') || fromJSON(format('["{0}"]', inputs.os || 'macos-26')) }}
         part: ${{ inputs.filter && fromJSON('["filter"]') || fromJSON('["core-network-webkit", "live-agent-behavior", "rest"]') }}
     env:
       LIBRARIES: '^Safarier(Core|Network|WebKit)Tests\.'
@@ -75,7 +80,7 @@ jobs:
 
       # The app is released from Xcode 26, but this image selects Xcode 16 by default. Test on the old system what we ship.
       - name: Select the newest Xcode
-        if: inputs.os == 'macos-15'
+        if: matrix.os == 'macos-15'
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
 
       - name: Toolchain
@@ -128,7 +133,7 @@ jobs:
 
   # What users run is a release build made on macOS 26, not the debug build that the tests make on the system they run on.
   package:
-    if: ${{ inputs.package }}
+    if: ${{ inputs.package || github.event_name == 'schedule' }}
     runs-on: macos-26
     timeout-minutes: 60
     steps:

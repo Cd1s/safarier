@@ -6,7 +6,7 @@ public enum ProxyKind: String, Codable, Sendable, CaseIterable {
 }
 
 /// 出口代理的前置连接。已保存代理按 ID 引用，订阅节点按名字匹配刷新后的记录。
-public enum ProxyUpstream: Codable, Equatable, Sendable {
+public enum ProxyUpstream: Codable, Hashable, Sendable {
     case proxy(UUID)
     case node(subscriptionID: UUID, name: String)
     case custom(String)

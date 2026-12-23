@@ -71,6 +71,7 @@ final class ManagerModel: ObservableObject {
         case purgeProfile(Profile)
         case deleteSubscription(Subscription)
         case deleteProxy(ProxySettings)
+        case removeExtension(SafarierExtensionRecord)
     }
 
     struct Message: Identifiable {
@@ -80,7 +81,7 @@ final class ManagerModel: ObservableObject {
     }
 
     let workspace: SafarierWorkspace
-    private let credentials: any CredentialStore
+    let credentials: any CredentialStore
     private let proxyTester: ProxyConnectionTester.Test
     private var proxyTestTasks: [UUID: Task<Void, Never>] = [:]
     @Published private(set) var proxyTests: [UUID: ProxyTestState] = [:]
@@ -90,9 +91,12 @@ final class ManagerModel: ObservableObject {
     private var nodeTestRuns: [UUID: UUID] = [:]
     @Published private(set) var nodeTests: [NodeTestKey: ProxyTestState] = [:]
 
-    @Published private(set) var profiles: [Profile] = []
-    @Published private(set) var proxies: [ProxySettings] = []
-    @Published private(set) var subscriptions: [Subscription] = []
+    @Published private(set) var profiles: [Profile] = [] { didSet { profileSearchCache.invalidate() } }
+    @Published private(set) var proxies: [ProxySettings] = [] { didSet { profileSearchCache.invalidate() } }
+    @Published private(set) var subscriptions: [Subscription] = [] { didSet { profileSearchCache.invalidate() } }
+    var profileSearchCache = ProfileSearchCache()
+    /// Set by ⌘F, cleared by the search field once it has the focus.
+    @Published var wantsSearchFocus = false
     @Published var localNetworkSnapshot: NetworkStateSnapshot = NetworkStateSnapshot()
     @Published var isRefreshingLocalNetworks = false
     @Published var localNetworkExitIPs: [String: LocalNetworkExitIPState] = [:]
@@ -349,24 +353,6 @@ final class ManagerModel: ObservableObject {
 
     func profile(_ id: UUID) -> Profile? { profiles.first { $0.id == id } }
 
-    /// Search profiles by the labels people use to identify accounts: name, notes,
-    /// bound proxy/subscription/node, and startup URLs.
-    func profiles(matching query: String) -> [Profile] {
-        let tokens = query.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map { $0.lowercased() }
-        guard !tokens.isEmpty else { return profiles }
-        return profiles.filter { profile in
-            var fields = [profile.name, profile.notes, profile.nodeName ?? ""]
-            fields.append(contentsOf: profile.startupURLs.map(\.absoluteString))
-            if let proxyID = profile.proxyID, let proxy = proxy(proxyID) { fields.append(proxy.name) }
-            if let subscriptionID = profile.subscriptionID, let subscription = subscription(subscriptionID) {
-                fields.append(subscription.name)
-                fields.append(contentsOf: subscription.nodes.filter { $0.name == profile.nodeName }.map(\.name))
-            }
-            let haystack = fields.joined(separator: " ").lowercased()
-            return tokens.allSatisfy { haystack.localizedCaseInsensitiveContains($0) }
-        }
-    }
-
     func subscription(_ id: UUID) -> Subscription? { subscriptions.first { $0.id == id } }
     func proxy(_ id: UUID) -> ProxySettings? { proxies.first { $0.id == id } }
 
@@ -552,12 +538,17 @@ final class ManagerModel: ObservableObject {
         proxy.host = proxy.host.trimmingCharacters(in: .whitespacesAndNewlines)
         proxy.username = proxy.username?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !proxy.name.isEmpty else { throw ProxyManagementError.emptyName }
+        guard !proxy.host.isEmpty else { throw ProxyManagementError.emptyHost }
         if proxy.username?.isEmpty == true { throw ProxyManagementError.emptyUsername }
         try workspace.validateProxyChain(proxy)
         if case .custom(let json) = proxy.upstream {
             proxy.upstream = .custom(try CustomOutbound.encoded(CustomOutbound.parse(json)))
         }
-        let previous = try credentials.password(forKey: proxy.credentialKey)
+        // 仅在编辑已有且开启了认证的代理时读取旧密码，避免无认证代理触碰钥匙串。
+        let existing = isNew ? nil : try workspace.proxies.record(id: proxy.id)
+        let previous: String? = existing?.username?.isEmpty == false
+            ? try credentials.password(forKey: proxy.credentialKey)
+            : nil
         let next = proxy.username == nil ? nil : password ?? previous
         if proxy.username != nil, next?.isEmpty != false { throw ProxyManagementError.missingPassword }
         try withProxyPassword(next, previous: previous, key: proxy.credentialKey) {
@@ -793,7 +784,14 @@ final class ManagerModel: ObservableObject {
         let name = Profile.duplicateName(for: profile.name, existing: Set(profiles.map(\.name)))
         let copy = profile.duplicated(name: name)
         do {
-            try workspace.profiles.insert(copy)
+            // 先给新 ID 写好扩展关联再发布环境：任一步失败都不会出现设置没复制全的环境（指向不存在环境的关联不起作用）。
+            try workspace.copyExtensionEnablement(from: profile.id, to: copy.id)
+            do {
+                try workspace.profiles.insert(copy)
+            } catch {
+                try? workspace.forgetExtensions(for: copy.id)
+                throw error
+            }
         } catch {
             report(L10n.text("复制「%@」失败", profile.name), error)
             return nil
@@ -815,6 +813,8 @@ final class ManagerModel: ObservableObject {
                 }
                 try workspace.profiles.delete(id: profile.id)
                 workspace.removeRunnerArtifacts(for: profile.id)
+                // 环境已经删掉：清理扩展里的启用记录失败也不影响结果，遗留的 ID 不会再匹配任何环境。
+                try? workspace.forgetExtensions(for: profile.id)
                 reload()
             } catch {
                 report(L10n.text("删除「%@」失败", profile.name), error)
@@ -1010,61 +1010,66 @@ extension ManagerModel {
         }
     }
 
-    func importExtension(for profile: Profile) {
-        let panel = NSOpenPanel()
-        panel.title = L10n.text("加载扩展")
-        panel.message = L10n.text("选择包含 manifest.json 的扩展目录或 .appex 扩展包")
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    /// On and confirmed. Extensions enabled before their permissions were ever shown count as off.
+    func isExtension(_ record: SafarierExtensionRecord, enabledFor profileID: UUID) -> Bool {
+        workspace.isExtensionEnabled(record, for: profileID)
+    }
+
+    /// nil when the installed copy cannot be read: nothing can be shown, so nothing can be confirmed either.
+    func extensionPermissions(_ record: SafarierExtensionRecord) -> ExtensionPermissionSummary? {
+        do {
+            return try workspace.extensionPermissions(for: record)
+        } catch {
+            report(L10n.text("启用「%@」失败", record.name), error)
+            return nil
+        }
+    }
+
+    /// `summary` is the list the user was shown and agreed to. A running environment picks the change up right away.
+    func enableExtension(_ record: SafarierExtensionRecord, for profile: Profile, consentedTo summary: ExtensionPermissionSummary) {
+        do {
+            try workspace.enableExtension(record.id, for: profile.id, consentedTo: summary)
+            extensionChanged(for: [profile.id], failureTitle: L10n.text("更新扩展状态失败"))
+        } catch {
+            report(L10n.text("启用「%@」失败", record.name), error)
+        }
+    }
+
+    func disableExtension(_ record: SafarierExtensionRecord, for profile: Profile) {
+        do {
+            try workspace.disableExtension(record.id, for: profile.id)
+            extensionChanged(for: [profile.id], failureTitle: L10n.text("更新扩展状态失败"))
+        } catch {
+            report(L10n.text("停用「%@」失败", record.name), error)
+        }
+    }
+
+    func notInstalled(_ found: [InstalledSafariExtension]) -> [InstalledSafariExtension] {
+        found.filter { !workspace.isInstalled($0, among: extensions) }
+    }
+
+    /// Installs only. The caller asks for the permissions next and then calls `enableExtension`.
+    func installExtension(from url: URL) -> SafarierExtensionRecord? {
         do {
             let record = try workspace.importExtension(from: url)
-            try workspace.enableExtension(record.id, for: profile.id)
             reload()
-            broadcastProfilesSync()
-            notifyRunningProfilesReloadExtensions(
-                Array(record.enabledProfileIDs.union([profile.id])),
-                failureTitle: L10n.text("扩展加载失败")
-            )
+            return record
         } catch {
-            report(L10n.text("扩展加载失败"), error)
+            report(L10n.text("安装扩展失败"), error)
+            return nil
         }
     }
 
-    func setExtensionEnabled(_ ext: SafarierExtensionRecord, enabled: Bool, for profile: Profile) {
-        do {
-            if enabled {
-                try workspace.enableExtension(ext.id, for: profile.id)
-            } else {
-                try workspace.disableExtension(ext.id, for: profile.id)
-            }
-            reload()
-            broadcastProfilesSync()
-            notifyRunningProfilesReloadExtensions([profile.id], failureTitle: L10n.text("更新扩展状态失败"))
-        } catch {
-            report(L10n.text("更新扩展状态失败"), error)
-        }
-    }
-
-    func setExtensionPrivateBrowsing(_ ext: SafarierExtensionRecord, allowed: Bool) {
-        do {
-            try workspace.setExtensionPrivateBrowsing(ext.id, allowed: allowed)
-            reload()
-            broadcastProfilesSync()
-            let affectedIDs = extensions.first(where: { $0.id == ext.id })?.enabledProfileIDs ?? ext.enabledProfileIDs
-            notifyRunningProfilesReloadExtensions(Array(affectedIDs), failureTitle: L10n.text("更新扩展状态失败"))
-        } catch {
-            report(L10n.text("更新扩展状态失败"), error)
-        }
+    private func extensionChanged(for profileIDs: [UUID], failureTitle: String) {
+        reload()
+        broadcastProfilesSync()
+        notifyRunningProfilesReloadExtensions(profileIDs, failureTitle: failureTitle)
     }
 
     func removeExtension(_ ext: SafarierExtensionRecord) {
         do {
             _ = try workspace.removeExtension(id: ext.id)
-            reload()
-            broadcastProfilesSync()
-            notifyRunningProfilesReloadExtensions(Array(running), failureTitle: L10n.text("删除扩展失败"))
+            extensionChanged(for: Array(running), failureTitle: L10n.text("删除扩展失败"))
         } catch {
             report(L10n.text("删除扩展失败"), error)
         }
@@ -1141,41 +1146,6 @@ extension ManagerModel {
                     detail: L10n.text("配置已保存，但运行中环境的扩展同步未完全生效，可能需要重启对应环境：\n%@", details)
                 )
             }
-        }
-    }
-}
-
-// Compatibility surface used by the Safari extension catalog UI and its tests.
-extension ManagerModel {
-    func isExtension(_ record: SafarierExtensionRecord, enabledFor profileID: UUID) -> Bool {
-        workspace.isExtensionEnabled(record, for: profileID)
-    }
-
-    func extensionPermissions(_ record: SafarierExtensionRecord) -> ExtensionPermissionSummary {
-        (try? workspace.extensionPermissions(for: record)) ?? ExtensionPermissionSummary(permissions: [], hosts: [], optional: [])
-    }
-
-    func enableExtension(_ record: SafarierExtensionRecord, for profile: Profile, consentedTo summary: ExtensionPermissionSummary) {
-        do {
-            try workspace.enableExtension(record.id, for: profile.id, consentedTo: summary)
-            reload()
-        } catch {
-            report(L10n.text("启用「%@」失败", record.name), error)
-        }
-    }
-
-    func notInstalled(_ found: [InstalledSafariExtension]) -> [InstalledSafariExtension] {
-        found.filter { !workspace.isInstalled($0, among: extensions) }
-    }
-
-    func installExtension(from url: URL) -> SafarierExtensionRecord? {
-        do {
-            let record = try workspace.importExtension(from: url)
-            reload()
-            return record
-        } catch {
-            report(L10n.text("安装扩展失败"), error)
-            return nil
         }
     }
 }

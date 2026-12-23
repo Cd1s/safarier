@@ -180,6 +180,18 @@ final class ManagerWindowLifecycleTests: XCTestCase {
         XCTAssertEqual(detectedPID, getpid())
     }
 
+    /// Requests from browser windows wait until the manager is ready, so one that takes its lock back must say so again.
+    func testManagerIsReadyAgainAfterFailedRelaunch() throws {
+        defer { ManagerGUI.releaseManagerLock() }
+        ManagerGUI.releaseManagerLock()
+        XCTAssertTrue(ManagerGUI.acquireManagerLock(for: workspace))
+        ManagerGUI.finishedStarting()
+        XCTAssertEqual(ManagerLock.readyPID(in: workspace.locksDirectory), getpid())
+        ManagerGUI.releaseManagerLock()
+        XCTAssertTrue(ManagerGUI.acquireManagerLock(for: workspace))
+        XCTAssertEqual(ManagerLock.readyPID(in: workspace.locksDirectory), getpid())
+    }
+
     func testBrowserMenuAndDockMenuExposeOpenManagerEntry() throws {
         _ = NSApplication.shared
         let mainMenu = BrowserMenu.make()

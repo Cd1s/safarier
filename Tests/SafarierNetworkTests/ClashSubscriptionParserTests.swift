@@ -4,6 +4,11 @@ import SafarierCore
 @testable import SafarierNetwork
 
 final class ClashSubscriptionParserTests: XCTestCase {
+    func testBracketedIPv6ServerIsStoredWithoutBrackets() throws {
+        let node = try XCTUnwrap(SubscriptionParser.parse("proxies: [{name: v6, type: socks5, server: '[2001:db8::1]', port: 1080}]").first)
+        XCTAssertEqual(node.server, "2001:db8::1")
+    }
+
     func testLargeMixedFeedImportsHTTPSShadowsocksAndSOCKSWithoutDroppingNodes() throws {
         let counts: [(String, Int, String)] = [
             ("http", 200, "username: sample-user, password: sample-password, tls: true, sni: tls.example.com, skip-cert-verify: true"),

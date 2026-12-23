@@ -162,16 +162,17 @@ enum RunnerMain {
                 relaunch(arguments: arguments, languages: effectiveProfile.languages,
                          timeZoneIdentifier: effectiveProfile.timeZoneIdentifier, resolved: resolvedGeo)
             }
-            let privacy = CompositePrivacyAdapter([
-                PublicAPIPrivacyAdapter(),
-                SPIPrivacyAdapter(features: spiFeatures, diagnostics: diagnostics),
-            ])
+            let privacy = privacyAdapter(features: spiFeatures, diagnostics: diagnostics)
             // 本地网络拦截规则必须在第一个 WebView 和扩展后台创建前就位；拿不到规则时不启动，不在无防护状态下打开网页。
             let localNetworkRules = effectiveProfile.allowsLocalNetworkAccess ? nil : try LocalNetworkGuard.loadBlocking()
             let factory = WebViewConfigurationFactory(
                 credentials: KeychainCredentialStore(), privacy: privacy, extensionWorkspace: workspace, localNetworkRules: localNetworkRules
             )
             var output = try factory.make(profile: effectiveProfile, proxy: proxy)
+            // A proxied environment never opens a page while something in WebKit can still go around the proxy.
+            if let reason = ProxyBypassGuard.reasonNotToStart(output.report) {
+                fail(L10n.text("有会绕过代理的功能没能关掉，环境没有启动：%@", reason))
+            }
             if let displayState { output.report.set(displayState, for: .displayCapabilities) }
 
             let app = NSApplication.shared
@@ -201,6 +202,10 @@ enum RunnerMain {
         } catch {
             fail(L10n.text("Runner 启动失败：%@", String(describing: error)))
         }
+    }
+
+    static func privacyAdapter(features: SPIFeatures, diagnostics: SPIDiagnostics) -> CompositePrivacyAdapter {
+        CompositePrivacyAdapter([PublicAPIPrivacyAdapter(), SPIPrivacyAdapter(features: features, diagnostics: diagnostics)])
     }
 
     /// 跟随代理：重新启动过的 Runner 直接用带过来的结果；否则经代理探测出口国家（失败时按节点名推断）。

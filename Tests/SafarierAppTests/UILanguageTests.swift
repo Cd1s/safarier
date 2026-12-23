@@ -144,6 +144,274 @@ final class UILanguageTests: XCTestCase {
         XCTAssertEqual(ExecutableRole.resolve(["run", "--profile", "X"]), .runner)
     }
 
+    // MARK: - Decision at launch
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func decide(
+        stored: String?,
+        shipped: [String] = ["en", "ru", "tr", "zh-Hans"],
+        active: String? = "en",
+        requested: String? = nil,
+        attempt: String? = nil,
+        attemptAge: TimeInterval = 1
+    ) -> UILanguageLaunchPolicy.Decision {
+        UILanguageLaunchPolicy.decision(
+            stored: stored,
+            shipped: shipped,
+            active: active,
+            requested: requested,
+            lastAttempt: attempt.map { .init(language: $0, date: now.addingTimeInterval(-attemptAge)) },
+            now: now
+        )
+    }
+
+    func testLaunchRelaunchesOnlyWhenAnotherShippedLanguageIsWanted() {
+        XCTAssertEqual(decide(stored: "ru"), .relaunch("ru"))
+        XCTAssertEqual(decide(stored: "en"), .proceed, "already running in that language")
+        XCTAssertEqual(decide(stored: nil), .proceed)
+        XCTAssertEqual(decide(stored: "zh_hans"), .relaunch("zh-Hans"), "the shipped spelling is what the bundle finds")
+    }
+
+    /// Asking for a missing table would show the development language (Chinese) to somebody who never chose it.
+    func testLaunchIgnoresLanguageThatIsNoLongerShipped() {
+        XCTAssertEqual(decide(stored: "fr"), .proceed)
+        XCTAssertEqual(decide(stored: "ru", shipped: ["en", "zh-Hans"]), .proceed)
+        XCTAssertNil(UILanguageLaunchPolicy.effectiveLanguage(stored: "fr", shipped: ["en"]))
+    }
+
+    /// The argument arrived, but the process still runs in another language: starting over cannot change that.
+    func testLaunchDoesNotLoopWhenArgumentHasNoEffect() {
+        XCTAssertEqual(decide(stored: "ru", active: "en", requested: "ru", attempt: "ru"), .proceed)
+    }
+
+    /// The argument got lost on the way: the new process looks like a fresh start and must not try again and again.
+    func testLaunchDoesNotLoopWhenArgumentIsLost() {
+        XCTAssertEqual(decide(stored: "ru", active: "en", attempt: "ru"), .proceed)
+        XCTAssertEqual(decide(stored: "ru", active: "en", attempt: "ru", attemptAge: 3600), .relaunch("ru"),
+                       "a later start by the user gets a new try")
+        XCTAssertEqual(decide(stored: "ru", active: "en", attempt: "ru", attemptAge: -3600), .relaunch("ru"),
+                       "a record from the future (clock change) must not block forever")
+    }
+
+    /// The user switched again while the first relaunch was under way.
+    func testLaunchFollowsSecondQuickSwitch() {
+        XCTAssertEqual(decide(stored: "tr", active: "ru", requested: "ru", attempt: "ru"), .relaunch("tr"))
+        XCTAssertEqual(decide(stored: nil, active: "ru", requested: "ru", attempt: "ru"), .relaunch(nil))
+    }
+
+    func testLaunchRespectsLanguageGivenByHand() {
+        XCTAssertEqual(decide(stored: "ru", active: "tr", requested: "tr"), .proceed)
+    }
+
+    /// Whatever the new process ends up with, a chain of relaunches has to stop.
+    func testRelaunchChainAlwaysEnds() {
+        for argumentArrives in [true, false] {
+            for takesEffect in [true, false] {
+                var requested: String?
+                var active = "en"
+                var attempt: String?
+                var relaunches = 0
+                while case .relaunch(let language) = decide(
+                    stored: "ru", active: active, requested: requested, attempt: attempt
+                ) {
+                    relaunches += 1
+                    guard relaunches < 5 else { break }
+                    attempt = language
+                    requested = argumentArrives ? language : nil
+                    if argumentArrives, takesEffect, let language { active = language }
+                }
+                XCTAssertEqual(relaunches, 1, "arrives \(argumentArrives), takes effect \(takesEffect)")
+            }
+        }
+    }
+
+    func testRequestedLanguageIsReadFromArguments() {
+        XCTAssertEqual(UILanguageLaunchPolicy.requestedLanguage(in: ["Safarier"] + UILanguage.launchArguments(for: "zh-Hans")), "zh-Hans")
+        XCTAssertEqual(UILanguageLaunchPolicy.requestedLanguage(in: ["-AppleLanguages", "(\"en-GB\", ru)"]), "en-GB")
+        XCTAssertNil(UILanguageLaunchPolicy.requestedLanguage(in: ["Safarier"]))
+        XCTAssertNil(UILanguageLaunchPolicy.requestedLanguage(in: ["-AppleLanguages"]))
+        XCTAssertNil(UILanguageLaunchPolicy.requestedLanguage(in: ["-AppleLanguages", "()"]))
+    }
+
+    func testMenuChoiceRelaunchesOnlyWhenItChangesSomething() {
+        XCTAssertTrue(UILanguageLaunchPolicy.needsRelaunch(wanted: "ru", active: "en", requested: nil))
+        XCTAssertFalse(UILanguageLaunchPolicy.needsRelaunch(wanted: "en", active: "en", requested: nil))
+        XCTAssertTrue(UILanguageLaunchPolicy.needsRelaunch(wanted: nil, active: "ru", requested: "ru"))
+        XCTAssertFalse(UILanguageLaunchPolicy.needsRelaunch(wanted: nil, active: "en", requested: nil))
+    }
+
+    func testRelaunchRecordRoundTrips() {
+        XCTAssertNil(UILanguage.lastAttempt(in: defaults))
+        let attempt = UILanguageLaunchPolicy.Attempt(language: "ru", date: now)
+        UILanguage.recordAttempt(attempt, in: defaults)
+        XCTAssertEqual(UILanguage.lastAttempt(in: defaults), attempt)
+        UILanguage.recordAttempt(nil, in: defaults)
+        XCTAssertNil(UILanguage.lastAttempt(in: defaults))
+    }
+
+    // MARK: - Handover
+
+    /// Stands in for the other processes: who owns the lock, who is alive, how far the launch got.
+    private final class FakeSystem {
+        static let ownPID: Int32 = 100
+        var wanted: String? = "ru"
+        var lockWorks = true
+        var holder: Int32? = FakeSystem.ownPID
+        var lastOwner: Int32? = FakeSystem.ownPID
+        var alive: Set<Int32> = [FakeSystem.ownPID]
+        var state = UILanguageRelauncher.LaunchState.pending
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        var opened: [String?] = []
+        var holderWhenOpened: Int32?
+        var attempt: UILanguageLaunchPolicy.Attempt?
+
+        /// A new manager process that got the lock, the way `ManagerGUI.start()` does it.
+        func startManager(pid: Int32) {
+            alive.insert(pid)
+            guard holder == nil else { alive.remove(pid); return }
+            holder = pid
+            lastOwner = pid
+        }
+
+        func exit(pid: Int32) {
+            alive.remove(pid)
+            if holder == pid { holder = nil }
+        }
+
+        var managers: Set<Int32> { alive }
+
+        @MainActor
+        func makeRelauncher() -> UILanguageRelauncher {
+            UILanguageRelauncher(environment: .init(
+                wantedLanguage: { self.wanted },
+                ownsLock: { self.lockWorks },
+                releaseLock: { if self.holder == Self.ownPID { self.holder = nil } },
+                reclaimLock: {
+                    guard self.holder == nil else { return false }
+                    self.holder = Self.ownPID
+                    self.lastOwner = Self.ownPID
+                    return true
+                },
+                lockOwner: { self.lastOwner },
+                isAlive: { self.alive.contains($0) },
+                recordAttempt: { self.attempt = $0 },
+                open: { language in
+                    self.opened.append(language)
+                    self.holderWhenOpened = self.holder
+                    return { self.state }
+                },
+                now: { self.now }
+            ))
+        }
+    }
+
+    /// The reported bug: the old process must neither keep the lock nor leave before the new one owns it.
+    func testHandoverWaitsUntilNewInstanceOwnsLock() {
+        let system = FakeSystem()
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: "ru")
+        XCTAssertEqual(system.opened, ["ru"])
+        XCTAssertNil(system.holderWhenOpened, "the new instance exits when it finds the lock taken")
+        XCTAssertEqual(system.attempt?.language, "ru")
+        XCTAssertEqual(relauncher.poll(), .waiting)
+
+        system.alive.insert(200)
+        system.state = .running(pid: 200)
+        XCTAssertEqual(relauncher.poll(), .waiting, "running is not enough, it may still exit")
+
+        system.startManager(pid: 200)
+        XCTAssertEqual(relauncher.poll(), .handedOver)
+        XCTAssertFalse(relauncher.isBusy)
+        XCTAssertEqual(system.holder, 200)
+    }
+
+    func testFailedLaunchKeepsThisManager() {
+        let system = FakeSystem()
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: "ru")
+        system.state = .failed
+        XCTAssertEqual(relauncher.poll(), .failed)
+        XCTAssertEqual(system.holder, FakeSystem.ownPID)
+        XCTAssertNil(system.attempt, "the next start may try again")
+        XCTAssertFalse(relauncher.isBusy)
+    }
+
+    func testNewInstanceThatDiesBeforeTakingLockKeepsThisManager() {
+        let system = FakeSystem()
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: "ru")
+        system.state = .running(pid: 200)
+        XCTAssertEqual(relauncher.poll(), .failed)
+        XCTAssertEqual(system.holder, FakeSystem.ownPID)
+    }
+
+    func testHangingLaunchKeepsThisManagerAndLateInstanceLeaves() {
+        let system = FakeSystem()
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: "ru")
+        system.now += UILanguageRelauncher.handoverTimeout - 1
+        XCTAssertEqual(relauncher.poll(), .waiting)
+        system.now += 2
+        XCTAssertEqual(relauncher.poll(), .failed)
+        XCTAssertEqual(system.holder, FakeSystem.ownPID)
+
+        system.startManager(pid: 200)
+        XCTAssertEqual(system.managers, [FakeSystem.ownPID], "exactly one manager is left")
+    }
+
+    func testSomebodyElseTakingLockAtTheLastMomentCountsAsHandover() {
+        let system = FakeSystem()
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: "ru")
+        system.state = .failed
+        system.holder = 300 // has the lock but has not written its pid yet
+        XCTAssertEqual(relauncher.poll(), .handedOver)
+        XCTAssertEqual(system.holder, 300)
+    }
+
+    /// The new instance replaced itself because the user had switched once more.
+    func testHandoverAcceptsSuccessorOfNewInstance() {
+        let system = FakeSystem()
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: "ru")
+        system.state = .running(pid: 200)
+        system.startManager(pid: 200)
+        system.exit(pid: 200)
+        system.startManager(pid: 201)
+        XCTAssertEqual(relauncher.poll(), .handedOver)
+    }
+
+    func testSecondSwitchDoesNotOpenAnotherInstance() {
+        let system = FakeSystem()
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: "ru")
+        system.wanted = "tr"
+        relauncher.begin(language: "tr")
+        XCTAssertEqual(system.opened, ["ru"])
+        XCTAssertEqual(system.attempt?.language, "ru", "the running instance compares its own language with this")
+        XCTAssertTrue(relauncher.choiceChanged(since: "ru"))
+        XCTAssertFalse(relauncher.choiceChanged(since: "tr"))
+
+        system.state = .failed
+        XCTAssertEqual(relauncher.poll(), .failed)
+        relauncher.begin(language: "tr")
+        XCTAssertEqual(system.opened, ["ru", "tr"])
+    }
+
+    func testUnusableLockFallsBackToLaunchResult() {
+        let system = FakeSystem()
+        system.lockWorks = false
+        system.holder = nil
+        system.lastOwner = nil
+        let relauncher = system.makeRelauncher()
+        relauncher.begin(language: nil)
+        XCTAssertEqual(relauncher.poll(), .waiting)
+        system.alive.insert(200)
+        system.state = .running(pid: 200)
+        XCTAssertEqual(relauncher.poll(), .handedOver)
+    }
+
     // MARK: - Helpers
 
     /// 造一个最小 .app 结构：只把 `localized` 的语言放 `Localizable.strings`；

@@ -9,8 +9,6 @@ enum ManagerGUI {
     private(set) static var managerLock: ManagerLock?
 
     static func start() -> Never {
-        // 保存的界面语言要在建窗口前套用：没按它启动过就带 -AppleLanguages 重启自己。
-        UILanguage.applyAtLaunch()
         let workspace: SafarierWorkspace
         do {
             workspace = try SafarierWorkspace.default()
@@ -24,6 +22,9 @@ enum ManagerGUI {
         }) else {
             exit(0)
         }
+        // 保存的界面语言要在建窗口前套用：没按它启动过就带 -AppleLanguages 重启自己。
+        // After the lock check, so that a second start only wakes the running manager instead of relaunching first.
+        guard UILanguage.applyAtLaunch(workspace: workspace) else { exit(0) }
         _ = try? AgentSkillGuide.install()
         ManagerApp.main()
         releaseManagerLock()

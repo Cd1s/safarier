@@ -60,6 +60,13 @@ public final class ManagerLock {
         return readPID(at: lockURL(in: directory))
     }
 
+    /// The process that acquired the lock most recently, whether or not it still holds it.
+    /// Unlike `isHeld` this never touches the lock: `isHeld` takes it for a moment, and a new manager that tries to
+    /// acquire it in that moment would think another one is running and exit.
+    public static func lastOwnerPID(in directory: URL) -> Int32? {
+        readPID(at: lockURL(in: directory))
+    }
+
     public func release() {
         guard descriptor >= 0 else { return }
         flock(descriptor, LOCK_UN)

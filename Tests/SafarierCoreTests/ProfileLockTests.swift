@@ -59,6 +59,23 @@ final class ProfileLockTests: XCTestCase {
         reacquired.release()
     }
 
+    /// A relaunching manager watches this to learn that its successor has taken over, so it must work after the
+    /// release and must not take the lock itself, not even for a moment.
+    func testManagerLockLastOwnerIsReadWithoutTouchingLock() throws {
+        let workspace = SafarierWorkspace(root: directory)
+        XCTAssertNil(ManagerLock.lastOwnerPID(in: workspace.locksDirectory))
+
+        let lock = try ManagerLock.acquire(in: workspace.locksDirectory)
+        XCTAssertEqual(ManagerLock.lastOwnerPID(in: workspace.locksDirectory), getpid())
+        lock.release()
+        XCTAssertEqual(ManagerLock.lastOwnerPID(in: workspace.locksDirectory), getpid())
+
+        try "4242\n".write(to: ManagerLock.lockURL(in: workspace.locksDirectory), atomically: false, encoding: .utf8)
+        XCTAssertEqual(ManagerLock.lastOwnerPID(in: workspace.locksDirectory), 4242)
+        try "".write(to: ManagerLock.lockURL(in: workspace.locksDirectory), atomically: false, encoding: .utf8)
+        XCTAssertNil(ManagerLock.lastOwnerPID(in: workspace.locksDirectory), "the new owner has not written its pid yet")
+    }
+
     func testManagerLockDoesNotInterfereWithProfileLockOrCleanup() throws {
         let workspace = SafarierWorkspace(root: directory)
         let profileID = UUID()

@@ -223,8 +223,10 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         return loaded
     }
 
+    /// Runs after scripts or extensions changed: the toolbar button and the open panels show the new state.
     func refreshOpenUserScriptsPopovers() {
         for controller in controllers {
+            controller.updateExtensionsButton()
             controller.refreshUserScriptsPopoverIfShown()
         }
     }

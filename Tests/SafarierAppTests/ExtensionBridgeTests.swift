@@ -423,6 +423,26 @@ final class ExtensionBridgeTests: XCTestCase {
         XCTAssertEqual(context_.openTabs.count, 2, "both restored tabs are announced to the extension")
     }
 
+    /// The Extensions button, which opens an extension's popup, is in the toolbar while an extension is enabled.
+    func testExtensionsButtonFollowsEnabledExtensions() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, _, _, workspace, _) = try await makeSession()
+        let controller = session.openWindow(url: nil, background: true)
+        let button = NSToolbarItem.Identifier("extensions")
+        func isShown() -> Bool { controller.window.toolbar?.items.contains { $0.itemIdentifier == button } ?? false }
+        XCTAssertTrue(isShown())
+        XCTAssertNotNil(controller.extensionsButton, "popups are anchored to it")
+
+        let record = try XCTUnwrap(try workspace.extensionRecords().first)
+        let runtime = try XCTUnwrap(session.extensionRuntime)
+        runtime.unload(record)
+        session.refreshOpenUserScriptsPopovers()
+        XCTAssertFalse(isShown())
+        await runtime.load(record)
+        session.refreshOpenUserScriptsPopovers()
+        XCTAssertTrue(isShown())
+    }
+
     /// Startup tabs open after the extensions have loaded, so messages from their content scripts find a listener.
     func testStartupTabsWaitForExtensions() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }

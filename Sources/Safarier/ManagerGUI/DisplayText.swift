@@ -206,6 +206,26 @@ enum DisplayText {
                          result.nodes.count, result.skippedCount, detail)
     }
 
+    /// What is wrong with a line of a proxy list. `ProxyParseFailure` carries no text from the line, so no password can show up here.
+    static func proxyParseFailure(_ failure: ProxyParseFailure) -> String {
+        switch failure {
+        case .unrecognized: return L10n.text("无法识别这种写法。")
+        case .tooLong: return L10n.text("这一行太长，不是代理地址。")
+        case .unsupportedScheme(let scheme): return L10n.text("不支持 %@ 协议，这里只能导入 SOCKS5 和 HTTP 代理。", scheme)
+        case .invalidHost: return L10n.text("服务器地址无效；国际化域名请写成 xn-- 形式。")
+        case .unbracketedIPv6: return L10n.text("IPv6 地址要加方括号，例如 [2001:db8::1]:1080。")
+        case .missingPort: return L10n.text("缺少端口。")
+        case .invalidPort: return L10n.text("端口必须是 1–65535 之间的整数。")
+        case .emptyUsername: return L10n.text("用户名为空。")
+        case .missingPassword: return L10n.text("有用户名，但缺少密码。")
+        case .ambiguousHost:
+            return L10n.text("无法确定哪一段是服务器。请写成 socks5://用户名:密码@服务器:端口，并对特殊字符做百分号编码。")
+        case .ambiguousComma: return L10n.text("无法确定逗号后面是密码还是备注。请用制表符或空格分隔备注。")
+        case .multipleProxies: return L10n.text("一行里有多条代理，请每行只写一条。")
+        case .tooManyColumns: return L10n.text("列数太多，应为：服务器、端口、用户名、密码、备注。")
+        }
+    }
+
     /// 错误说明。订阅解析错误里可能带着整行链接（含密码），统一经 `sanitizeDiagnosticText` 脱敏后再返回。
     static func describe(_ error: Error) -> String {
         sanitizeDiagnosticText(rawDescribe(error))

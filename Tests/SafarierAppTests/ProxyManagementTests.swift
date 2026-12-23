@@ -295,45 +295,30 @@ final class ProxyManagementTests: XCTestCase {
     }
 
     func testBatchProxyLineReadinessAndPartialSuccessPhysicalLineRemoval() {
-        let blankUserLine = ProxyStringParser.parseBatch("socks5://%20:secret@192.0.2.40:1080#BlankUser").first
-        XCTAssertNotNil(blankUserLine)
-        XCTAssertFalse(ProxyEditorView.isBatchLineReady(blankUserLine!))
+        XCTAssertEqual(ProxyStringParser.parseBatch("socks5://%20:secret@192.0.2.40:1080#BlankUser").first?.failure, .emptyUsername)
+        XCTAssertEqual(ProxyStringParser.parseBatch("socks5://u2@192.0.2.42:1080#MissingPass").first?.failure, .missingPassword)
 
-        let missingPasswordLine = ProxyStringParser.parseBatch("socks5://u2@192.0.2.42:1080#MissingPass").first
-        XCTAssertNotNil(missingPasswordLine)
-        XCTAssertFalse(ProxyEditorView.isBatchLineReady(missingPasswordLine!))
-        XCTAssertTrue(ProxyEditorView.isBatchLineMissingPassword(missingPasswordLine!))
-
-        let rawBatch = """
+        let session = BatchProxyImportSession()
+        session.setText("""
         # keep comment
         socks5://u1:p1@192.0.2.41:1080#OK-1
         socks5://u2@192.0.2.42:1080#MissingPass
         socks5://u3:p3@192.0.2.43:1080#OK-2
-        """
-        let lines = ProxyStringParser.parseBatch(rawBatch)
-        let submitted: [(lineNumber: Int, proxy: ProxySettings, password: String?)] = lines.compactMap { line in
-            guard let parsed = line.parsed else { return nil }
-            let proxy = ProxySettings(
-                name: parsed.defaultDisplayName(fallbackKind: .socks5),
-                kind: parsed.kind ?? .socks5,
-                host: parsed.host,
-                port: parsed.port,
-                username: parsed.username
-            )
-            return (line.lineNumber, proxy, parsed.password)
-        }
-        let imported = [submitted[0].proxy, submitted[2].proxy]
-        let importedNumbers = ProxyEditorView.importedLineNumbers(submitted: submitted, imported: imported)
-        XCTAssertEqual(importedNumbers, [2, 4])
-
-        let remaining = ProxyEditorView.removingPhysicalLines(importedNumbers, from: rawBatch)
+        """)
+        XCTAssertFalse(session.importAll(into: model), "a line is left to correct")
+        XCTAssertEqual(model.proxies.map(\.name), ["OK-1", "OK-2"])
         XCTAssertEqual(
-            remaining,
+            session.text,
             """
             # keep comment
             socks5://u2@192.0.2.42:1080#MissingPass
             """
         )
+        XCTAssertNotNil(session.report)
+        session.setText("socks5://u2:p2@192.0.2.42:1080#Fixed")
+        XCTAssertNil(session.report)
+        XCTAssertTrue(session.importAll(into: model))
+        XCTAssertEqual(try credentials.password(forKey: XCTUnwrap(model.proxies.last).credentialKey), "p2")
     }
 
     func testDisplayTextSanitizesDiagnosticTextAndDescribesProxyValidationError() {

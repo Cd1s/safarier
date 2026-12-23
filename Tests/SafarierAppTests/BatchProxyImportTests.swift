@@ -161,4 +161,68 @@ final class BatchProxyImportTests: XCTestCase {
         XCTAssertThrowsError(try ManagerModel.readImportText(at: pipe)) { XCTAssertEqual($0 as? ImportFileSizeError, .notRegularFile) }
         XCTAssertThrowsError(try ManagerModel.readImportText(at: root)) { XCTAssertEqual($0 as? ImportFileSizeError, .notRegularFile) }
     }
+
+    // MARK: - Session
+
+    func testPreviewShowsStateOfEveryLineWithoutPasswords() {
+        let session = BatchProxyImportSession()
+        session.setText("192.0.2.1:1080:alice:hunter2\n192.0.2.1:1080:alice:hunter2\nhttp://[2001:db8::1]:8080\nalice:hunter2:x")
+        let rows = session.rows(existingNames: ["socks5 \u{B7} 192.0.2.1"])
+        XCTAssertEqual(rows.map(\.state), [
+            .ready(name: "SOCKS5 \u{B7} 192.0.2.1 (2)", detail: "SOCKS5 \u{B7} 192.0.2.1:1080", hasLogin: true),
+            .duplicate(ofLine: 1),
+            .ready(name: "HTTP \u{B7} 2001:db8::1", detail: "HTTP CONNECT \u{B7} [2001:db8::1]:8080", hasLogin: false),
+            .rejected(.invalidPort),
+        ])
+        XCTAssertFalse(String(describing: rows).contains("hunter2"))
+        XCTAssertFalse(DisplayText.proxyParseFailure(.invalidPort).contains("hunter2"))
+
+        session.defaultKind = .httpConnect
+        XCTAssertEqual(session.candidates.first?.item.proxy.kind, .httpConnect)
+    }
+
+    func testPastedTextHasTheSameSizeLimitAsAFile() {
+        let session = BatchProxyImportSession()
+        session.setText("192.0.2.1:1080")
+        session.setText(String(repeating: "a", count: ManagerModel.maxImportFileBytes + 1))
+        XCTAssertEqual(session.text, "192.0.2.1:1080")
+        XCTAssertNotNil(session.report)
+    }
+
+    func testLongTextIsParsedInTheBackgroundAndOnlyTheLastTextCounts() async {
+        let session = BatchProxyImportSession()
+        let long = String(repeating: "# comment\n", count: 10_000)
+        session.setText(long + "192.0.2.1:1")
+        XCTAssertTrue(session.isParsing)
+        XCTAssertFalse(session.importAll(into: model), "nothing may be imported before the text is parsed")
+        let first = session.parseTask
+        session.setText(long + "192.0.2.1:2")
+        await first?.value
+        await session.parseTask?.value
+        XCTAssertFalse(session.isParsing)
+        XCTAssertEqual(session.lines.map(\.parsed?.port), [2])
+    }
+
+    func testFileIsReadOffTheMainThreadAndCanBeCancelled() async {
+        let gate = DispatchSemaphore(value: 0)
+        let session = BatchProxyImportSession { _ in
+            XCTAssertFalse(Thread.isMainThread)
+            gate.wait()
+            return "192.0.2.1:1080"
+        }
+        session.setText("192.0.2.2:1080")
+        session.load(root)
+        XCTAssertTrue(session.isLoadingFile)
+        XCTAssertFalse(session.importAll(into: model))
+        session.cancelLoading()
+        XCTAssertFalse(session.isLoadingFile)
+        gate.signal()
+        await session.loadTask?.value
+        XCTAssertEqual(session.text, "192.0.2.2:1080", "a cancelled load must not replace the text")
+
+        session.load(root)
+        gate.signal()
+        await session.loadTask?.value
+        XCTAssertEqual(session.text, "192.0.2.1:1080")
+    }
 }

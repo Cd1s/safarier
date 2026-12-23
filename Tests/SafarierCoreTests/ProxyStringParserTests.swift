@@ -56,7 +56,9 @@ final class ProxyStringParserTests: XCTestCase {
     func testAutoFillSkipsSingleCharHostPortTypingButTriggersOnPaste() {
         XCTAssertNil(ProxyStringParser.parseForAutoFill(oldValue: "192.0.2.4:80", newValue: "192.0.2.4:808"))
         XCTAssertNotNil(ProxyStringParser.parseForAutoFill(oldValue: "", newValue: "192.0.2.4:8080"))
-        XCTAssertNotNil(ProxyStringParser.parseForAutoFill(oldValue: "192.0.2.4:8080:u:", newValue: "192.0.2.4:8080:u:p"))
+        // One more character is a keystroke: filling in here would send the rest of the password into the host field.
+        XCTAssertNil(ProxyStringParser.parseForAutoFill(oldValue: "192.0.2.4:8080:u:", newValue: "192.0.2.4:8080:u:p"))
+        XCTAssertNotNil(ProxyStringParser.parseForAutoFill(oldValue: "127.0.0.1", newValue: "192.0.2.4:8080:u:p"))
     }
 
     func testParsesFourPartColonProxyContainingAtSignInCredentials() throws {

@@ -153,6 +153,65 @@ final class ProxyStringParserRuleTests: XCTestCase {
         XCTAssertEqual(lines.map { $0.parsed?.port }, [1, 2, 3])
     }
 
+    // MARK: - Lists
+
+    private func batch(_ line: String) -> BatchProxyParseLine? { ProxyStringParser.parseBatch(line).first }
+
+    func testBatchAcceptsColumnsWithOptionalLabelAndScheme() {
+        let login = ParsedProxyString(host: "192.0.2.1", port: 1080, username: "alice", password: "secret")
+        func expect(_ line: String, _ expected: ParsedProxyString, kind: ProxyKind? = nil, name: String? = nil, _ at: UInt = #line) {
+            var expected = expected
+            (expected.kind, expected.suggestedName) = (kind, name)
+            XCTAssertEqual(batch(line)?.parsed, expected, line, line: at)
+            XCTAssertNil(batch(line)?.failure, line, line: at)
+        }
+        for line in ["192.0.2.1,1080,alice,secret", "192.0.2.1, 1080, alice, secret", "192.0.2.1\t1080\talice\tsecret",
+                     "192.0.2.1\t\t1080\t\talice\tsecret", "192.0.2.1   1080 alice    secret", "192.0.2.1:1080 alice secret",
+                     "192.0.2.1:1080,alice,secret", "192.0.2.1:1080:alice:secret,"] {
+            expect(line, login)
+        }
+        for line in ["192.0.2.1,1080,alice,secret,US-1", "192.0.2.1 1080 alice secret US-1", "192.0.2.1:1080:alice:secret US-1",
+                     "192.0.2.1:1080:alice:secret\tUS-1", "192.0.2.1:1080:alice:secret # US-1", "US-1\t192.0.2.1:1080:alice:secret",
+                     "US-1,192.0.2.1,1080,alice,secret", "alice:secret@192.0.2.1:1080 US-1", "alice:secret@192.0.2.1:1080,US-1"] {
+            expect(line, login, name: "US-1")
+        }
+        expect("192.0.2.1:1080:alice:secret\tUS, West 1", login, name: "US, West 1")
+        expect("socks5h://alice:secret@192.0.2.1:1080 US West", login, kind: .socks5, name: "US West")
+        expect("https://alice:secret@192.0.2.1:1080#US, West", login, kind: .httpConnect, name: "US, West")
+        expect("socks5://192.0.2.1 1080 alice secret", login, kind: .socks5)
+        expect("http,192.0.2.1,1080,alice,secret", login, kind: .httpConnect)
+
+        let open = ParsedProxyString(host: "192.0.2.1", port: 1080)
+        expect("192.0.2.1:1080 US-1", open, name: "US-1")
+        expect("192.0.2.1,1080,,,100% US", open, name: "100% US")
+        expect("2001:db8::1 1080", ParsedProxyString(host: "2001:db8::1", port: 1080))
+        // Separators inside a password are fine where the server follows it.
+        expect("alice:a b,c@192.0.2.1:1080", ParsedProxyString(host: "192.0.2.1", port: 1080, username: "alice", password: "a b,c"))
+        expect("192.0.2.1 1080 alice p@ss:1234", ParsedProxyString(host: "192.0.2.1", port: 1080, username: "alice", password: "p@ss:1234"))
+    }
+
+    func testBatchSaysWhatIsWrongWithALine() {
+        for (line, failure) in [
+            ("hello", .missingPort), ("192.0.2.1", .missingPort), ("192.0.2.1:99999:alice:secret", .invalidPort),
+            ("192.0.2.1 0 alice secret", .invalidPort), ("b\u{FC}cher.example:1080", .invalidHost), ("b\u{FC}cher.example 1080", .invalidHost),
+            ("2001:db8::1:1080:alice:secret", .unbracketedIPv6), ("vmess://c2VjcmV0", .unsupportedScheme("vmess")),
+            ("alice@192.0.2.1:1080", .missingPassword), ("192.0.2.1:1080:alice", .missingPassword), ("192.0.2.1,1080,alice,,US", .missingPassword),
+            (":secret@192.0.2.1:1080", .emptyUsername), ("192.0.2.1,1080,,secret", .emptyUsername),
+            ("192.0.2.1:1080:alice:se,cret", .ambiguousComma), ("alice.bob:1234:x@proxy.example.com:1080", .ambiguousHost),
+            ("alice:1234 x y@proxy.example.com:1080", .ambiguousHost), ("US 1 192.0.2.1 1080", .ambiguousHost),
+            ("192.0.2.1:1080, 192.0.2.2:1080", .multipleProxies),
+            ("alice:secret@192.0.2.1:1080 bob:secret@192.0.2.2:1080", .multipleProxies),
+            ("192.0.2.1,1080,alice,secret,US,1", .tooManyColumns), (String(repeating: "a", count: 5000), .tooLong),
+        ] as [(String, ProxyParseFailure)] {
+            XCTAssertEqual(batch(line)?.failure, failure, line)
+            XCTAssertFalse(String(describing: batch(line)?.failure).contains("secret"), line)
+        }
+    }
+
+    func testBatchLabelNeverSharesTextWithThePassword() {
+        XCTAssertEqual(batch("192.0.2.1 1080 alice secret secret-1")?.parsed?.suggestedName, "192.0.2.1:1080")
+    }
+
     /// Typing is not pasting: filling in at the first port digit sent every later keystroke into the host field.
     func testAutoFillNeverFiresWhileTyping() {
         for text in ["http://proxy.example.com:8080", "alice:secret@proxy.example.com:8080", "192.0.2.4:8080:u:pass"] {

@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 import SafarierBackup
 import SafarierCore
@@ -45,5 +47,26 @@ final class BackupModelTests: XCTestCase {
         let copy = try XCTUnwrap(target.proxies.first)
         XCTAssertEqual(imported.proxyID, copy.id)
         XCTAssertEqual(try target.credentials.password(forKey: copy.credentialKey), "secret")
+    }
+
+    /// Lays out both sheets with real content. The import shows its plan without being asked when there is no passphrase.
+    func testSheetsShowTheirContent() async throws {
+        let model = makeModel("a")
+        for name in ["Shop Tokyo", "Shop Osaka", "Research"] { try model.save(Profile(name: name, mode: .persistent, notes: "note"), isNew: true) }
+        let file = folder.appendingPathComponent("settings.safarierbackup")
+        _ = try await model.exportBackup(to: file, options: BackupOptions(passphrase: nil))
+        for (name, view) in [
+            ("export", AnyView(BackupExportView(model: model, selected: Set(model.profiles.map(\.id))))),
+            ("import", AnyView(BackupImportView(model: model, url: file))),
+        ] {
+            let host = NSHostingView(rootView: view)
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 540, height: 620), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFrontRegardless()
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            XCTAssertGreaterThan(host.fittingSize.height, 300, "\(name): the import is taller once it shows its plan")
+            window.close()
+        }
     }
 }

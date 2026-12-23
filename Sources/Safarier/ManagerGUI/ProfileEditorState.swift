@@ -69,7 +69,7 @@ struct ProfileEditorValues: Equatable {
         notes = original?.notes ?? ""
     }
 
-    /// 直连没有出口 IP 可跟随：把「跟随代理」的语言和时区改回跟随系统。
+    /// 切到代理时自动选上的「跟随代理」，切回直连时恢复默认的跟随系统。
     mutating func resetFollowProxyRegion() {
         if languageSource == .proxy { languageSource = .system }
         if timeZoneSource == .proxy { timeZoneSource = .system }
@@ -78,9 +78,6 @@ struct ProfileEditorValues: Equatable {
     func profile(original: Profile?) throws -> Profile {
         let tabs = try startupTabs.enumerated().map { try $0.element.validatedTab(at: $0.offset) }
 
-        if outboundKind == .direct, languageSource == .proxy || timeZoneSource == .proxy {
-            throw ProfileEditorError.invalid(L10n.text("「跟随代理」需要选择独立代理或订阅节点。"))
-        }
         if let message = ProfileEditorView.customRegionError(languageSource: languageSource, languages: languages, timeZoneSource: timeZoneSource, timeZone: timeZone) {
             throw ProfileEditorError.invalid(message)
         }

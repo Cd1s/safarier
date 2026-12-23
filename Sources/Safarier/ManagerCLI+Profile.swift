@@ -189,7 +189,6 @@ extension ManagerCLI {
         if args.value("--spi") == nil {
             profile.spi = SPIFeatures.defaultFeatures(hasProxy: profile.hasOutboundProxy)
         }
-        try validateFollowProxy(for: profile)
         try workspace.profiles.insert(profile)
         print(profile.id.uuidString)
         return 0
@@ -274,7 +273,6 @@ extension ManagerCLI {
             }
         }
 
-        try validateFollowProxy(for: profile)
         if let raw = args.value("--device") { profile.deviceModel = try parseDevice(raw) }
         if let spi = try args.spi() { profile.spi = spi }
         try workspace.profiles.update(profile)
@@ -284,12 +282,6 @@ extension ManagerCLI {
             print(L10n.text("已更新 %@", profile.name))
         }
         return 0
-    }
-
-    private static func validateFollowProxy(for profile: Profile) throws {
-        if !profile.hasOutboundProxy, profile.followProxyLanguages || profile.followProxyTimeZone {
-            throw CLIError(L10n.text("「跟随代理」需要选择独立代理或订阅节点。"))
-        }
     }
 
     /// profile 的重复 --url 替换整个启动列表；不传参数则保留原设置。

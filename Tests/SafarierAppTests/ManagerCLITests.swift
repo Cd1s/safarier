@@ -113,8 +113,13 @@ final class ManagerCLITests: XCTestCase {
         XCTAssertNil(updated.proxyID)
         XCTAssertTrue(updated.bypassSystemProxy)
 
-        XCTAssertNotEqual(ManagerCLI.run(["profile", "create", "--name", "InvalidFollow", "--bypass-system-proxy", "--lang", "proxy"]), 0, "本机网络直连不允许跟随代理语言")
-        XCTAssertNotEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--tz", "proxy"]), 0, "直连/本机网络环境不允许更新为跟随代理时区")
+        // Direct environments (including local-network direct) may follow the exit IP of the current network.
+        XCTAssertEqual(ManagerCLI.run(["profile", "create", "--name", "FollowExit", "--bypass-system-proxy", "--lang", "proxy", "--tz", "auto"]), 0)
+        let follower = try XCTUnwrap(workspace.profiles.all().first { $0.name == "FollowExit" })
+        XCTAssertTrue(follower.followProxyLanguages)
+        XCTAssertTrue(follower.followProxyTimeZone)
+        XCTAssertEqual(ManagerCLI.run(["profile", "update", created.id.uuidString, "--tz", "proxy"]), 0)
+        XCTAssertEqual(try workspace.profiles.record(id: created.id)?.followProxyTimeZone, true)
     }
 
     func testCLIProfileLocalInterfaceSelectionAndValidation() throws {

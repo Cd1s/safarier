@@ -56,9 +56,10 @@ public struct ProxyGeoResult: Equatable, Sendable {
     }
 }
 
-/// 按代理的出口 IP 推断国家，再给出语言和时区。
+/// 按出口 IP 推断国家，再给出语言和时区。
 ///
-/// 探测一律经代理（socks5h 让 DNS 也在代理那端解析），不会走直连；没有代理就不探测。
+/// 配置了代理的环境：探测一律经代理（`resolve`，socks5h 让 DNS 也在代理那端解析），不会退回直连。
+/// 直连环境（`resolveDirect`）：和它的网页一样走系统的路由和系统代理设置，跟上系统级 VPN 的出口。
 /// 依次请求 ipwho.is、api.ip.sb、Cloudflare trace，每个最多 `timeout` 秒，有一个成功就停。
 /// 都失败时按节点名里的国家线索（国旗、国家/城市名、两字母代码）推断；还不行返回 nil，调用方沿用系统设置。
 public enum ProxyGeoResolver {
@@ -93,6 +94,22 @@ public enum ProxyGeoResolver {
             if let code = inferCountry(from: hint), let result = result(country: code, timeZone: nil, source: .nameHint) {
                 return result
             }
+        }
+        return nil
+    }
+
+    /// 按系统的网络设置取一个 URL 的正文；失败返回 nil。测试里替换成假的。
+    public typealias DirectFetch = @Sendable (_ url: String, _ timeout: TimeInterval) -> String?
+
+    /// 直连环境的出口探测。只给出站为「直连」的环境用；配置了代理的环境永远走 `resolve`，不会退回直连探测。
+    /// 没有节点名可推断：全部失败返回 nil，调用方沿用系统设置。
+    public static func resolveDirect(timeout: TimeInterval = 4, fetch: DirectFetch = systemFetch) -> ProxyGeoResult? {
+        for endpoint in endpoints {
+            guard let body = fetch(endpoint.url, timeout),
+                  let parsed = parse(body, kind: endpoint.kind),
+                  let result = result(country: parsed.country, timeZone: parsed.timeZone, source: .lookup(endpoint.url))
+            else { continue }
+            return result
         }
         return nil
     }
@@ -233,6 +250,29 @@ public enum ProxyGeoResolver {
             }
         }
         return best?.code
+    }
+
+    // MARK: - 按系统设置请求
+
+    /// Not `curl`: it ignores the system's proxy settings, which is all that many VPN apps change. WebKit follows them, so
+    /// the lookup would see another exit than the pages.
+    public static let systemFetch: DirectFetch = { url, timeout in
+        guard let url = URL(string: url) else { return nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
+        // The default one names this app. The services know the other lookups as curl.
+        configuration.httpAdditionalHeaders = ["User-Agent": "curl/8.7.1"]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        final class Box: @unchecked Sendable { var body: String? }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        session.dataTask(with: url) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 200 { box.body = data.flatMap { String(data: $0, encoding: .utf8) } }
+            done.signal()
+        }.resume()
+        guard done.wait(timeout: .now() + timeout + 1) == .success else { return nil }
+        return box.body
     }
 
     // MARK: - 经代理请求

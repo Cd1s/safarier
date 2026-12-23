@@ -1,3 +1,4 @@
+import Network
 import XCTest
 import SafarierCore
 @testable import SafarierNetwork
@@ -121,6 +122,87 @@ final class ProxyGeoResolverTests: XCTestCase {
         XCTAssertNil(ProxyGeoResolver.resolve(proxy: nil, password: nil, nodeHint: nil, fetch: fake.fetch))
         XCTAssertNil(ProxyGeoResolver.resolve(proxy: nil, password: nil, nodeHint: "node-07", fetch: fake.fetch))
         XCTAssertTrue(fake.urls.isEmpty)
+    }
+
+    // MARK: - 直连（系统级 VPN）出口探测
+
+    func testResolveDirectUsesCurrentNetworkAndStopsAtFirstEndpoint() throws {
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _urls: [String] = []
+            var urls: [String] { lock.lock(); defer { lock.unlock() }; return _urls }
+            func add(_ url: String) { lock.lock(); _urls.append(url); lock.unlock() }
+        }
+        let recorder = Recorder()
+        let result = try XCTUnwrap(ProxyGeoResolver.resolveDirect { url, _ in
+            recorder.add(url)
+            return url == Self.ipsb ? #"{"country_code":"DE","timezone":"Europe/Berlin"}"# : nil
+        })
+        XCTAssertEqual(recorder.urls, [Self.ipwhois, Self.ipsb])
+        XCTAssertEqual(result.countryCode, "DE")
+        XCTAssertEqual(result.timeZoneIdentifier, "Europe/Berlin")
+        XCTAssertEqual(result.source, .lookup(Self.ipsb))
+    }
+
+    func testResolveDirectReturnsNilWhenEveryLookupFails() {
+        XCTAssertNil(ProxyGeoResolver.resolveDirect { _, _ in nil }, "直连没有节点名可推断，失败就是 nil")
+    }
+
+    /// The services must not learn the name of this app, and a service that never answers must not hold up the start.
+    func testSystemFetchGivesTheBodyOrGivesUpInTime() throws {
+        let body = #"{"country_code":"DE"}"#
+        let answering = try Responder("HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)")
+        XCTAssertEqual(ProxyGeoResolver.systemFetch(answering.url, 5), body)
+        XCTAssertTrue(answering.request.contains("User-Agent: curl/"), answering.request)
+        let refusing = try Responder("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        XCTAssertNil(ProxyGeoResolver.systemFetch(refusing.url, 5))
+        let silent = try Responder(nil), started = Date()
+        XCTAssertNil(ProxyGeoResolver.systemFetch(silent.url, 1))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 4)
+        XCTAssertFalse(silent.request.isEmpty, "the request arrived and got no answer")
+        XCTAssertNil(ProxyGeoResolver.systemFetch("not a url", 1))
+    }
+
+    /// Answers every connection to a local port with the same text, or never when there is none.
+    private final class Responder: @unchecked Sendable {
+        private final class Log: @unchecked Sendable {
+            var connections: [NWConnection] = []
+            var received = ""
+        }
+
+        private let queue: DispatchQueue
+        private let listener: NWListener
+        private let log: Log
+        let url: String
+
+        init(_ response: String?) throws {
+            let queue = DispatchQueue(label: "Responder"), log = Log(), ready = DispatchSemaphore(value: 0)
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            let listener = try NWListener(using: parameters)
+            listener.stateUpdateHandler = { state in
+                if case .ready = state { ready.signal() }
+            }
+            listener.newConnectionHandler = { connection in
+                log.connections.append(connection)
+                connection.start(queue: queue)
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+                    log.received += String(decoding: data ?? Data(), as: UTF8.self)
+                    guard let response else { return }
+                    connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                }
+            }
+            listener.start(queue: queue)
+            guard ready.wait(timeout: .now() + 5) == .success, let port = listener.port?.rawValue else { throw POSIXError(.EADDRNOTAVAIL) }
+            self.queue = queue
+            self.log = log
+            self.listener = listener
+            url = "http://127.0.0.1:\(port)/"
+        }
+
+        var request: String { queue.sync { log.received } }
+
+        deinit { listener.cancel() }
     }
 
     /// 真的跑一次 curl：代理端口没人监听，应当很快返回 nil，不挂住。

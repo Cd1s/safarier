@@ -68,10 +68,16 @@ final class ProxyLeakMatrixTests: XCTestCase {
                 if #available(macOS 26.0, *) { expected.append("dns-prefetch") }
                 if #available(macOS 26.4, *), variant.scheme == "https" { expected.append("webtransport") }
                 await lab.settle(until: expected.filter { $0 != "download" })
+                // This is only the control, and a busy machine sometimes loses one: start again what has not arrived.
+                let missing = expected.filter { $0 != "download" && !lab.arrived($0) }
+                if !missing.isEmpty {
+                    try await lab.startChannels(missing)
+                    await lab.settle(until: missing)
+                }
                 try await lab.startChannels(["download"])
                 await lab.settle(seconds: 1, until: ["download"])
                 printMatrix(lab, variant.name)
-                for tag in expected { 
+                for tag in expected {
                     let seen = lab.observe(tag)
                     XCTAssertTrue(tag == "dns-prefetch" ? seen.lookedUp : seen.direct, "\(variant.name) \(tag) was not seen going direct: \(seen.summary)")
                 }

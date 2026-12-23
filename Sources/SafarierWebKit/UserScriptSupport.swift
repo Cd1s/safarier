@@ -24,6 +24,7 @@ public final class UserScriptRuntime: NSObject {
         let sessionToken: String
         let generation: UInt64
         let record: SafarierUserScriptRecord
+        let rules: UserScriptRules
         let handler: ScriptMessageHandlerProxy
     }
 
@@ -290,6 +291,7 @@ public final class UserScriptRuntime: NSObject {
                     sessionToken: sessionToken,
                     generation: currentGeneration,
                     record: record,
+                    rules: UserScriptRules(record.metadata),
                     handler: proxy
                 )
             } else {
@@ -364,7 +366,7 @@ public final class UserScriptRuntime: NSObject {
             return
         }
 
-        guard UserScriptMatcher.matches(url: page.url, metadata: record.metadata) else {
+        guard binding.rules.matches(page.url) else {
             log("denied \(action) for \(record.name) on unmatched origin \(Self.sanitizedURLForLog(page.url))")
             replyHandler(nil, "Page origin does not match script @match/@include rules")
             return
@@ -712,72 +714,10 @@ public final class UserScriptRuntime: NSObject {
 
         return """
         (function() {
-          'use strict';
+        \(UserScriptMatcher.javaScript)
+          if (!__sfrMatches(\(UserScriptRules(record.metadata).javaScriptLiteral), window.location)) return;
           const __sfrMeta = \(metaJSON);
-          if (__sfrMeta.noFrames && window.self !== window.top) return;
-
-          function __sfrEscapeRegex(str) {
-            return str.replace(/[.+?^${}()|[\\]\\\\]/g, '\\\\$&');
-          }
-          function __sfrGlobMatch(glob, target) {
-            const re = new RegExp('^' + __sfrEscapeRegex(glob).replace(/\\*/g, '.*') + '$');
-            return re.test(target);
-          }
-          function __sfrGlobOrRegex(pattern, href) {
-            const p = String(pattern || '').trim();
-            if (p.length >= 2 && p.startsWith('/')) {
-              const last = p.lastIndexOf('/');
-              if (last > 0) {
-                try {
-                  return new RegExp(p.slice(1, last), p.slice(last + 1)).test(href);
-                } catch (_) {}
-              }
-            }
-            return __sfrGlobMatch(p, href);
-          }
-          function __sfrMatchPattern(pattern, href) {
-            const p = String(pattern || '').trim();
-            if (p === '<all_urls>' || p === '*') return true;
-            const sep = p.indexOf('://');
-            if (sep < 0) return __sfrGlobOrRegex(p, href);
-            let urlObj;
-            try { urlObj = new URL(href); } catch (_) { return false; }
-            const pScheme = p.slice(0, sep).toLowerCase();
-            const uScheme = urlObj.protocol.replace(/:$/, '').toLowerCase();
-            if (pScheme === '*') {
-              if (uScheme !== 'http' && uScheme !== 'https') return false;
-            } else if (pScheme !== uScheme) {
-              return false;
-            }
-            const rest = p.slice(sep + 3);
-            const slash = rest.indexOf('/');
-            const pHost = (slash < 0 ? rest : rest.slice(0, slash)).toLowerCase();
-            const pPath = slash < 0 ? '/*' : rest.slice(slash);
-            const uHost = urlObj.hostname.toLowerCase();
-            const uHostPort = urlObj.host.toLowerCase();
-            if (pHost !== '*') {
-              if (pHost.startsWith('*.')) {
-                const suffix = pHost.slice(2);
-                if (uHost !== suffix && !uHost.endsWith('.' + suffix) && uHostPort !== suffix && !uHostPort.endsWith('.' + suffix)) return false;
-              } else if (pHost.includes(':')) {
-                if (!__sfrGlobMatch(pHost, uHostPort)) return false;
-              } else {
-                if (!__sfrGlobMatch(pHost, uHost)) return false;
-              }
-            }
-            const uPath = (urlObj.pathname || '/') + (urlObj.search || '') + (urlObj.hash || '');
-            return __sfrGlobMatch(pPath, uPath);
-          }
-
           const __sfrHref = window.location.href;
-          for (const ex of __sfrMeta.excludeMatches) { if (__sfrMatchPattern(ex, __sfrHref)) return; }
-          for (const ex of __sfrMeta.excludes) { if (__sfrGlobOrRegex(ex, __sfrHref)) return; }
-          let __sfrMatched = false;
-          for (const m of __sfrMeta.matches) { if (__sfrMatchPattern(m, __sfrHref)) { __sfrMatched = true; break; } }
-          if (!__sfrMatched) {
-            for (const inc of __sfrMeta.includes) { if (__sfrGlobOrRegex(inc, __sfrHref)) { __sfrMatched = true; break; } }
-          }
-          if (!__sfrMatched) return;
           if (!\(record.requiresIsolatedWorld ? "true" : "false")) {
             const unsafeWindow = window;
             const GM_info = {
@@ -814,7 +754,8 @@ public final class UserScriptRuntime: NSObject {
             return;
           }
 
-          const __sfrStore = Object.assign(Object.create(null), \(storageJSON));
+          // Parsed, not written as a literal: in a literal, a stored "__proto__" key would set an object's prototype.
+          const __sfrStore = Object.assign(Object.create(null), JSON.parse(\(stringLiteral(storageJSON))));
           const __sfrScriptId = __sfrMeta.id;
           const __sfrToken = \(serializeJSON(["t": bridgeToken])).t;
           const __sfrListeners = new Map();
@@ -890,15 +831,18 @@ public final class UserScriptRuntime: NSObject {
           function GM_listValues() {
             return Object.keys(__sfrStore);
           }
+          function __sfrPut(object, key, value) {
+            Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
+          }
           function GM_getValues(keysOrDefaults) {
             const out = {};
             if (Array.isArray(keysOrDefaults)) {
               for (const k of keysOrDefaults) {
-                if (Object.prototype.hasOwnProperty.call(__sfrStore, k)) out[k] = __sfrStore[k];
+                if (Object.prototype.hasOwnProperty.call(__sfrStore, k)) __sfrPut(out, k, __sfrStore[k]);
               }
             } else if (keysOrDefaults && typeof keysOrDefaults === 'object') {
               for (const [k, def] of Object.entries(keysOrDefaults)) {
-                out[k] = Object.prototype.hasOwnProperty.call(__sfrStore, k) ? __sfrStore[k] : def;
+                __sfrPut(out, k, Object.prototype.hasOwnProperty.call(__sfrStore, k) ? __sfrStore[k] : def);
               }
             }
             return out;
@@ -1118,7 +1062,12 @@ public final class UserScriptRuntime: NSObject {
               let text = String(data: data, encoding: .utf8) else {
             return "{}"
         }
-        return text
+        return UserScriptMatcher.escapingLineSeparators(text)
+    }
+
+    private static func stringLiteral(_ text: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: text, options: .fragmentsAllowed) else { return "\"\"" }
+        return UserScriptMatcher.escapingLineSeparators(String(decoding: data, as: UTF8.self))
     }
 }
 

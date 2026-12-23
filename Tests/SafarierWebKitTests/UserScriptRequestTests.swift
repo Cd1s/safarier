@@ -298,6 +298,50 @@ final class UserScriptRequestTests: XCTestCase {
         XCTAssertEqual(answer["event"] as? String, "load", "\(answer)")
     }
 
+    /// A value can come from a page. Read back, it must be plain data and not change what an object inherits.
+    func testStoredValuesCannotSetPrototypes() async throws {
+        let page = try await openPage(header: ["@grant GM_setValue", "@grant GM_getValue"])
+        _ = try await page.call("""
+        await GM.setValue('data', JSON.parse('{"__proto__": {"admin": true}, "name": "\\u2028</script>"}'));
+        await GM.setValue('__proto__', { admin: true });
+        return 1;
+        """)
+        page.runtime.reload()
+        let next = try await page.openAnotherTab()
+        let seen = try await next.call("""
+        const data = GM_getValue('data');
+        return [String(data.admin), data.name, String(GM_getValue('admin')), String(GM_getValues(['__proto__']).admin)].join('|');
+        """) as? String
+        XCTAssertEqual(seen, "undefined|\u{2028}</script>|undefined|undefined")
+    }
+
+    /// `@grant none` scripts share the page's world. On a page they do not match, the page must not notice them.
+    func testUnmatchedPagesCannotNoticeAScript() async throws {
+        let html = """
+        <!doctype html><script>
+        window.calls = [];
+        const watch = (owner, name) => { const real = owner[name]; owner[name] = function () { window.calls.push(name); return real.apply(this, arguments); }; };
+        for (const name of ['trim', 'slice', 'indexOf', 'split', 'replace', 'startsWith', 'endsWith', 'toLowerCase', 'substring', 'includes']) watch(String.prototype, name);
+        for (const name of ['test', 'exec']) watch(RegExp.prototype, name);
+        for (const name of ['map', 'some', 'indexOf', 'includes', 'forEach', 'push']) { if (name !== 'push') watch(Array.prototype, name); }
+        watch(JSON, 'parse'); watch(JSON, 'stringify'); watch(Object, 'assign'); watch(window, 'URL');
+        </script>
+        """
+        let page = try await openPage(match: "*://elsewhere.safarier.test/*", header: ["@grant none"], grants: false, html: html, expectsScript: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let calls = try await page.webView.evaluateJavaScript("window.calls.join()") as? String
+        XCTAssertEqual(calls, "")
+        let ran = try await page.webView.evaluateJavaScript("typeof window.__run") as? String
+        XCTAssertEqual(ran, "undefined")
+    }
+
+    /// Userscripts are written for sloppy mode unless they opt in, for example with undeclared variables.
+    func testScriptsAreNotForcedIntoStrictMode() async throws {
+        let page = try await openPage(body: "undeclared = 'ok'; window.__sloppy = undeclared;")
+        let value = try await page.webView.callAsyncJavaScript("return window.__sloppy;", arguments: [:], in: nil, contentWorld: page.world) as? String
+        XCTAssertEqual(value, "ok")
+    }
+
     func testLogTextHidesQueriesAndStaysOnOneLine() {
         let text = UserScriptRuntime.sanitizedTextForLog("got https://user:pw@example.com/a?token=1#x then\n[userscript] fake wss://example.com/?k=2")
         XCTAssertEqual(text, "got https://example.com/a then [userscript] fake wss://example.com/")
@@ -319,6 +363,25 @@ final class UserScriptRequestTests: XCTestCase {
         let runtime: UserScriptRuntime
         let world: WKContentWorld
         let scriptID: UUID
+
+        func openAnotherTab() async throws -> Page {
+            let tab = WKWebView(frame: .zero, configuration: webView.configuration)
+            tab.loadHTMLString("<!doctype html><title>next</title>", baseURL: webView.url)
+            let page = Page(webView: tab, runtime: runtime, world: world, scriptID: scriptID)
+            try await page.waitUntilReady()
+            return page
+        }
+
+        /// The userscript has run in the page that is loading.
+        func waitUntilReady() async throws {
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline {
+                let ready = try? await webView.callAsyncJavaScript("return typeof window.__run;", arguments: [:], in: nil, contentWorld: world) as? String
+                if ready == "function" { return }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTFail("the userscript did not run")
+        }
 
         /// Runs `body` inside the script, where its `GM_*` functions are in scope.
         func call(_ body: String, _ arguments: [String: Any] = [:]) async throws -> Any? {
@@ -350,20 +413,24 @@ final class UserScriptRequestTests: XCTestCase {
         address: String = "http://public.safarier.test/",
         match: String = "*://*/*",
         header: [String] = [],
+        grants: Bool = true,
+        body: String = "",
+        html: String = "<!doctype html><title>public</title>",
+        expectsScript: Bool = true,
         allowsLocalNetwork: Bool = false,
         usesProxy: Bool = true
     ) async throws -> Page {
         let source = root.appendingPathComponent("probe.user.js")
-        let extra = header.map { "// \($0)" }.joined(separator: "\n")
+        let lines = (grants ? ["@grant GM_xmlhttpRequest", "@grant GM_openInTab"] : []) + header
+        let extra = lines.map { "// \($0)" }.joined(separator: "\n")
         try Data("""
         // ==UserScript==
         // @name         Probe
         // @version      1.0.0
         // @match        \(match)
-        // @grant        GM_xmlhttpRequest
-        // @grant        GM_openInTab
         \(extra)
         // ==/UserScript==
+        \(body)
         window.__run = (names, values, body) => {
           const make = eval('(async function(' + names.join(',') + ') {' + body + '\\n})');
           return make(...values);
@@ -378,15 +445,9 @@ final class UserScriptRequestTests: XCTestCase {
         let proxy = ProxySettings(name: "probe", kind: .httpConnect, host: "127.0.0.1", port: Int(port))
         let runtime = try XCTUnwrap(try UserScriptSupport.attach(profile: profile, workspace: workspace, to: configuration, proxy: usesProxy ? proxy : nil).runtime)
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.loadHTMLString("<!doctype html><title>public</title>", baseURL: URL(string: address))
+        webView.loadHTMLString(html, baseURL: URL(string: address))
         let page = Page(webView: webView, runtime: runtime, world: UserScriptRuntime.contentWorld(for: record.id), scriptID: record.id)
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline {
-            let ready = try? await webView.callAsyncJavaScript("return typeof window.__run;", arguments: [:], in: nil, contentWorld: page.world) as? String
-            if ready == "function" { return page }
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
-        XCTFail("the userscript did not run")
+        if expectsScript { try await page.waitUntilReady() } else { while webView.isLoading { try await Task.sleep(nanoseconds: 50_000_000) } }
         return page
     }
 }

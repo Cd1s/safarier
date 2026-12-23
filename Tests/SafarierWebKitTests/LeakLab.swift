@@ -5,16 +5,18 @@ import SafarierCore
 
 /// What the servers saw of one channel.
 struct LeakObservation: Equatable {
-    /// Reached through the proxy, or the proxy was asked to connect there.
+    /// The origin was reached on a connection the proxy opened.
     var proxied = false
-    /// Reached from a source port the proxy did not open.
+    /// The origin was reached on any other connection.
     var direct = false
+    /// The proxy was asked to connect to the channel's own host name.
+    var asked = false
     /// This machine resolved the channel's own host name itself.
     var lookedUp = false
 
     var leaks: Bool { direct || lookedUp }
     var summary: String {
-        let parts = [proxied ? "proxy" : nil, direct ? "DIRECT" : nil, lookedUp ? "LOCAL-DNS" : nil].compactMap { $0 }
+        let parts = [proxied ? "proxy" : asked ? "asked the proxy" : nil, direct ? "DIRECT" : nil, lookedUp ? "LOCAL-DNS" : nil].compactMap { $0 }
         return parts.isEmpty ? "none" : parts.joined(separator: "+")
     }
 }
@@ -47,6 +49,7 @@ final class LeakLab {
         proxy kind: Proxy?,
         features: SPIFeatures? = nil,
         mode: ProfileMode = .ephemeral,
+        catchesClickMeasurement: Bool = false,
         configure: (WKWebViewConfiguration) -> Void = { _ in }
     ) async throws {
         machine = LeakSocket.machineAddress() ?? LeakSocket.loopback
@@ -54,17 +57,22 @@ final class LeakLab {
         lookupStart = names?.lookups.count ?? 0
         let run = self.run
         let host = names == nil ? LeakSocket.text(machine) : "certificate.\(run).\(Self.domain)"
-        origin = try await LeakOrigin { port in
+        let proxy = try kind.map { _ in try LeakProxy() }
+        self.proxy = proxy
+        var bare: [String: UInt16?] = ["preconnect": nil, "webrtc-turn": nil]
+        // WebKit builds these URLs itself, without a port.
+        if catchesClickMeasurement { bare["click-measurement"] = .some(443) }
+        origin = try await LeakOrigin(bare: bare, takeTicket: { proxy?.takeTicket($0) ?? false }) { port in
             try LeakCertificate.make(
                 names: ["*.\(run).\(Self.domain)", "*.\(Self.domain)", Self.domain, "*.\(Self.otherDomain)", Self.otherDomain],
                 issuerURL: "http://\(host):\(port)/r/aia.cer",
                 ocspURL: "http://\(host):\(port)/r/ocsp"
             )
         }
-        stun = try LeakDatagramRecorder()
-        http3 = try LeakDatagramRecorder()
-        transport = try LeakDatagramRecorder()
-        proxy = try kind.map { _ in try LeakProxy() }
+        let isRelaying: @Sendable (UInt16) -> Bool = { proxy?.isRelaying($0) ?? false }
+        stun = try LeakDatagramRecorder(isProxied: isRelaying)
+        http3 = try LeakDatagramRecorder(isProxied: isRelaying)
+        transport = try LeakDatagramRecorder(isProxied: isRelaying)
         settings = zip([kind].compactMap { $0 }, [proxy].compactMap { $0 }).map { kind, proxy in
             ProxySettings(name: "leak", kind: kind == .socks5 ? .socks5 : .httpConnect, host: "127.0.0.1", port: Int(proxy.port))
         }.first
@@ -101,26 +109,45 @@ final class LeakLab {
     }
 
     func observe(_ tag: String) -> LeakObservation {
-        let egress = proxy?.egress ?? []
-        let ports: [UInt16]
+        var arrivals = origin.hits.filter { $0.tag == tag }.map(\.proxied)
         switch tag {
-        case "webrtc-stun": ports = stun.datagrams.map(\.port)
-        case "http3": ports = http3.datagrams.map(\.port)
-        case "webtransport": ports = transport.datagrams.map(\.port)
-        default: ports = origin.hits.filter { $0.tag == tag }.map(\.port)
+        case "webrtc-stun": arrivals += stun.datagrams.map(\.proxied)
+        case "http3": arrivals += http3.datagrams.map(\.proxied)
+        case "webtransport": arrivals += transport.datagrams.map(\.proxied)
+        default: break
         }
         let name = host(tag)
         return LeakObservation(
-            proxied: ports.contains(where: { egress.contains($0) }) || (names != nil && proxy?.targets.contains { $0.host == name } == true),
-            direct: ports.contains(where: { !egress.contains($0) }),
+            proxied: arrivals.contains(true),
+            direct: arrivals.contains(false),
+            asked: names != nil && proxy?.targets.contains { $0.host == name } == true,
             lookedUp: names?.lookups.contains(name) == true
         )
     }
 
-    /// TCP connections to the origin that did not come from the proxy, whether or not they sent a request.
-    var directConnections: Int {
-        let egress = proxy?.egress ?? []
-        return origin.accepted.filter { !egress.contains($0) }.count
+    /// Whether the channel did what it does: reach the origin, or for DNS prefetch look a name up.
+    func arrived(_ tag: String) -> Bool {
+        let seen = observe(tag)
+        return tag == "dns-prefetch" ? seen.lookedUp : seen.proxied || seen.direct
+    }
+
+    /// TCP connections to the origin that the proxy did not open, whether or not they sent a request.
+    var directConnections: Int { origin.directConnections }
+
+    /// Everything seen so far that went around the proxy.
+    private var directEvidence: Int {
+        directConnections + localLookups.count + [stun, http3, transport].reduce(0) { $0 + $1.datagrams.filter { !$0.proxied }.count }
+    }
+
+    /// Late connections count too: waits until three seconds have passed without new evidence in any of the labs.
+    static func waitForQuiet(_ labs: [LeakLab]) async {
+        let start = Date()
+        var last = labs.map { $0.directEvidence }, since = start
+        while Date().timeIntervalSince(since) < 3, Date().timeIntervalSince(start) < 15 {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            let now = labs.map { $0.directEvidence }
+            if now != last { last = now; since = Date() }
+        }
     }
 
     /// Names this machine resolved since the lab started: this lab's own hosts and the bare test domains.
@@ -138,7 +165,7 @@ final class LeakLab {
 
     /// Loads the test page over `scheme`, through a redirect from another host.
     func loadPage(_ scheme: String) async throws {
-        let start = url(scheme, "redirect", "/redirect-\(scheme)")
+        let start = url(scheme, "redirect", "/\(scheme)/redirect")
         if let failure = await browser.load(start) { throw LeakProbeError("page did not load: \(failure)") }
         guard browser.webView.url?.path == "/page.html" else { throw LeakProbeError("unexpected page \(String(describing: browser.webView.url))") }
     }
@@ -151,22 +178,22 @@ final class LeakLab {
     }
 
     /// Waits at least `seconds`, long enough for retries and slow starters such as ICE and Alt-Svc, and then until every
-    /// tag was observed or 25 seconds have passed.
+    /// tag has arrived or 25 seconds have passed.
     func settle(seconds: TimeInterval = 6, until tags: [String] = []) async {
         let start = Date()
         while Date().timeIntervalSince(start) < 25 {
             try? await Task.sleep(nanoseconds: 200_000_000)
-            if Date().timeIntervalSince(start) >= seconds, tags.allSatisfy({ observe($0) != LeakObservation() }) { return }
+            if Date().timeIntervalSince(start) >= seconds, tags.allSatisfy({ arrived($0) }) { return }
         }
     }
 
     private func addRoutes() {
         for scheme in ["http", "https"] {
-            origin.route("/redirect-\(scheme)", .init(status: "302 Found", headers: ["Location: \(url(scheme, "page", "/page.html"))"]))
+            origin.route("/\(scheme)/redirect", .init(status: "302 Found", headers: ["Location: \(url(scheme, "page", "/page.html"))"]))
         }
         var page = Self.page
         for (key, value) in [
-            "__HTTP_PORT__": "\(origin.httpPort)", "__STUN_PORT__": "\(stun.port)", "__TRANSPORT_PORT__": "\(transport.port)",
+            "__TURN_PORT__": "\(origin.barePorts["webrtc-turn"] ?? 0)", "__PRECONNECT_PORT__": "\(origin.barePorts["preconnect"] ?? 0)", "__STUN_PORT__": "\(stun.port)", "__TRANSPORT_PORT__": "\(transport.port)",
             "__ZONE__": names == nil ? "" : "\(run).\(Self.domain)", "__ADDRESS__": LeakSocket.text(machine),
         ] { page = page.replacingOccurrences(of: key, with: value) }
         // Report-only: the violations produce reports without blocking anything.
@@ -249,7 +276,7 @@ final class LeakLab {
       'modulepreload': () => link({ rel: 'modulepreload', href: u('modulepreload', '.js') }),
       'preload': () => link({ rel: 'preload', as: 'image', href: u('preload', '.png') }),
       'prefetch': () => link({ rel: 'prefetch', href: u('prefetch', '.html') }),
-      'preconnect': () => link({ rel: 'preconnect', href: u('preconnect') }),
+      'preconnect': () => link({ rel: 'preconnect', href: location.protocol + '//' + host('preconnect') + ':__PRECONNECT_PORT__' }),
       'dns-prefetch': () => link({ rel: 'dns-prefetch', href: u('dns-prefetch') }),
       'speculation': () => { add('script', { type: 'speculationrules' }).textContent = JSON.stringify({ prefetch: [{ source: 'list', urls: [u('speculation', '.html')] }] }); },
       'fetch': () => { fetch(u('fetch')).catch(() => {}); },
@@ -293,7 +320,7 @@ final class LeakLab {
       'webrtc': () => {
         const pc = window.pc = new RTCPeerConnection({ iceServers: [
           { urls: 'stun:' + host('webrtc-stun') + ':__STUN_PORT__' },
-          { urls: 'turn:' + host('webrtc-turn') + ':__HTTP_PORT__?transport=tcp', username: 'leak', credential: 'leak' },
+          { urls: 'turn:' + host('webrtc-turn') + ':__TURN_PORT__?transport=tcp', username: 'leak', credential: 'leak' },
         ] });
         window.candidates = [];
         pc.onicecandidate = event => { if (event.candidate) window.candidates.push(event.candidate.candidate); };

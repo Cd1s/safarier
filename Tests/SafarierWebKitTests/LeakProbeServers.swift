@@ -4,8 +4,9 @@ import Foundation
 import Network
 import Security
 
-// Servers for ProxyLeakMatrixTests. The question they answer is always the same: which TCP or UDP source port did
-// a connection to the origin come from? The proxy knows every port it opened itself; any other port is a leak.
+// Servers for ProxyLeakMatrixTests. The question they answer is always the same: did the proxy open this connection to
+// the origin? For each one it opens, the proxy issues a ticket for the source port, and the origin takes the ticket when
+// it accepts the connection. A connection without a ticket is a leak, even from a port the proxy used before.
 
 struct LeakProbeError: Error, CustomStringConvertible {
     let description: String
@@ -35,7 +36,7 @@ enum LeakSocket {
         return fd
     }
 
-    static func bound(_ type: Int32, port: UInt16 = 0, host: in_addr_t) throws -> Int32 {
+    static func bound(_ type: Int32, port: UInt16 = 0, host: in_addr_t, listens: Bool = true) throws -> Int32 {
         let fd = try open(type)
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
@@ -43,7 +44,7 @@ enum LeakSocket {
         let status = withUnsafePointer(to: &local) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
-        guard status == 0, type != SOCK_STREAM || listen(fd, 128) == 0 else {
+        guard status == 0, type != SOCK_STREAM || !listens || listen(fd, 128) == 0 else {
             let code = errno
             close(fd)
             throw LeakProbeError("bind \(port): errno \(code)")
@@ -60,9 +61,11 @@ enum LeakSocket {
         return UInt16(bigEndian: local.sin_port)
     }
 
-    /// Everything the proxy dials lives on this machine.
-    static func connectLoopback(port: UInt16) -> Int32? {
-        guard let fd = try? open(SOCK_STREAM) else { return nil }
+    /// Everything the proxy dials lives on this machine. `willConnect` gets the source port before the first packet leaves,
+    /// so the other end cannot see the connection earlier than the caller knows its port.
+    static func connectLoopback(port: UInt16, willConnect: (UInt16) -> Void) -> Int32? {
+        guard let fd = try? bound(SOCK_STREAM, host: loopback, listens: false) else { return nil }
+        willConnect(localPort(fd))
         var remote = address(port: port, host: loopback)
         let status = withUnsafePointer(to: &remote) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
@@ -164,7 +167,11 @@ final class LeakProxy: @unchecked Sendable {
     private var stopped = false
     private var open: Set<Int32> = []
     private var targetList: [Target] = []
-    private var egressPorts: Set<UInt16> = []
+    /// Source port → the connection it was issued for.
+    private var tickets: [UInt16: UUID] = [:]
+    private var relayPorts: Set<UInt16> = []
+    /// Descriptor of an open upstream connection → its ticket.
+    private var issued: [Int32: (port: UInt16, id: UUID)] = [:]
     private var associations = 0
     private var relayed = 0
     private let finished = DispatchSemaphore(value: 0)
@@ -183,8 +190,10 @@ final class LeakProxy: @unchecked Sendable {
 
     /// Destinations clients asked for.
     var targets: [Target] { locked { targetList } }
-    /// Source ports of the connections the proxy opened.
-    var egress: Set<UInt16> { locked { egressPorts } }
+    /// True once for each connection the proxy opened from `port`.
+    func takeTicket(_ port: UInt16) -> Bool { locked { tickets.removeValue(forKey: port) != nil } }
+    /// Whether the proxy is relaying UDP from `port` right now.
+    func isRelaying(_ port: UInt16) -> Bool { locked { relayPorts.contains(port) } }
     var udpAssociations: Int { locked { associations } }
     var relayedDatagrams: Int { locked { relayed } }
 
@@ -226,8 +235,15 @@ final class LeakProxy: @unchecked Sendable {
     }
 
     private func release(_ fd: Int32) {
-        _ = locked { open.remove(fd) }
+        let ticket = locked { () -> (port: UInt16, id: UUID)? in
+            open.remove(fd)
+            return issued.removeValue(forKey: fd)
+        }
         close(fd)
+        // Normally the origin took the ticket long ago. The short delay is for a connection it has not accepted yet.
+        if let ticket {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [self] in discardTicket(ticket.port, ticket.id) }
+        }
     }
 
     private func serve(_ client: Int32) {
@@ -288,11 +304,20 @@ final class LeakProxy: @unchecked Sendable {
 
     private func dial(_ target: Target) -> Int32? {
         locked { targetList.append(target) }
-        guard let upstream = LeakSocket.connectLoopback(port: target.port) else { return nil }
-        // Known before a single byte is relayed, so the origin never sees a port it cannot attribute.
-        let source = LeakSocket.localPort(upstream)
-        _ = locked { egressPorts.insert(source) }
-        return track(upstream) ? upstream : nil
+        let id = UUID()
+        var source: UInt16 = 0
+        let upstream = LeakSocket.connectLoopback(port: target.port) { port in
+            source = port
+            locked { tickets[port] = id }
+        }
+        guard let upstream else { discardTicket(source, id); return nil }
+        guard track(upstream) else { return nil }
+        locked { issued[upstream] = (source, id) }
+        return upstream
+    }
+
+    private func discardTicket(_ port: UInt16, _ id: UUID) {
+        locked { () -> Void in if tickets[port] == id { tickets[port] = nil } }
     }
 
     private func relay(_ client: Int32, _ upstream: Int32) {
@@ -319,12 +344,16 @@ final class LeakProxy: @unchecked Sendable {
     private func associate(_ client: Int32) {
         guard let inbound = try? LeakSocket.bound(SOCK_DGRAM, host: LeakSocket.loopback),
               let outbound = try? LeakSocket.bound(SOCK_DGRAM, host: LeakSocket.loopback) else { return }
-        defer { close(inbound); close(outbound) }
         let relayPort = LeakSocket.localPort(inbound)
         let source = LeakSocket.localPort(outbound)
+        defer {
+            _ = locked { relayPorts.remove(source) }
+            close(inbound)
+            close(outbound)
+        }
         locked {
             associations += 1
-            egressPorts.insert(source)
+            relayPorts.insert(source)
         }
         LeakSocket.write(client, [5, 0, 0, 1, 127, 0, 0, 1, UInt8(relayPort >> 8), UInt8(relayPort & 0xFF)])
         var peer: sockaddr_in?
@@ -358,9 +387,8 @@ final class LeakProxy: @unchecked Sendable {
 /// Records UDP packets on one port and answers STUN binding requests, so ICE behaves as with a real STUN server.
 final class LeakDatagramRecorder: @unchecked Sendable {
     struct Datagram: Sendable {
-        let port: UInt16
+        let proxied: Bool
         let isSTUN: Bool
-        let size: Int
     }
 
     let port: UInt16
@@ -368,8 +396,10 @@ final class LeakDatagramRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     private var received: [Datagram] = []
+    private let isProxied: @Sendable (UInt16) -> Bool
 
-    init() throws {
+    init(isProxied: @escaping @Sendable (UInt16) -> Bool) throws {
+        self.isProxied = isProxied
         fd = try LeakSocket.bound(SOCK_DGRAM, host: LeakSocket.any)
         port = LeakSocket.localPort(fd)
         LeakSocket.thread { [self] in loop() }
@@ -396,8 +426,9 @@ final class LeakDatagramRecorder: @unchecked Sendable {
             guard LeakSocket.readable(fd), let packet = LeakSocket.receiveDatagram(fd) else { continue }
             let bytes = packet.bytes
             let isSTUN = bytes.count >= 20 && bytes[4..<8].elementsEqual([0x21, 0x12, 0xA4, 0x42])
+            let proxied = isProxied(UInt16(bigEndian: packet.from.sin_port))
             lock.lock()
-            received.append(Datagram(port: UInt16(bigEndian: packet.from.sin_port), isSTUN: isSTUN, size: bytes.count))
+            received.append(Datagram(proxied: proxied, isSTUN: isSTUN))
             lock.unlock()
             if isSTUN, bytes[0] == 0, bytes[1] == 1 {
                 // XOR-MAPPED-ADDRESS with the address the packet came from.
@@ -526,13 +557,14 @@ final class LeakNameServer: @unchecked Sendable {
     }
 }
 
-/// HTTP/1.1 and HTTPS origin on every interface of this machine. It records the source port of every connection and
-/// the path of every request.
+/// HTTP/1.1 and HTTPS origin on every interface of this machine. It records every connection and the path of every
+/// request, and whether the proxy opened the connection. Channels that connect without sending a request get a port of
+/// their own.
 final class LeakOrigin: @unchecked Sendable {
     struct Hit: Sendable {
         /// Last path component without its extension.
         let tag: String
-        let port: UInt16
+        let proxied: Bool
     }
 
     struct Reply: Sendable {
@@ -544,21 +576,31 @@ final class LeakOrigin: @unchecked Sendable {
 
     let httpPort: UInt16
     let tlsPort: UInt16
+    /// Ports that only record who connects, by channel.
+    let barePorts: [String: UInt16]
     private let queue: DispatchQueue
     private let listeners: [NWListener]
     private let state: State
 
     private final class State: @unchecked Sendable {
         var hits: [Hit] = []
-        var accepted: [UInt16] = []
+        var direct = 0
+        var openings: [String: Data] = [:]
         var connections: [NWConnection] = []
         var routes: [String: Reply] = [:]
+        let takeTicket: @Sendable (UInt16) -> Bool
+
+        init(takeTicket: @escaping @Sendable (UInt16) -> Bool) { self.takeTicket = takeTicket }
     }
 
-    /// `identity` gets the HTTP port, because the certificate names URLs on it.
-    init(identity: (UInt16) throws -> (identity: SecIdentity, issuer: Data)) async throws {
+    /// `identity` gets the HTTP port, because the certificate names URLs on it. `bare` lists the channels that get a port
+    /// of their own; nil means any free port.
+    init(
+        bare: [String: UInt16?], takeTicket: @escaping @Sendable (UInt16) -> Bool,
+        identity: (UInt16) throws -> (identity: SecIdentity, issuer: Data)
+    ) async throws {
         let queue = DispatchQueue(label: "LeakOrigin")
-        let state = State()
+        let state = State(takeTicket: takeTicket)
         let plain = NWParameters.tcp
         let http = try NWListener(using: plain)
         httpPort = try await Self.start(http, on: queue, state: state)
@@ -568,15 +610,28 @@ final class LeakOrigin: @unchecked Sendable {
         sec_protocol_options_set_local_identity(options.securityProtocolOptions, local)
         let secure = try NWListener(using: NWParameters(tls: options))
         tlsPort = try await Self.start(secure, on: queue, state: state)
-        listeners = [http, secure]
+        var listeners = [http, secure]
+        var ports: [String: UInt16] = [:]
+        for (tag, wanted) in bare {
+            let parameters = NWParameters.tcp
+            // Labs that need a fixed port run one after another, and the last one may still be closing.
+            parameters.allowLocalEndpointReuse = wanted != nil
+            let listener = try NWListener(using: parameters, on: wanted.flatMap { NWEndpoint.Port(rawValue: $0) } ?? .any)
+            ports[tag] = try await Self.start(listener, on: queue, state: state, bareTag: tag)
+            listeners.append(listener)
+        }
+        barePorts = ports
+        self.listeners = listeners
         self.queue = queue
         self.state = state
         queue.sync { state.routes["/r/aia.cer"] = Reply(type: "application/pkix-cert", body: certificate.issuer) }
     }
 
     var hits: [Hit] { queue.sync { state.hits } }
-    /// Source port of every TCP connection, including ones that never sent a request.
-    var accepted: [UInt16] { queue.sync { state.accepted } }
+    /// TCP connections the proxy did not open, whether or not they sent a request.
+    var directConnections: Int { queue.sync { state.direct } }
+    /// The first bytes received on a channel's own port.
+    func opening(_ tag: String) -> Data? { queue.sync { state.openings[tag] } }
 
     func route(_ path: String, _ reply: Reply) { queue.sync { state.routes[path] = reply } }
 
@@ -588,12 +643,21 @@ final class LeakOrigin: @unchecked Sendable {
         }
     }
 
-    private static func start(_ listener: NWListener, on queue: DispatchQueue, state: State) async throws -> UInt16 {
+    private static func start(_ listener: NWListener, on queue: DispatchQueue, state: State, bareTag: String? = nil) async throws -> UInt16 {
         listener.newConnectionHandler = { connection in
-            if case .hostPort(_, let port) = connection.endpoint { state.accepted.append(port.rawValue) }
+            var proxied = false
+            if case .hostPort(_, let port) = connection.endpoint { proxied = state.takeTicket(port.rawValue) }
+            if !proxied { state.direct += 1 }
             state.connections.append(connection)
             connection.start(queue: queue)
-            readHead(connection, buffer: Data(), state: state)
+            if let bareTag {
+                state.hits.append(Hit(tag: bareTag, proxied: proxied))
+                connection.receive(minimumIncompleteLength: 8, maximumLength: 4_096) { data, _, _, _ in
+                    if let data, state.openings[bareTag] == nil { state.openings[bareTag] = data }
+                }
+            } else {
+                readHead(connection, buffer: Data(), proxied: proxied, state: state)
+            }
         }
         return try await withCheckedThrowingContinuation { continuation in
             listener.stateUpdateHandler = { [weak listener] update in
@@ -613,28 +677,26 @@ final class LeakOrigin: @unchecked Sendable {
         }
     }
 
-    private static func readHead(_ connection: NWConnection, buffer: Data, state: State) {
+    private static func readHead(_ connection: NWConnection, buffer: Data, proxied: Bool, state: State) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, done, error in
             var buffer = buffer
             if let data { buffer.append(data) }
             if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
-                respond(String(decoding: buffer[..<end.lowerBound], as: UTF8.self), on: connection, state: state)
+                respond(String(decoding: buffer[..<end.lowerBound], as: UTF8.self), on: connection, proxied: proxied, state: state)
             } else if done || error != nil || buffer.count > 65_536 {
                 connection.cancel()
             } else {
-                readHead(connection, buffer: buffer, state: state)
+                readHead(connection, buffer: buffer, proxied: proxied, state: state)
             }
         }
     }
 
-    private static func respond(_ head: String, on connection: NWConnection, state: State) {
+    private static func respond(_ head: String, on connection: NWConnection, proxied: Bool, state: State) {
         let lines = head.components(separatedBy: "\r\n")
         let request = lines[0].split(separator: " ").map(String.init)
         guard request.count >= 2 else { return connection.cancel() }
         let path = request[1].components(separatedBy: "?")[0]
-        if case .hostPort(_, let port) = connection.endpoint {
-            state.hits.append(Hit(tag: ((path as NSString).lastPathComponent as NSString).deletingPathExtension, port: port.rawValue))
-        }
+        state.hits.append(Hit(tag: ((path as NSString).lastPathComponent as NSString).deletingPathExtension, proxied: proxied))
         if let line = lines.first(where: { $0.lowercased().hasPrefix("sec-websocket-key:") }) {
             let key = line.dropFirst("sec-websocket-key:".count).trimmingCharacters(in: .whitespaces)
             let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()

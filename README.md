@@ -113,7 +113,7 @@ safarier profile list --group "Shops" --json
 safarier group delete "Shops" --merge-into "Archive"
 ```
 
-Groups are stored in `groups.json`. Version 1.7.0 and earlier open the same environments without groups. If such a version saves the environments, their group and pin assignments are lost; everything else, including the groups themselves, is kept.
+Groups are stored in `groups.json`. Version 1.7.0 and earlier open the same environments without groups. Even if such a version saves them, for example a browser window that stayed open during an update, groups and pins are back as soon as this version reads the file.
 
 ---
 

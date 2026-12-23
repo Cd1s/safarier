@@ -21,6 +21,48 @@ public extension Profile {
     }
 }
 
+/// A second copy of groups and pins, in a file that versions without groups never touch.
+///
+/// Those versions rewrite all of `profiles.json` without the fields they do not know. That happens without going back to
+/// an old version on purpose: browser windows that stay open during an update still run the old one, and adding a startup
+/// tab there would take all environments out of their groups. Such a file lacks the `organized` mark, and because the
+/// version that wrote it could not change groups or pins, the copy is still right.
+struct OrganizationMirror: Sendable {
+    private struct Entry: Codable, Equatable, Sendable {
+        let id: UUID
+        let groupID: UUID?
+        let isPinned: Bool
+    }
+
+    private let store: JSONDocumentStore<Entry>
+
+    init(directory: URL) {
+        store = JSONDocumentStore(fileURL: directory.appendingPathComponent("organization.json"), privateFile: true)
+    }
+
+    func restore(_ profiles: [Profile]) -> [Profile] {
+        // Unreadable: the environments themselves must stay usable.
+        guard let entries = try? store.load(), !entries.isEmpty else { return profiles }
+        let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return profiles.map { profile in
+            guard let entry = byID[profile.id], profile.organization == ProfileOrganization() else { return profile }
+            var profile = profile
+            profile.organization = ProfileOrganization(groupID: entry.groupID, isPinned: entry.isPinned)
+            return profile
+        }
+    }
+
+    /// Called in the file lock of `profiles.json`, and before that file is written: a copy that is behind could bring back
+    /// groups that the user has left.
+    func save(_ profiles: [Profile]) throws {
+        let entries = profiles.filter { $0.organization != ProfileOrganization() }
+            .map { Entry(id: $0.id, groupID: $0.groupID, isPinned: $0.isPinned) }
+        let existing = try? store.load()
+        // Without groups there is no file. An unreadable one is replaced.
+        if entries != existing { try store.save(entries) }
+    }
+}
+
 /// A part of the environment list.
 public enum ProfileSection: Hashable, Sendable {
     /// Pinned environments of all groups. They keep their group and return to it when they are unpinned.

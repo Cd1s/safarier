@@ -755,7 +755,7 @@ final class ManagerModel: ObservableObject {
             if queue != launchQueue { launchQueue = queue }
             guard let next else { break }
             force = false
-            guard let profile = profile(next), runState(next) == .stopped, !purging.contains(next) else { continue }
+            guard let profile = self.profile(next), runState(next) == .stopped, !purging.contains(next) else { continue }
             if let startQueued { startQueued(profile) } else { launch(profile) }
         }
         if launchQueue.isEmpty {

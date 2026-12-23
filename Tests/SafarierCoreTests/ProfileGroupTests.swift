@@ -134,10 +134,13 @@ final class ProfileGroupTests: XCTestCase {
         let old = try oldStore.load()
         try oldStore.save(old)
         XCTAssertEqual(try workspace.profiles.all(), [plain])
-        XCTAssertEqual(try workspace.profileGroups.all(), [], "no groups.json")
+        for name in ["groups.json", "organization.json"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path), name)
+        }
     }
 
-    func testAnOlderVersionLosesOnlyTheGroupingWhenItSaves() throws {
+    /// Browser windows that were open during an update still run the older version and save the file from there.
+    func testNothingIsLostWhenAnOlderVersionSaves() throws {
         let group = try workspace.createProfileGroup(name: "Work", color: .teal)
         let tab = StartupTab(url: URL(string: "https://example.com/a")!, isEnabled: true)
         let full = Profile(name: "full", mode: .persistent, proxyID: UUID(), languages: ["th-TH"], timeZoneIdentifier: "Asia/Bangkok",
@@ -146,23 +149,49 @@ final class ProfileGroupTests: XCTestCase {
         let other = Profile(name: "other", mode: .ephemeral, groupID: group.id)
         try workspace.profiles.insert(full)
         try workspace.profiles.insert(other)
-        let groupsFile = try Data(contentsOf: root.appendingPathComponent("groups.json"))
 
-        // The older version opens the file, renames one environment and saves all of them.
+        // The older version renames one environment, adds one, and saves all of them.
         var old = try oldStore.load()
         XCTAssertEqual(old.map(\.name), ["full", "other"])
         old[1].name = "renamed"
+        var added = old[0]
+        added.id = UUID()
+        added.name = "added"
+        old.append(added)
         try oldStore.save(old)
+        XCTAssertNil(try stored.first?["groupID"], "that version cannot keep it")
 
         var expected = [full, other]
-        expected[0].organization = ProfileOrganization()
-        expected[1].organization = ProfileOrganization()
         expected[1].name = "renamed"
-        XCTAssertEqual(try workspace.profiles.all(), expected)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("groups.json")), groupsFile)
+        XCTAssertEqual(Array(try workspace.profiles.all().prefix(2)), expected)
+        XCTAssertEqual(try workspace.profiles.all().last?.organization, ProfileOrganization(), "a new environment is in no group")
+        XCTAssertEqual(try workspace.profileGroups.all(), [group])
 
-        // Back in this version, the group is still there to be used.
-        try workspace.profiles.mutateAll { $0[0].groupID = group.id }
+        // The next change by this version writes everything back, also when it is about something else.
+        try workspace.profiles.mutate(id: other.id) { $0.notes = "x" }
         XCTAssertEqual(try stored.first?["groupID"] as? String, group.id.uuidString)
+        XCTAssertEqual(try workspace.profiles.record(id: full.id), full)
+    }
+
+    func testTheCopyNeverBringsBackAGroupThatWasLeft() throws {
+        let group = try workspace.createProfileGroup(name: "Work")
+        let profile = Profile(name: "a", mode: .persistent, groupID: group.id, isPinned: true)
+        try workspace.profiles.insert(profile)
+        try workspace.profiles.mutate(id: profile.id) { $0.organization = ProfileOrganization() }
+        XCTAssertEqual(try workspace.profiles.record(id: profile.id)?.organization, ProfileOrganization())
+        try oldStore.save(try oldStore.load())
+        XCTAssertEqual(try workspace.profiles.record(id: profile.id)?.organization, ProfileOrganization())
+    }
+
+    func testADamagedCopyDoesNotLockAnybodyOut() throws {
+        let profile = Profile(name: "a", mode: .persistent, isPinned: true)
+        try workspace.profiles.insert(profile)
+        try Data("{".utf8).write(to: root.appendingPathComponent("organization.json"))
+        XCTAssertEqual(try workspace.profiles.all(), [profile])
+        try oldStore.save(try oldStore.load())
+        XCTAssertEqual(try workspace.profiles.all().map(\.name), ["a"])
+        XCTAssertNoThrow(try workspace.profiles.mutate(id: profile.id) { $0.isPinned = true })
+        try oldStore.save(try oldStore.load())
+        XCTAssertEqual(try workspace.profiles.all(), [profile], "repaired by the next change")
     }
 }

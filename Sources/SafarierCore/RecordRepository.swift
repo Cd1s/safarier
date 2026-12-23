@@ -127,8 +127,11 @@ public typealias ProxyRepository = RecordRepository<ProxySettings>
 public extension RecordRepository where Record == Profile {
     /// 文件位于 `directory/profiles.json`。
     static func profiles(in directory: URL) -> ProfileRepository {
-        RecordRepository(store: JSONDocumentStore<Profile>(
-            fileURL: directory.appendingPathComponent("profiles.json"), privateFile: true
+        let mirror = OrganizationMirror(directory: directory)
+        return RecordRepository(store: JSONDocumentStore<Profile>(
+            fileURL: directory.appendingPathComponent("profiles.json"), privateFile: true,
+            didLoad: { $0.organized == true ? $0.records : mirror.restore($0.records) },
+            willSave: { try mirror.save($0) }
         ))
     }
 }

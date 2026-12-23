@@ -180,7 +180,7 @@ extension ManagerModel {
     /// One environment is acted on directly, as before. For several, a sheet first shows what will happen.
     func request(_ action: BulkAction, for ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
-        guard ids.count == 1, let id = ids.first, let profile = profile(id) else {
+        guard ids.count == 1, let id = ids.first, let profile = self.profile(id) else {
             sheet = .bulk(action, ids)
             return
         }

@@ -7,6 +7,8 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
     public struct Document: Codable {
         public var version: Int
         public var records: [Record]
+        /// Written with environments only. An older version drops it when it saves, together with the groups and pins.
+        public var organized: Bool?
     }
 
     // 旧版不认识 upstream，却能把代理解码成单跳；只有代理文档支持版本 2。
@@ -14,20 +16,31 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
 
     public let fileURL: URL
     private let privateFile: Bool
+    private let didLoad: (@Sendable (Document) -> [Record])?
+    private let willSave: (@Sendable ([Record]) throws -> Void)?
 
-    public init(fileURL: URL, privateFile: Bool = false) {
+    /// `didLoad` may complete the records of a file, `willSave` sees them before they are written.
+    init(fileURL: URL, privateFile: Bool = false, didLoad: (@Sendable (Document) -> [Record])?, willSave: (@Sendable ([Record]) throws -> Void)?) {
         self.fileURL = fileURL
         self.privateFile = privateFile
+        self.didLoad = didLoad
+        self.willSave = willSave
+    }
+
+    public convenience init(fileURL: URL, privateFile: Bool = false) {
+        self.init(fileURL: fileURL, privateFile: privateFile, didLoad: nil, willSave: nil)
     }
 
     public func load() throws -> [Record] {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
         let data = try Data(contentsOf: fileURL)
-        return try Self.decode(data)
+        let document = try Self.decodeDocument(data)
+        return didLoad?(document) ?? document.records
     }
 
     public func save(_ records: [Record]) throws {
         let data = try Self.encode(records)
+        try willSave?(records)
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -54,17 +67,21 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         // 含任一前置时，整个文件必须让旧版拒绝读取。无前置的代理仍保留旧版兼容性。
         let hasUpstream = (records as? [ProxySettings])?.contains { $0.upstream != nil } == true
-        return try encoder.encode(Document(version: hasUpstream ? 2 : 1, records: records))
+        return try encoder.encode(Document(version: hasUpstream ? 2 : 1, records: records, organized: Record.self == Profile.self ? true : nil))
     }
 
     public static func decode(_ data: Data) throws -> [Record] {
+        try decodeDocument(data).records
+    }
+
+    private static func decodeDocument(_ data: Data) throws -> Document {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .deferredToDate
         let document = try decoder.decode(Document.self, from: data)
         guard document.version <= currentVersion else {
             throw StoreError.unsupportedVersion(document.version)
         }
-        return document.records
+        return document
     }
 
     public enum StoreError: Error, Equatable {

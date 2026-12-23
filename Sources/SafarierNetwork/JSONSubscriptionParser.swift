@@ -24,6 +24,7 @@ enum JSONSubscriptionParser {
 
     /// https://shadowsocks.org/doc/sip008.html
     private static func parseSIP008(_ servers: [SingboxJSONValue]) throws -> SubscriptionCollector {
+        try SubscriptionLimits.check(entries: servers.count)
         var collector = SubscriptionCollector()
         for server in servers {
             guard case .object(let values) = server else {
@@ -70,6 +71,7 @@ enum JSONSubscriptionParser {
 
     /// https://sing-box.sagernet.org/configuration/outbound/
     private static func parseSingbox(_ outbounds: [SingboxJSONValue]) throws -> SubscriptionCollector {
+        try SubscriptionLimits.check(entries: outbounds.count)
         let objects = outbounds.map { value -> [String: SingboxJSONValue]? in
             if case .object(let object) = value { return object }
             return nil
@@ -90,7 +92,8 @@ enum JSONSubscriptionParser {
                 continue
             }
             let tag = object["tag"]?.scalarText
-            collector.add(name: tag, type: type) {
+            var ignored: [String] = []
+            collector.add(name: tag, type: type, ignored: { _ in ignored }) {
                 if groups.contains(type) { return nil }
                 if type == "shadowtls" {
                     // It is read together with the Shadowsocks outbound that connects through it.
@@ -98,16 +101,21 @@ enum JSONSubscriptionParser {
                     throw SubscriptionNodeValidationError.unsupportedOption("ShadowTLS without Shadowsocks")
                 }
                 guard let nodeType = nodeTypes[type] else { throw SubscriptionParseError.unsupportedScheme(type) }
-                return try node(type: nodeType, object, carriers: carriers)
+                return try node(type: nodeType, object, carriers: carriers, ignored: &ignored)
             }
         }
         return collector
     }
 
     private static func node(
-        type: SubscriptionNodeType, _ object: [String: SingboxJSONValue], carriers: [String: [String: SingboxJSONValue]]
+        type: SubscriptionNodeType, _ object: [String: SingboxJSONValue], carriers: [String: [String: SingboxJSONValue]],
+        ignored: inout [String]
     ) throws -> SubscriptionNode {
         var fields = Fields(object)
+        // Not a tuning option: a rendezvous service takes the place of the server, so without it there is nothing to connect to.
+        guard type != .hysteria2 || fields.peek("realm") ?? .null == .null else {
+            throw SubscriptionNodeValidationError.unsupportedOption("realm")
+        }
         var parameters: [String: String] = [:]
         let server: String, port: Int
         var tls: TLS?
@@ -201,8 +209,24 @@ enum JSONSubscriptionParser {
             parameters["down_mbps"] = try fields.integer("down_mbps").map(String.init)
             if var obfs = try fields.object("obfs"), let kind = try obfs.string("type") {
                 try SubscriptionParser.setHysteria2Obfuscation(kind, password: try obfs.string("password"), in: &parameters)
+                let names = ["min_packet_size", "max_packet_size"].filter(obfs.isSet)
+                let sizes = ["min_packet_size", "max_packet_size"].map { name -> Int? in
+                    guard obfs.isSet(name) else { return nil }
+                    return (try? obfs.integer(name)) ?? -1
+                }
+                if !SubscriptionParser.setGeckoPacketSizes(minimum: sizes[0], maximum: sizes[1], in: &parameters) {
+                    ignored += names.map { "obfs." + $0 }
+                }
+                for name in names { obfs.drop(name) } // Salamander does not use them.
                 try obfs.finish()
             }
+            parameters["hop_interval_max"] = fields.tuning("hop_interval_max", ignored: &ignored) {
+                $0.range(of: #"^([0-9]{1,9}(ms|s|m|h))+$"#, options: .regularExpression) != nil
+            }
+            parameters["bbr_profile"] = fields.tuning("bbr_profile", ignored: &ignored) { ["standard", "conservative", "aggressive"].contains($0) }
+            // Servers with an Ed25519 certificate cannot be reached without it.
+            parameters["disable_chrome_parrot"] = fields.tuning("disable_chrome_parrot", ignored: &ignored) { $0 == "1" }
+            _ = fields.tuning("brutal_debug", ignored: &ignored) { _ in false }
         case .tuic:
             node.uuid = try fields.string("uuid")
             node.password = try fields.string("password")
@@ -223,6 +247,11 @@ enum JSONSubscriptionParser {
                 parameters[field] = SubscriptionParser.nonEmpty(try fields.list(field).joined(separator: "\n"))
             }
             for field in ["private_key_passphrase", "client_version"] { parameters[field] = try fields.string(field) }
+            for field in ["cipher", "mac", "kex_algorithm"] {
+                parameters[field] = fields.tuning(field, ignored: &ignored) {
+                    $0.range(of: #"^[A-Za-z0-9@._+-]+(,[A-Za-z0-9@._+-]+)*$"#, options: .regularExpression) != nil
+                }
+            }
             parameters["host_key_algorithms"] = SubscriptionParser.nonEmpty(try fields.list("host_key_algorithms").joined(separator: ","))
         case .mieru:
             throw SubscriptionParseError.unsupportedScheme(type.rawValue)
@@ -375,6 +404,27 @@ enum JSONSubscriptionParser {
             case .object(let value)?: return Fields(value)
             default: throw SubscriptionNodeValidationError.invalidField(key)
             }
+        }
+
+        func isSet(_ key: String) -> Bool { values[key].map { !Self.isUnset($0) } ?? false }
+
+        /// An option without which the node still works. One that sing-box would refuse is left out and reported.
+        mutating func tuning(_ key: String, ignored: inout [String], isValid: (String) -> Bool) -> String? {
+            guard isSet(key), let value = values.removeValue(forKey: key) else {
+                values[key] = nil
+                return nil
+            }
+            let text: String?
+            switch value {
+            case .bool: text = "1"
+            case .array(let items):
+                let texts = items.compactMap(\.scalarText)
+                text = texts.count == items.count ? texts.joined(separator: ",") : nil
+            default: text = value.scalarText
+            }
+            if let text, isValid(text) { return text }
+            ignored.append(key)
+            return nil
         }
 
         mutating func header(_ name: String) throws -> String? {

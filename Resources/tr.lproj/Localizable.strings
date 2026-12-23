@@ -158,6 +158,8 @@
 "不安全" = "Güvenli Değil";
 "不支持的扩展 manifest 版本：%@。" = "Desteklenmeyen genişletme manifest sürümü: %@.";
 "不支持的节点协议：%@。" = "Desteklenmeyen düğüm protokolü: %@.";
+"订阅内容超过 %lld MB，没有导入。" = "Abonelik %lld MB'den büyük ve içe aktarılmadı.";
+"订阅里的条目超过 %lld 个，没有导入。" = "Abonelikte %lld kayıttan fazlası var ve içe aktarılmadı.";
 "没有可用的节点。%@。" = "Kullanılabilir düğüm yok. %@.";
 "sing-box 不接受这个节点：%@" = "sing-box bu düğümü kabul etmiyor: %@";
 "个人收藏" = "Favoriler";

@@ -335,7 +335,16 @@ public struct SingboxConfigBuilder: Sendable {
                 if let speed = node.parameters[field].flatMap({ Int($0) }) { result[field] = .number(speed) }
             }
             if let obfs = node.parameters["obfs"], let password = node.parameters["obfs-password"] {
-                result["obfs"] = .object(["type": .string(obfs), "password": .string(password)])
+                var object: [String: SingboxJSONValue] = ["type": .string(obfs), "password": .string(password)]
+                for (field, name) in [("min_packet_size", "obfs-min-packet-size"), ("max_packet_size", "obfs-max-packet-size")] {
+                    if let size = node.parameters[name].flatMap({ Int($0) }) { object[field] = .number(size) }
+                }
+                result["obfs"] = .object(object)
+            }
+            result["bbr_profile"] = node.parameters["bbr_profile"].map(SingboxJSONValue.string)
+            if node.parameters["disable_chrome_parrot"] == "1" { result["disable_chrome_parrot"] = .bool(true) }
+            if node.parameters["server_ports"] != nil {
+                result["hop_interval_max"] = node.parameters["hop_interval_max"].map(SingboxJSONValue.string)
             }
         case .anytls:
             if let password = node.password { result["password"] = .string(password) }
@@ -365,8 +374,10 @@ public struct SingboxConfigBuilder: Sendable {
             }
             let hostKeys = listValue(node.parameters["host_key"], separator: "\n")
             if !hostKeys.isEmpty { result["host_key"] = .array(hostKeys) }
-            let algorithms = listValue(node.parameters["host_key_algorithms"])
-            if !algorithms.isEmpty { result["host_key_algorithms"] = .array(algorithms) }
+            for field in ["host_key_algorithms", "cipher", "mac", "kex_algorithm"] {
+                let algorithms = listValue(node.parameters[field])
+                if !algorithms.isEmpty { result[field] = .array(algorithms) }
+            }
         case .mieru:
             // Mieru 只能由运行管理器桥接；不构造 sing-box 不认识的协议字段。
             return [:]

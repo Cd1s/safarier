@@ -203,7 +203,7 @@ enum DisplayText {
     /// Rejected nodes follow with their reasons, because the user can often have them fixed by the provider.
     /// Nodes with ignored settings come last. An alert shows the first names; the command line sets no limit.
     static func importSummary(_ result: SubscriptionParseResult, limit: Int = 20) -> String {
-        var lines = [supportedSummary(result)]
+        var lines = [supportedSummary(result, limit: limit)]
         if !result.rejected.isEmpty {
             lines.append(L10n.text("另有 %lld 个节点不能使用：", result.rejected.count))
             lines += result.rejected.prefix(limit).map(rejectedNode)
@@ -264,14 +264,15 @@ enum DisplayText {
         }
     }
 
-    private static func supportedSummary(_ result: SubscriptionParseResult) -> String {
+    private static func supportedSummary(_ result: SubscriptionParseResult, limit: Int) -> String {
         guard result.skippedCount > 0 else {
             return L10n.text("导入 %lld 个节点。", result.nodes.count)
         }
         let detail = result.skippedSchemes
             .sorted { $0.key < $1.key }
+            .prefix(limit)
             .map { "\($0.key) ×\($0.value)" }
-            .joined(separator: L10n.text("、"))
+            .joined(separator: L10n.text("、")) + (result.skippedSchemes.count > limit ? "…" : "")
         return L10n.text("导入 %lld 个节点；跳过 %lld 个暂不支持的节点（%@）。",
                          result.nodes.count, result.skippedCount, detail)
     }
@@ -808,6 +809,8 @@ enum DisplayText {
             case .invalidClash: return L10n.text("Clash 订阅格式错误，或节点参数不完整、不受支持。")
             case .invalidJSON: return L10n.text("VMess 节点的 JSON 无法解析。")
             case .unsupportedScheme(let scheme): return L10n.text("不支持的节点协议：%@。", scheme)
+            case .tooLarge(let megabytes): return L10n.text("订阅内容超过 %lld MB，没有导入。", megabytes)
+            case .tooManyNodes(let limit): return L10n.text("订阅里的条目超过 %lld 个，没有导入。", limit)
             case .rejectedNode(let node): return L10n.text("没有可用的节点。%@。", rejectedNode(node))
             }
         case let error as SubscriptionFetchError:

@@ -231,9 +231,7 @@ extension UILanguageRelauncher {
                 configuration.createsNewApplicationInstance = true
                 configuration.arguments = UILanguage.launchArguments(for: language)
                 configuration.activates = true
-                if let home = ProcessInfo.processInfo.environment["SAFARIER_HOME"], !home.isEmpty {
-                    configuration.environment = ["SAFARIER_HOME": home]
-                }
+                configuration.environment = ManagerLauncher.forwardedEnvironment(ProcessInfo.processInfo.environment)
                 let box = LaunchStateBox()
                 NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { @Sendable app, error in
                     if let app, error == nil {

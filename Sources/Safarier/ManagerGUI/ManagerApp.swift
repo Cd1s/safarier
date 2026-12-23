@@ -106,6 +106,7 @@ struct ManagerApp: App {
                     appDelegate.trackMainWindow(window)
                 })
                 .onAppear {
+                    appDelegate.registerModel(model)
                     appDelegate.registerOpenWindow { openWindow(id: Self.mainWindowID) }
                 }
         }
@@ -128,7 +129,23 @@ struct ManagerApp: App {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("添加代理…") { model.sheet = .newProxy }
             }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("查找环境…") {
+                    appDelegate.registerOpenWindow { openWindow(id: Self.mainWindowID) }
+                    appDelegate.showMainWindow()
+                    model.wantsSearchFocus = true
+                }
+                .keyboardShortcut("f")
+                .disabled(model.sheet != nil)
+            }
             CommandMenu("环境") {
+                Button("快速切换环境…") {
+                    appDelegate.registerModel(model)
+                    appDelegate.toggleQuickSwitcher()
+                }
+                .keyboardShortcut("k", modifiers: [.command, .option])
+                Divider()
                 Button("启动浏览器") { model.selectedProfile.map(model.launch) }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(model.selectedProfile.map { model.runState($0.id) != .stopped } ?? true)
@@ -192,6 +209,27 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     private var openMainWindowHandler: (@MainActor () -> Void)?
     private weak var trackedMainWindow: NSWindow?
     private var hasFinishedLaunching = false
+    private(set) var quickSwitcher: QuickSwitcherController?
+    /// The request arrived before the app had a model.
+    private var wantsQuickSwitcher = false
+    private var quickSwitcherObserver: NSObjectProtocol?
+
+    func registerModel(_ model: ManagerModel) {
+        guard quickSwitcher == nil else { return }
+        quickSwitcher = QuickSwitcherController(model: model) { [weak self] in self?.showMainWindow() }
+        guard wantsQuickSwitcher else { return }
+        wantsQuickSwitcher = false
+        // The main window is just being shown and would take the focus back.
+        DispatchQueue.main.async { [weak self] in self?.quickSwitcher?.show() }
+    }
+
+    func toggleQuickSwitcher() {
+        if let quickSwitcher {
+            quickSwitcher.toggle()
+        } else {
+            wantsQuickSwitcher = true
+        }
+    }
 
     func registerOpenWindow(_ action: @escaping @MainActor () -> Void) {
         openMainWindowHandler = action
@@ -208,6 +246,11 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         hasFinishedLaunching = true
+        if ProcessInfo.processInfo.environment[ManagerLauncher.quickSwitcherEnvironmentKey] != nil {
+            // Environments started from here inherit the variables and would pass the request on.
+            unsetenv(ManagerLauncher.quickSwitcherEnvironmentKey)
+            toggleQuickSwitcher()
+        }
         // SwiftUI 的 Commands 会把嵌套语言菜单摊平，二级菜单用 AppKit 插进 App 菜单；
         // 放到下一个 runloop，等 SwiftUI 把主菜单建好。
         DispatchQueue.main.async { LanguageMenuController.shared.install() }
@@ -247,7 +290,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
 
     /// 从浏览器按 ⌘` 切回隐藏中的管理器进程时，自动把主窗口重新拉出来。
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard hasFinishedLaunching, !hasVisibleMainWindow else { return }
+        guard hasFinishedLaunching, !hasVisibleMainWindow, quickSwitcher?.isVisible != true else { return }
         showMainWindow()
     }
 
@@ -275,9 +318,22 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
                 self?.showMainWindow()
             }
         }
+        quickSwitcherObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ManagerWakeup.quickSwitcherNotificationName,
+            object: scope,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.toggleQuickSwitcher()
+            }
+        }
     }
 
     func stopObservingWakeup() {
+        if let quickSwitcherObserver {
+            DistributedNotificationCenter.default().removeObserver(quickSwitcherObserver)
+            self.quickSwitcherObserver = nil
+        }
         if let wakeupObserver {
             DistributedNotificationCenter.default().removeObserver(wakeupObserver)
             self.wakeupObserver = nil

@@ -4,9 +4,10 @@ import SafarierCore
 /// 管理窗口：左边环境、代理和订阅列表，右边详情。
 struct SafarierAppView: View {
     @ObservedObject var model: ManagerModel
+    @State private var columnVisibility = NavigationSplitViewVisibility.automatic
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             ManagerSidebar(model: model)
                 .navigationSplitViewColumnWidth(min: 240, ideal: 270, max: 360)
         } detail: {
@@ -79,6 +80,10 @@ struct SafarierAppView: View {
             }
         }
         .onAppear { model.startMonitoring() }
+        // ⌘F with a hidden sidebar has to show the search field first.
+        .onChange(of: model.wantsSearchFocus) { _, wantsFocus in
+            if wantsFocus { columnVisibility = .all }
+        }
     }
 
     @ViewBuilder
@@ -255,59 +260,78 @@ struct UpdateNotesSheet: View {
 
 struct ManagerSidebar: View {
     @ObservedObject var model: ManagerModel
-    @State private var profileSearchText = ""
+    @State private var query = ""
+
+    private var isSearching: Bool { !ProfileSearch.isBlank(query) }
 
     var body: some View {
-        let visibleProfiles = model.profiles(matching: profileSearchText)
+        let hits = model.searchProfiles(query)
+        VStack(spacing: 0) {
+            ProfileSearchField(
+                text: $query, prompt: L10n.text("搜索环境、账号或备注"),
+                wantsFocus: model.wantsSearchFocus, onFocused: { model.wantsSearchFocus = false },
+                onCommand: { perform($0, on: hits.map(\.id)) }
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            ScrollViewReader { scroll in
+                list(hits)
+                    .onChange(of: model.selection) { _, selection in
+                        // Arrow keys in the search field do not make the list scroll by itself.
+                        if case .profile(let id) = selection, hits.contains(where: { $0.id == id }) { scroll.scrollTo(id) }
+                    }
+            }
+        }
+        // Return opens the best match right after typing, and the list shows which one that is.
+        .onChange(of: query) { _, query in
+            guard !ProfileSearch.isBlank(query), let best = model.searchProfiles(query).first else { return }
+            model.selection = .profile(best.id)
+        }
+    }
+
+    private func perform(_ command: ProfileSearchField.Command, on ids: [UUID]) -> Bool {
+        var selected: UUID?
+        if case .profile(let id) = model.selection { selected = id }
+        switch command {
+        case .next, .previous:
+            if let id = ResultNavigation.neighbor(of: selected, in: ids, offset: command == .next ? 1 : -1) {
+                model.selection = .profile(id)
+            }
+        case .open:
+            if let id = ResultNavigation.target(selected: selected, in: ids), let profile = model.profile(id) {
+                model.openOrBringToFront(profile)
+            } else {
+                NSSound.beep()
+            }
+        case .cancel:
+            // The second Esc is the system's: it leaves the field.
+            guard !query.isEmpty else { return false }
+            query = ""
+        }
+        return true
+    }
+
+    private func list(_ hits: [ProfileSearchHit]) -> some View {
         List(selection: $model.selection) {
             Section("环境") {
-                ForEach(visibleProfiles) { profile in
-                    ProfileRow(profile: profile, proxy: model.proxyBinding(for: profile), state: model.runState(profile.id))
-                        .tag(ManagerModel.Selection.profile(profile.id))
-                        .contextMenu { profileMenu(profile) }
+                ForEach(hits) { hit in
+                    ProfileRow(profile: hit.profile, proxy: model.proxyBinding(for: hit.profile),
+                               state: model.runState(hit.id), match: hit.match)
+                        .tag(ManagerModel.Selection.profile(hit.id))
+                        .contextMenu { profileMenu(hit.profile) }
                 }
                 if model.profiles.isEmpty {
                     Text("还没有环境").foregroundStyle(.tertiary)
-                } else if visibleProfiles.isEmpty {
-                    Text("没有匹配的环境").foregroundStyle(.tertiary)
+                } else if hits.isEmpty {
+                    NoSearchResults(query: query)
                 }
             }
-            Section("代理") {
-                ForEach(model.proxies) { proxy in
-                    ProxyRow(proxy: proxy, testState: model.proxyTests[proxy.id])
-                        .tag(ManagerModel.Selection.proxy(proxy.id))
-                        .contextMenu {
-                            Button("编辑代理…") { model.sheet = .editProxy(proxy) }
-                            Button("删除代理…", role: .destructive) { model.confirmation = .deleteProxy(proxy) }
-                                .disabled(!model.profiles(using: proxy).isEmpty || !model.proxies(using: proxy).isEmpty)
-                        }
-                }
-                if model.proxies.isEmpty { Text("还没有代理").foregroundStyle(.tertiary) }
-                Button { model.sheet = .newProxy } label: {
-                    Label("添加代理…", systemImage: "plus")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            Section("订阅") {
-                ForEach(model.subscriptions) { subscription in
-                    SubscriptionRow(subscription: subscription, refreshing: model.refreshing.contains(subscription.id))
-                        .tag(ManagerModel.Selection.subscription(subscription.id))
-                        .contextMenu {
-                            Button("刷新订阅") { model.refresh(subscription) }
-                            Button("重命名订阅…") { model.sheet = .renameSubscription(subscription) }
-                            Divider()
-                            Button("删除订阅…", role: .destructive) { model.confirmation = .deleteSubscription(subscription) }
-                        }
-                }
-                if model.subscriptions.isEmpty {
-                    Text("还没有订阅").foregroundStyle(.tertiary)
-                }
+            // The search covers environments only; the other lists would just push the results apart.
+            if !isSearching {
+                exitSections
             }
         }
         .listStyle(.sidebar)
-        .searchable(text: $profileSearchText, placement: .sidebar, prompt: "搜索环境、账号或备注")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()
@@ -328,6 +352,43 @@ struct ManagerSidebar: View {
                 .buttonStyle(.borderless)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var exitSections: some View {
+        Section("代理") {
+            ForEach(model.proxies) { proxy in
+                ProxyRow(proxy: proxy, testState: model.proxyTests[proxy.id])
+                    .tag(ManagerModel.Selection.proxy(proxy.id))
+                    .contextMenu {
+                        Button("编辑代理…") { model.sheet = .editProxy(proxy) }
+                        Button("删除代理…", role: .destructive) { model.confirmation = .deleteProxy(proxy) }
+                            .disabled(!model.profiles(using: proxy).isEmpty || !model.proxies(using: proxy).isEmpty)
+                    }
+            }
+            if model.proxies.isEmpty { Text("还没有代理").foregroundStyle(.tertiary) }
+            Button { model.sheet = .newProxy } label: {
+                Label("添加代理…", systemImage: "plus")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        Section("订阅") {
+            ForEach(model.subscriptions) { subscription in
+                SubscriptionRow(subscription: subscription, refreshing: model.refreshing.contains(subscription.id))
+                    .tag(ManagerModel.Selection.subscription(subscription.id))
+                    .contextMenu {
+                        Button("刷新订阅") { model.refresh(subscription) }
+                        Button("重命名订阅…") { model.sheet = .renameSubscription(subscription) }
+                        Divider()
+                        Button("删除订阅…", role: .destructive) { model.confirmation = .deleteSubscription(subscription) }
+                    }
+            }
+            if model.subscriptions.isEmpty {
+                Text("还没有订阅").foregroundStyle(.tertiary)
             }
         }
     }
@@ -357,13 +418,15 @@ struct ProfileRow: View {
     let profile: Profile
     let proxy: ProxyBinding
     let state: RunState
+    /// Set in search results: emphasizes what matched.
+    var match: ProfileSearch.Result?
 
     var body: some View {
         HStack(spacing: 10) {
             ProfileAvatar(profile: profile, size: 30)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(profile.name)
+                    Text(SearchHighlight.attributed(profile.name, ranges: match?.nameRanges ?? []))
                         .fontWeight(.medium)
                         .lineLimit(1)
                     ModeBadge(mode: profile.mode)
@@ -378,6 +441,9 @@ struct ProfileRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                ForEach(Array((match?.otherMatches ?? []).prefix(2).enumerated()), id: \.offset) { _, reason in
+                    SearchMatchReason(match: reason)
+                }
             }
         }
         .padding(.vertical, 3)

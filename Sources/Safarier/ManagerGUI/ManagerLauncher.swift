@@ -15,6 +15,15 @@ enum ManagerLauncher {
         case failed
     }
 
+    /// What the manager should do once it is there.
+    enum Request {
+        case showMainWindow
+        case showQuickSwitcher
+    }
+
+    /// Tells a manager that is only just starting to open the quick switcher; one that runs gets a notification.
+    static let quickSwitcherEnvironmentKey = "SAFARIER_QUICK_SWITCHER"
+
     struct Environment {
         var managerPID: () -> Int32?
         var isProcessAlive: (Int32) -> Bool
@@ -25,6 +34,7 @@ enum ManagerLauncher {
         var processEnvironment: () -> [String: String]
         var openAppBundle: (URL, [String: String]) -> Void
         var spawnExecutable: (URL, [String: String]) throws -> Void
+        var requestQuickSwitcher: @MainActor (String, Int32) -> Void = { ManagerLauncher.requestQuickSwitcher(scope: $0, pid: $1) }
     }
 
     static func liveEnvironment(workspace: SafarierWorkspace) -> Environment {
@@ -47,9 +57,7 @@ enum ManagerLauncher {
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.createsNewApplicationInstance = true
                 configuration.activates = true
-                if let home = env["SAFARIER_HOME"], !home.isEmpty {
-                    configuration.environment = ["SAFARIER_HOME": home]
-                }
+                configuration.environment = forwardedEnvironment(env)
                 NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { _, _ in }
             },
             spawnExecutable: { executable, env in
@@ -59,6 +67,20 @@ enum ManagerLauncher {
                 process.environment = env
                 try process.run()
             }
+        )
+    }
+
+    /// The variables a new instance of the app needs from this process.
+    static func forwardedEnvironment(_ environment: [String: String]) -> [String: String] {
+        environment.filter { ["SAFARIER_HOME", quickSwitcherEnvironmentKey].contains($0.key) && !$0.value.isEmpty }
+    }
+
+    private static func requestQuickSwitcher(scope: String, pid: Int32) {
+        // The manager shows its panel first and activates itself then. Activating it from here could be faster than the
+        // notification, and an active manager without a window opens the main window.
+        if let app = NSRunningApplication(processIdentifier: pid) { NSApp.yieldActivation(to: app) }
+        DistributedNotificationCenter.default().postNotificationName(
+            ManagerWakeup.quickSwitcherNotificationName, object: scope, userInfo: nil, deliverImmediately: true
         )
     }
 
@@ -82,18 +104,25 @@ enum ManagerLauncher {
     @discardableResult
     static func openOrWakeManager(
         workspace: SafarierWorkspace,
+        request: Request = .showMainWindow,
         environment: Environment? = nil
     ) -> ActionResult {
         let env = environment ?? liveEnvironment(workspace: workspace)
         let scope = workspace.managerWakeupScope
 
         if let pid = env.managerPID(), env.isProcessAlive(pid) {
-            env.postWakeupNotification(scope)
-            _ = env.activateProcess(pid)
+            switch request {
+            case .showMainWindow:
+                env.postWakeupNotification(scope)
+                _ = env.activateProcess(pid)
+            case .showQuickSwitcher:
+                env.requestQuickSwitcher(scope, pid)
+            }
             return .wokeRunningManager(pid: pid)
         }
 
-        let currentEnv = env.processEnvironment()
+        var currentEnv = env.processEnvironment()
+        currentEnv[quickSwitcherEnvironmentKey] = request == .showQuickSwitcher ? "1" : nil
         let bundle = env.bundleURL()
         if bundle.pathExtension == "app" {
             env.openAppBundle(bundle, currentEnv)

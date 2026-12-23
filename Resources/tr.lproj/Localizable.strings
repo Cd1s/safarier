@@ -407,6 +407,10 @@
 "打开" = "Aç";
 "打开位置…" = "Konum Aç…";
 "打开环境管理器" = "Ortam Yöneticisini Aç";
+"快速切换环境…" = "Profil Değiştir…";
+"快速切换环境" = "Profil Değiştir";
+"查找环境…" = "Profil Bul…";
+"↩ 打开或切换到环境 · ↑↓ 选择 · Esc 关闭" = "↩ Profili aç veya öne getir · ↑↓ Seç · Esc Kapat";
 "扩展不存在：%@。" = "Genişletme bulunamadı: %@.";
 "扩展加载失败：%@" = "Genişletme yüklenemedi: %@";
 "扩展已经安装：%@。" = "Genişletme zaten kurulu: %@.";
@@ -1149,7 +1153,8 @@
 "更多扩展操作" = "Diğer genişletme işlemleri";
 "已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "%lld kullanıcı betiği ve genişletme çalışırken yeniden yüklendi ve sayfa yenilendi.";
 "搜索环境、账号或备注" = "Profil, hesap veya not ara";
-"没有匹配的环境" = "Eşleşen profil yok";
+"没有与「%@」匹配的环境" = "“%@” ile eşleşen profil yok";
+"可以搜索名称、备注、代理、节点、订阅和网址；中文也可以输入拼音或首字母。" = "Ad, not, proxy, düğüm, abonelik ve URL'lerde arama yapabilirsiniz. Çince metinler pinyin veya baş harfleriyle de bulunur.";
 "在当前环境启用「%@」？" = "“%@” bu profilde etkinleştirilsin mi?";
 "扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。" = "Genişletme, manifest dosyasında bildirdiği izinleri alır. Daha sonra Kullanıcı Betikleri ve Genişletmeler panelinden devre dışı bırakabilirsiniz.";
 "已安装并启用扩展：%@" = "Genişletme kuruldu ve etkinleştirildi: %@";

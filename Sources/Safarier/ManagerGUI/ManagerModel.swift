@@ -90,9 +90,12 @@ final class ManagerModel: ObservableObject {
     private var nodeTestRuns: [UUID: UUID] = [:]
     @Published private(set) var nodeTests: [NodeTestKey: ProxyTestState] = [:]
 
-    @Published private(set) var profiles: [Profile] = []
-    @Published private(set) var proxies: [ProxySettings] = []
-    @Published private(set) var subscriptions: [Subscription] = []
+    @Published private(set) var profiles: [Profile] = [] { didSet { profileSearchCache.invalidate() } }
+    @Published private(set) var proxies: [ProxySettings] = [] { didSet { profileSearchCache.invalidate() } }
+    @Published private(set) var subscriptions: [Subscription] = [] { didSet { profileSearchCache.invalidate() } }
+    var profileSearchCache = ProfileSearchCache()
+    /// Set by ⌘F, cleared by the search field once it has the focus.
+    @Published var wantsSearchFocus = false
     @Published var localNetworkSnapshot: NetworkStateSnapshot = NetworkStateSnapshot()
     @Published var isRefreshingLocalNetworks = false
     @Published var localNetworkExitIPs: [String: LocalNetworkExitIPState] = [:]
@@ -348,24 +351,6 @@ final class ManagerModel: ObservableObject {
     }
 
     func profile(_ id: UUID) -> Profile? { profiles.first { $0.id == id } }
-
-    /// Search profiles by the labels people use to identify accounts: name, notes,
-    /// bound proxy/subscription/node, and startup URLs.
-    func profiles(matching query: String) -> [Profile] {
-        let tokens = query.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map { $0.lowercased() }
-        guard !tokens.isEmpty else { return profiles }
-        return profiles.filter { profile in
-            var fields = [profile.name, profile.notes, profile.nodeName ?? ""]
-            fields.append(contentsOf: profile.startupURLs.map(\.absoluteString))
-            if let proxyID = profile.proxyID, let proxy = proxy(proxyID) { fields.append(proxy.name) }
-            if let subscriptionID = profile.subscriptionID, let subscription = subscription(subscriptionID) {
-                fields.append(subscription.name)
-                fields.append(contentsOf: subscription.nodes.filter { $0.name == profile.nodeName }.map(\.name))
-            }
-            let haystack = fields.joined(separator: " ").lowercased()
-            return tokens.allSatisfy { haystack.localizedCaseInsensitiveContains($0) }
-        }
-    }
 
     func subscription(_ id: UUID) -> Subscription? { subscriptions.first { $0.id == id } }
     func proxy(_ id: UUID) -> ProxySettings? { proxies.first { $0.id == id } }

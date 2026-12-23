@@ -410,6 +410,10 @@
 "打开" = "Open";
 "打开位置…" = "Open Location…";
 "打开环境管理器" = "Open Environment Manager";
+"快速切换环境…" = "Switch Profile…";
+"快速切换环境" = "Switch Profile";
+"查找环境…" = "Find Profile…";
+"↩ 打开或切换到环境 · ↑↓ 选择 · Esc 关闭" = "↩ Open or switch to profile · ↑↓ Select · Esc Close";
 "扩展不存在：%@。" = "The extension does not exist: %@.";
 "扩展加载失败：%@" = "Couldn’t load extension: %@";
 "扩展已经安装：%@。" = "The extension is already installed: %@.";
@@ -1158,7 +1162,8 @@
 "更多扩展操作" = "More extension actions";
 "已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and extensions, and refreshed the page.";
 "搜索环境、账号或备注" = "Search profiles, accounts, or notes";
-"没有匹配的环境" = "No matching profiles";
+"没有与「%@」匹配的环境" = "No profiles match “%@”";
+"可以搜索名称、备注、代理、节点、订阅和网址；中文也可以输入拼音或首字母。" = "You can search names, notes, proxies, nodes, subscriptions and URLs. Chinese text is also found by pinyin or its initials.";
 "在当前环境启用「%@」？" = "Enable “%@” in this profile?";
 "扩展将获得它在 manifest 中声明的权限；可以稍后在油猴脚本与扩展面板里停用。" = "The extension will receive the permissions declared in its manifest. You can disable it later in the Userscripts & Extensions panel.";
 "已安装并启用扩展：%@" = "Installed and enabled extension: %@";

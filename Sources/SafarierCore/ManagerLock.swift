@@ -90,6 +90,8 @@ public enum ManagerLockError: Error, Equatable {
 /// 通知 `object` 绑定规范化的工作目录路径，使 `SAFARIER_HOME` 隔离环境与单元测试不会误唤醒正式管理器。
 public enum ManagerWakeup: Sendable {
     public static let notificationName = Notification.Name("sh.safarier.manager.reopen")
+    /// Asks the manager for its quick switcher instead of the main window.
+    public static let quickSwitcherNotificationName = Notification.Name("sh.safarier.manager.quick-switcher")
 
     public static func workspaceScope(for root: URL) -> String {
         root.resolvingSymlinksInPath().standardizedFileURL.path

@@ -809,6 +809,10 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     @objc func openManager(_ sender: Any?) {
         ManagerLauncher.openOrWakeManager(workspace: workspace)
     }
+    /// The manager shows the list: it knows what is running and starts environments with all checks.
+    @objc func quickSwitchEnvironment(_ sender: Any?) {
+        ManagerLauncher.openOrWakeManager(workspace: workspace, request: .showQuickSwitcher)
+    }
 
     // MARK: - ⌘D 启动页签写入与撤销
 
@@ -932,7 +936,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             return true
         case #selector(newWindow(_:)), #selector(newTab(_:)), #selector(focusLocation(_:)),
              #selector(cycleWindowsForward(_:)), #selector(cycleWindowsBackward(_:)),
-             #selector(showHistory(_:)), #selector(openHistoryEntry(_:)), #selector(openManager(_:)):
+             #selector(showHistory(_:)), #selector(openHistoryEntry(_:)), #selector(openManager(_:)),
+             #selector(quickSwitchEnvironment(_:)):
             return true
         default:
             return false

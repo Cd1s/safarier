@@ -57,7 +57,7 @@ public struct SubscriptionParseResult: Equatable, Sendable {
 struct SubscriptionCollector {
     private(set) var result = SubscriptionParseResult(nodes: [])
     private var position = 0
-    private var firstRejection: SubscriptionParseError?
+    private var firstMalformed: SubscriptionParseError?
     private var firstUnsupported: String?
 
     /// `node` returns `nil` for an entry that is no node, such as a selector group.
@@ -85,14 +85,16 @@ struct SubscriptionCollector {
         let name = name.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
         let node = RejectedNode(position: position, name: name, type: type, reason: reason)
         result.rejected.append(node)
-        firstRejection = firstRejection ?? error ?? .rejectedNode(node)
+        firstMalformed = firstMalformed ?? error
     }
 
     /// Fails only when entries were found and none of them is usable.
     func finish() throws -> SubscriptionParseResult {
         if result.nodes.isEmpty {
-            if let firstRejection { throw firstRejection }
+            if let firstMalformed { throw firstMalformed }
+            // Before the rejected nodes: this error makes the fetcher ask for the Clash format, which may have usable nodes.
             if let firstUnsupported { throw SubscriptionParseError.unsupportedScheme(firstUnsupported) }
+            if let node = result.rejected.first { throw SubscriptionParseError.rejectedNode(node) }
         }
         return result
     }

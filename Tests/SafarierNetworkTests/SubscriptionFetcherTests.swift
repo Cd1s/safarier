@@ -96,6 +96,14 @@ final class SubscriptionFetcherTests: XCTestCase {
         XCTAssertEqual(requests(for: url).count, 2)
     }
 
+    func testRejectedNodeNextToHysteriaDoesNotPreventTheClashRequest() async throws {
+        let (fetcher, url) = makeFetcher(format: "hysteria-and-rejected")
+        let result = try await fetcher.fetchResult(from: url)
+
+        XCTAssertEqual(result.nodes.map(\.type.rawValue), ["hysteria2"])
+        XCTAssertEqual(requests(for: url).count, 2)
+    }
+
     func testIncompleteOrDifferentClashFeedKeepsOriginalNodesAndSkipCounts() async throws {
         for alternative in ["incomplete", "drops-original", "renames-original", "changes-credentials", "legacy"] {
             let (fetcher, url) = makeFetcher(format: "mixed-hysteria", alternative: alternative)
@@ -259,6 +267,7 @@ private class SubscriptionResponseProtocol: URLProtocol {
         let hysteria = "hysteria2://pw@h.example:443#Hysteria"
         var links = "socks://proxy.example:1080#Example"
         if request.url?.path == "/all-hysteria" { links = hysteria }
+        if request.url?.path == "/hysteria-and-rejected" { links = "tuic://old-token@t.example:443#v4\n" + hysteria }
         if request.url?.path == "/mixed-hysteria" { links += "\n" + hysteria }
         if request.url?.path == "/mixed-juicity" { links += "\njuicity://uuid:pw@t.example:443#Juicity" }
         let text: String
@@ -267,7 +276,7 @@ private class SubscriptionResponseProtocol: URLProtocol {
         } else if agent == "ClashMeta" {
             let original = "  - {name: Example, type: socks5, server: proxy.example, port: 1080}\n"
             let alternative = query.first { $0.name == "alternative" }?.value ?? "complete"
-            var yaml = "proxies:\n" + (request.url?.path == "/all-hysteria" ? "" : original) +
+            var yaml = "proxies:\n" + (["/all-hysteria", "/hysteria-and-rejected"].contains(request.url?.path) ? "" : original) +
                 "  - {name: Hysteria, type: hysteria2, server: h.example, ports: '20000-30000', password: pw, sni: h.example, skip-cert-verify: false, obfs: salamander, obfs-password: sample-obfs}\n"
             switch alternative {
             case "incomplete": yaml = "proxies:\n" + original

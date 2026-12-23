@@ -682,6 +682,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
     }
 
+    /// The user chose to see the source of this `.user.js` address, so its next answer is shown instead of offered.
+    var userScriptSourceToShow: URL?
+    var isOfferingUserScript = false
+
     @objc func loadUserScript(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.title = L10n.text("加载油猴脚本")
@@ -694,19 +698,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             do {
                 let result = try self.session.workspace.importUserScriptWithReport(from: url)
                 let record = result.record
-                try self.session.workspace.enableUserScript(record.id, for: self.session.profile.id)
-                _ = self.session.reloadUserScripts()
-                self.session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: self.session.workspace.root))
-                let otherAffectedIDs = result.affectedProfileIDs.filter { $0 != self.session.profile.id }
-                if !otherAffectedIDs.isEmpty {
-                    let workspace = self.session.workspace
-                    Task.detached(priority: .userInitiated) {
-                        for id in otherAffectedIDs where workspace.isRunning(id) {
-                            let socketURL = workspace.agentSocketURL(for: id)
-                            _ = try? AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 3)
-                        }
-                    }
-                }
+                try self.finishUserScriptImport(result, enable: .thisEnvironment)
                 self.presentUserScriptMessage(L10n.text("已加载油猴脚本：%@ %@（刷新网页后生效）", record.name, record.version))
             } catch {
                 self.presentUserScriptMessage(L10n.text("油猴脚本加载失败：%@", error.localizedDescription))
@@ -726,7 +718,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         alert.beginSheetModal(for: window)
     }
 
-    private func presentUserScriptMessage(_ text: String) {
+    func presentUserScriptMessage(_ text: String) {
         let alert = NSAlert()
         alert.messageText = L10n.text("Safarier 油猴脚本")
         alert.informativeText = text
@@ -1611,6 +1603,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if navigationResponse.isForMainFrame {
             navigationDiagnostics.lastMainFrameStatusCode = (navigationResponse.response as? HTTPURLResponse)?.statusCode
+        }
+        // The page that opens now starts with what earlier pages stored.
+        session.userScriptRuntime?.refreshStoredValues()
+        if navigationResponse.isForMainFrame, offersUserScript(for: navigationResponse.response) {
+            decisionHandler(.cancel)
+            return
         }
         let disposition = (navigationResponse.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
         if !navigationResponse.canShowMIMEType || (navigationResponse.isForMainFrame && disposition.hasPrefix("attachment")) {

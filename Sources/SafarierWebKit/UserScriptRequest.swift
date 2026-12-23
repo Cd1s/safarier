@@ -119,20 +119,48 @@ enum UserScriptRequestPolicy {
             guard isToken(name), isHeaderValue(text) else { return nil }
             if !reservedHeaders.contains(name.lowercased()) { request.setValue(text, forHTTPHeaderField: name) }
         }
-        if let text = payload["data"] as? String { request.httpBody = Data(text.utf8) }
+        if let text = payload["data"] as? String {
+            request.httpBody = Data(text.utf8)
+        } else if let encoded = payload["dataBase64"] as? String {
+            guard let body = Data(base64Encoded: encoded) else { return nil }
+            request.httpBody = body
+        }
+        // What XMLHttpRequest and fetch send; URLSession would call every body a form.
+        if request.httpBody != nil, request.value(forHTTPHeaderField: "Content-Type") == nil {
+            let type = payload["contentType"] as? String ?? ""
+            request.setValue(type.isEmpty || !isHeaderValue(type) ? "text/plain;charset=UTF-8" : type, forHTTPHeaderField: "Content-Type")
+        }
         return request
     }
 
-    /// A redirect to another origin does not take along what the script set for the first one.
-    static func withoutCredentials(_ request: URLRequest, movedFrom previous: URL?) -> URLRequest {
+    static func isSameOrigin(_ left: URL?, _ right: URL?) -> Bool {
         func origin(_ url: URL?) -> String {
             let scheme = url?.scheme?.lowercased() ?? ""
             return "\(scheme)://\(url?.host?.lowercased() ?? ""):\(url?.port ?? (scheme == "https" ? 443 : 80))"
         }
-        guard origin(previous) != origin(request.url) else { return request }
+        return origin(left) == origin(right)
+    }
+
+    /// A redirect to another origin does not take along what the script set for the first one.
+    static func withoutCredentials(_ request: URLRequest) -> URLRequest {
         var request = request
         for name in ["Authorization", "Cookie"] { request.setValue(nil, forHTTPHeaderField: name) }
         return request
+    }
+
+    /// The text of an answer in the encoding it states, `overrideMimeType` first, else UTF-8.
+    static func text(_ body: Data, response: HTTPURLResponse, overrideMimeType: String?) -> String {
+        let stated = overrideMimeType.flatMap { type in
+            type.range(of: "charset=", options: .caseInsensitive).map {
+                type[$0.upperBound...].prefix { $0 != ";" }.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+            }
+        } ?? response.textEncodingName
+        if let stated, stated.lowercased() != "utf-8" {
+            let encoding = CFStringConvertIANACharSetNameToEncoding(stated as CFString)
+            if encoding != kCFStringEncodingInvalidId,
+               let text = String(data: body, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(encoding))) { return text }
+        }
+        return String(decoding: body, as: UTF8.self)
     }
 
     /// The system proxy handles `url`, so names are not resolved on this Mac, and must not be: that would leak them.

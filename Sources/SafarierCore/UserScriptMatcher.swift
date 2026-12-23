@@ -62,7 +62,7 @@ public enum UserScriptMatcher {
     /// `.co.uk`, but not `.evil.com`.
     static let secondLevelLabels = ["ac", "co", "com", "edu", "go", "gob", "gov", "ne", "net", "nom", "or", "org"]
 
-    static func isPublicSuffix(_ text: String) -> Bool {
+    public static func isPublicSuffix(_ text: String) -> Bool {
         let labels = text.split(separator: ".", omittingEmptySubsequences: false)
         if labels.count == 1 { return labels[0].count > 1 }
         return labels.count == 2 && labels[1].count == 2 && secondLevelLabels.contains(String(labels[0]))

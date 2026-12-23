@@ -31,6 +31,9 @@ public struct UserScriptMetadata: Codable, Equatable, Sendable {
     public var noFrames: Bool
     public var requires: [String]
     public var connects: [String]
+    public var resources: [UserScriptResource]
+    public var updateURL: String?
+    public var downloadURL: String?
 
     public init(
         name: String,
@@ -45,7 +48,10 @@ public struct UserScriptMetadata: Codable, Equatable, Sendable {
         grants: [String] = [],
         noFrames: Bool = false,
         requires: [String] = [],
-        connects: [String] = []
+        connects: [String] = [],
+        resources: [UserScriptResource] = [],
+        updateURL: String? = nil,
+        downloadURL: String? = nil
     ) {
         self.name = name
         self.namespace = namespace
@@ -60,6 +66,9 @@ public struct UserScriptMetadata: Codable, Equatable, Sendable {
         self.noFrames = noFrames
         self.requires = requires
         self.connects = connects
+        self.resources = resources
+        self.updateURL = updateURL
+        self.downloadURL = downloadURL
     }
 }
 
@@ -103,6 +112,9 @@ public enum UserScriptParser {
         var noFrames = false
         var requires: [String] = []
         var connects: [String] = []
+        var resources: [UserScriptResource] = []
+        var updateURL: String?
+        var downloadURL: String?
 
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
@@ -154,6 +166,15 @@ public enum UserScriptParser {
             case "connect", "domain":
                 // `@domain` is Scriptish's older name for the same thing.
                 if !value.isEmpty { connects.append(value) }
+            case "resource":
+                let words = value.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+                if words.count == 2 {
+                    resources.append(UserScriptResource(name: String(words[0]), url: words[1].trimmingCharacters(in: .whitespaces)))
+                }
+            case "updateurl":
+                if updateURL == nil, !value.isEmpty { updateURL = value }
+            case "downloadurl":
+                if downloadURL == nil, !value.isEmpty { downloadURL = value }
             default:
                 break
             }
@@ -185,7 +206,10 @@ public enum UserScriptParser {
             grants: grants,
             noFrames: noFrames,
             requires: requires,
-            connects: connects
+            connects: connects,
+            resources: resources,
+            updateURL: updateURL,
+            downloadURL: downloadURL
         )
     }
 }
@@ -206,6 +230,11 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
     public var noFrames: Bool
     public var requires: [String]
     public var connects: [String]
+    public var resources: [UserScriptResource]
+    public var updateURL: String?
+    public var downloadURL: String?
+    /// The address the script was installed from; `nil` for a local file.
+    public var sourceURL: String?
     /// Which header fields this record holds. Older records are completed from the stored source when they are read.
     var metadataRevision: Int
     static let currentMetadataRevision = 1
@@ -218,7 +247,8 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
         metadata: UserScriptMetadata,
         enabledProfileIDs: Set<UUID> = [],
         disabledProfileIDs: Set<UUID> = [],
-        enabledForAllProfiles: Bool = false
+        enabledForAllProfiles: Bool = false,
+        sourceURL: String? = nil
     ) {
         self.id = id
         self.name = metadata.name
@@ -234,6 +264,10 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
         self.noFrames = metadata.noFrames
         self.requires = metadata.requires
         self.connects = metadata.connects
+        self.resources = metadata.resources
+        self.updateURL = metadata.updateURL
+        self.downloadURL = metadata.downloadURL
+        self.sourceURL = sourceURL
         self.metadataRevision = Self.currentMetadataRevision
         self.enabledProfileIDs = enabledProfileIDs
         self.disabledProfileIDs = disabledProfileIDs
@@ -242,7 +276,7 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
 
     private enum CodingKeys: String, CodingKey {
         case id, name, namespace, version, description, matches, includes, excludes, excludeMatches
-        case runAt, grants, noFrames, requires, connects, metadataRevision, enabledProfileIDs, disabledProfileIDs, enabledForAllProfiles
+        case runAt, grants, noFrames, requires, connects, resources, updateURL, downloadURL, sourceURL, metadataRevision, enabledProfileIDs, disabledProfileIDs, enabledForAllProfiles
     }
 
     public init(from decoder: Decoder) throws {
@@ -261,6 +295,10 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
         noFrames = try c.decodeIfPresent(Bool.self, forKey: .noFrames) ?? false
         requires = try c.decodeIfPresent([String].self, forKey: .requires) ?? []
         connects = try c.decodeIfPresent([String].self, forKey: .connects) ?? []
+        resources = try c.decodeIfPresent([UserScriptResource].self, forKey: .resources) ?? []
+        updateURL = try c.decodeIfPresent(String.self, forKey: .updateURL)
+        downloadURL = try c.decodeIfPresent(String.self, forKey: .downloadURL)
+        sourceURL = try c.decodeIfPresent(String.self, forKey: .sourceURL)
         metadataRevision = try c.decodeIfPresent(Int.self, forKey: .metadataRevision) ?? 0
         enabledProfileIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .enabledProfileIDs) ?? []
         disabledProfileIDs = try c.decodeIfPresent(Set<UUID>.self, forKey: .disabledProfileIDs) ?? []
@@ -281,18 +319,48 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
             grants: grants,
             noFrames: noFrames,
             requires: requires,
-            connects: connects
+            connects: connects,
+            resources: resources,
+            updateURL: updateURL,
+            downloadURL: downloadURL
         )
     }
 
+    /// `@require` and `@resource` lines may be relative to the script's own address.
+    public func resolvedAddress(_ address: String) -> String {
+        guard let base = (sourceURL ?? downloadURL).flatMap({ URL(string: $0) }), base.scheme != nil,
+              let url = URL(string: address, relativeTo: base) else { return address }
+        return url.absoluteString
+    }
+
+    /// Every file the script needs before it can run.
+    public var dependencies: [String] { requires.map(resolvedAddress) + resources.map { resolvedAddress($0.url) } }
+
+    /// Where a new version is looked for. `nil`: the author turned updates off, or nobody said where to look.
+    public var updateCheckURL: URL? {
+        if downloadURL?.lowercased() == "none" { return nil }
+        return (updateURL ?? downloadURL ?? sourceURL).flatMap { URL(string: $0) }
+    }
+
+    /// Where the complete script is downloaded from. `@updateURL` may name a file with only the header.
+    public var updateDownloadURL: URL? {
+        if downloadURL?.lowercased() == "none" { return nil }
+        return (downloadURL ?? sourceURL ?? updateURL).flatMap { URL(string: $0) }
+    }
+
+    func isSameScript(as metadata: UserScriptMetadata) -> Bool {
+        name.caseInsensitiveCompare(metadata.name) == .orderedSame && namespace == metadata.namespace
+    }
+
     /// Takes over a script's header and keeps the identity and the environments it is enabled in.
-    mutating func apply(_ metadata: UserScriptMetadata) {
+    mutating func apply(_ metadata: UserScriptMetadata, sourceURL newSourceURL: String?) {
         self = SafarierUserScriptRecord(
             id: id,
             metadata: metadata,
             enabledProfileIDs: enabledProfileIDs,
             disabledProfileIDs: disabledProfileIDs,
-            enabledForAllProfiles: enabledForAllProfiles
+            enabledForAllProfiles: enabledForAllProfiles,
+            sourceURL: newSourceURL
         )
     }
 
@@ -342,6 +410,8 @@ public struct SafarierUserScriptRecord: Codable, Equatable, Identifiable, Sendab
             required = ["GM_setClipboard", "GM.setClipboard"]
         case "openInTab":
             required = ["GM_openInTab", "GM.openInTab"]
+        case "getResource":
+            required = ["GM_getResourceText", "GM.getResourceText", "GM_getResourceURL", "GM.getResourceURL", "GM.getResourceUrl"]
         case "abortRequest", "pageHidden":
             required = ["GM_xmlhttpRequest", "GM.xmlHttpRequest"]
         case "notification":
@@ -453,6 +523,11 @@ public extension SafarierWorkspace {
     /// 油猴脚本 `GM_*` 持久化 KV 存储目录（按 Profile / Script 隔离）。
     var userScriptStorageDirectory: URL { root.appendingPathComponent("userscript-storage", isDirectory: true) }
 
+    /// Downloaded `@require` and `@resource` files.
+    var userScriptResources: UserScriptResourceCache {
+        UserScriptResourceCache(directory: root.appendingPathComponent("userscript-resources", isDirectory: true))
+    }
+
     func userScriptFileURL(for id: UUID) -> URL {
         userScriptsDirectory.appendingPathComponent("\(id.uuidString).user.js")
     }
@@ -469,6 +544,9 @@ public extension SafarierWorkspace {
               let metadata = try? UserScriptParser.parse(source, fallbackName: record.name) else { return record }
         var completed = record
         completed.connects = metadata.connects
+        completed.resources = metadata.resources
+        completed.updateURL = metadata.updateURL
+        completed.downloadURL = metadata.downloadURL
         completed.metadataRevision = SafarierUserScriptRecord.currentMetadataRevision
         return completed
     }
@@ -499,18 +577,39 @@ public extension SafarierWorkspace {
         }
         let fallbackName = standardized.deletingPathExtension().lastPathComponent
             .replacingOccurrences(of: ".user", with: "")
-        let metadata = try UserScriptParser.parse(code, fallbackName: fallbackName)
+        return try importUserScript(code: code, fallbackName: fallbackName, replaceExisting: replaceExisting)
+    }
 
+    /// The installed script that `metadata` would replace: same name and namespace.
+    func installedUserScript(matching metadata: UserScriptMetadata) throws -> SafarierUserScriptRecord? {
+        try userScriptRecords().first { $0.isSameScript(as: metadata) }
+    }
+
+    /// Installs source text. `sourceURL` is where it was downloaded from; relative addresses in the header and later
+    /// updates start there. `replacing` updates exactly that script, also when the new version changed its name.
+    @discardableResult
+    func importUserScript(
+        code: String,
+        fallbackName: String? = nil,
+        sourceURL: URL? = nil,
+        replacing: UUID? = nil,
+        replaceExisting: Bool = true
+    ) throws -> UserScriptImportResult {
+        let metadata = try UserScriptParser.parse(code, fallbackName: fallbackName)
         var records = try userScriptRecords()
         try FileManager.default.createDirectory(at: userScriptsDirectory, withIntermediateDirectories: true)
 
-        if replaceExisting,
-           let existingIndex = records.firstIndex(where: {
-               $0.name.caseInsensitiveCompare(metadata.name) == .orderedSame && $0.namespace == metadata.namespace
-           }) {
+        var index: Int?
+        if let replacing {
+            index = records.firstIndex { $0.id == replacing }
+            if index == nil { throw UserScriptError.scriptNotFound(replacing.uuidString) }
+        } else if replaceExisting {
+            index = records.firstIndex { $0.isSameScript(as: metadata) }
+        }
+        if let existingIndex = index {
             var updated = records[existingIndex]
             let previousVersion = updated.version
-            updated.apply(metadata)
+            updated.apply(metadata, sourceURL: sourceURL?.absoluteString)
 
             let fileManager = FileManager.default
             let destination = userScriptFileURL(for: updated.id)
@@ -556,7 +655,7 @@ public extension SafarierWorkspace {
             )
         }
 
-        let record = SafarierUserScriptRecord(metadata: metadata)
+        let record = SafarierUserScriptRecord(metadata: metadata, sourceURL: sourceURL?.absoluteString)
         let destination = userScriptFileURL(for: record.id)
         try Data(code.utf8).write(to: destination, options: .atomic)
         records.append(record)
@@ -660,6 +759,7 @@ public extension SafarierWorkspace {
                 try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
             }
         }
+        if let remaining = try? userScriptRecords() { userScriptResources.keepOnly(Set(remaining.flatMap(\.dependencies))) }
         return removed
     }
 

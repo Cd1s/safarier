@@ -150,6 +150,12 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             guard let self, let host = self.controllers.first(where: { $0.webView === request.webView }) else { return answer(.dismissed) }
             UserScriptPrompts.askToConnect(request, profileName: self.profile.name, in: host.window, answer: answer)
         }
+        self.userScriptRuntime?.onScriptsChanged = { [weak self] in
+            guard let self else { return }
+            // Open pages were loaded without the script that is ready now.
+            self.userScriptReloadGeneration &+= 1
+            self.refreshOpenUserScriptsPopovers()
+        }
         self.userScriptRuntime?.onRefusal = { [weak self] in self?.refreshOpenUserScriptsPopovers() }
         if #available(macOS 15.4, *), let runtime = self.extensionRuntime as? WebExtensionRuntime {
             self.extensionHooks = WebExtensionBridge(session: self, runtime: runtime)

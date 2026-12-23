@@ -155,9 +155,16 @@ final class UserScriptsPopoverController: NSViewController {
         managerButton.bezelStyle = .rounded
         managerButton.controlSize = .small
 
+        let updateButton = NSButton(title: "", target: self, action: #selector(checkForUpdatesClicked(_:)))
+        updateButton.bezelStyle = .rounded
+        updateButton.controlSize = .small
+        updateButton.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: L10n.text("检查脚本更新"))
+        updateButton.imagePosition = .imageOnly
+        updateButton.toolTip = L10n.text("检查脚本更新")
+
         let footerSpacer = NSView()
         footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let footerRow = NSStackView(views: [importButton, reloadButton, footerSpacer, managerButton])
+        let footerRow = NSStackView(views: [importButton, reloadButton, updateButton, footerSpacer, managerButton])
         footerRow.orientation = .horizontal
         footerRow.alignment = .centerY
         footerRow.spacing = 6
@@ -322,7 +329,11 @@ final class UserScriptsPopoverController: NSViewController {
         if !isEnabled {
             detailParts.append(record.enabledForAllProfiles && record.disabledProfileIDs.contains(profileID) ? L10n.text("全局已排除") : L10n.text("未启用"))
         } else if !isLoaded {
-            detailParts.append(L10n.text("已启用待重载"))
+            switch session?.userScriptRuntime?.dependencyStates[record.id] {
+            case .downloading?: detailParts.append(L10n.text("正在下载所需文件"))
+            case .failed(let reason)?: detailParts.append(L10n.text("所需文件下载失败：%@", reason))
+            case nil: detailParts.append(L10n.text("已启用待重载"))
+            }
         } else if isMatched && needsPageRefresh {
             detailParts.append(L10n.text("已启用待刷新"))
         } else {
@@ -555,6 +566,19 @@ final class UserScriptsPopoverController: NSViewController {
 
     @objc private func importScriptClicked(_ sender: Any?) {
         windowController?.loadUserScript(sender)
+    }
+
+    @objc private func checkForUpdatesClicked(_ sender: NSButton) {
+        guard let windowController else { return }
+        sender.isEnabled = false
+        statusBannerText = L10n.text("正在检查脚本更新…")
+        rebuildContent()
+        Task { @MainActor [weak self, weak sender] in
+            let result = await windowController.checkForUserScriptUpdates()
+            sender?.isEnabled = true
+            self?.statusBannerText = result
+            self?.rebuildContent()
+        }
     }
 
     @objc private func reloadAndRefreshClicked(_ sender: Any?) {

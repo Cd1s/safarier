@@ -306,7 +306,7 @@ final class UserScriptRequestTests: XCTestCase {
         await GM.setValue('__proto__', { admin: true });
         return 1;
         """)
-        page.runtime.reload()
+        page.runtime.refreshStoredValues()
         let next = try await page.openAnotherTab()
         let seen = try await next.call("""
         const data = GM_getValue('data');
@@ -347,7 +347,186 @@ final class UserScriptRequestTests: XCTestCase {
         XCTAssertEqual(text, "got https://example.com/a then [userscript] fake wss://example.com/")
     }
 
+    // MARK: - Like the browser's own requests
+
+    func testRequestsLookLikeTheEnvironment() async throws {
+        let page = try await openPage(header: ["@connect other.safarier.test"])
+        _ = try await page.webView.callAsyncJavaScript("await fetch('/from-page'); return 1;", arguments: [:], in: nil, contentWorld: .page)
+        _ = try await page.request("http://public.safarier.test/from-script")
+        let own = try XCTUnwrap(server.requests.first { $0.path == "/from-page" }?.headers)
+        let script = try XCTUnwrap(server.requests.first { $0.path == "/from-script" }?.headers)
+        XCTAssertTrue(own["user-agent"]?.hasSuffix(Self.applicationName) == true, "\(own)")
+        for name in ["user-agent", "accept-language"] { XCTAssertEqual(script[name], own[name], name) }
+        _ = try await page.request("http://public.safarier.test/custom", ["headers": ["User-Agent": "Mine/1"]])
+        XCTAssertEqual(server.requests.first { $0.path == "/custom" }?.headers["user-agent"], "Mine/1")
+    }
+
+    func testRequestsShareTheEnvironmentsCookies() async throws {
+        server.head = { request in
+            switch request.path {
+            case "/login": return ("302 Found", ["Location: http://other.safarier.test/next", "Set-Cookie: sid=fresh; Path=/; HttpOnly"])
+            case "/bad": return ("200 OK", ["Set-Cookie: wide=1; Domain=test; Path=/"])
+            default: return ("200 OK", [])
+            }
+        }
+        let page = try await openPage(header: ["@connect other.safarier.test"])
+        let store = page.webView.configuration.websiteDataStore.httpCookieStore
+        func cookie(_ name: String, _ domain: String, path: String = "/", secure: Bool = false) throws -> HTTPCookie {
+            var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: "1", .domain: domain, .path: path]
+            if secure { properties[.secure] = "TRUE" }
+            return try XCTUnwrap(HTTPCookie(properties: properties))
+        }
+        for item in [
+            try cookie("own", "public.safarier.test"), try cookie("parent", ".safarier.test"), try cookie("deep", "public.safarier.test", path: "/deep"),
+            try cookie("tls", "public.safarier.test", secure: true), try cookie("foreign", "other.safarier.test"),
+        ] { await store.setCookie(item) }
+        func sent(_ path: String) -> Set<String> {
+            Set(server.requests.last { $0.path == path }?.headers["cookie"]?.components(separatedBy: "; ") ?? [])
+        }
+
+        _ = try await page.request("http://public.safarier.test/deep/x", ["cookie": "extra=2; own=mine"])
+        XCTAssertEqual(sent("/deep/x"), ["deep=1", "parent=1", "extra=2", "own=mine"])
+        _ = try await page.request("http://public.safarier.test/anonymous", ["anonymous": true])
+        XCTAssertEqual(sent("/anonymous"), [])
+
+        // Every hop gets its own cookies, and what it answers is stored for the pages.
+        let answer = try await page.request("http://public.safarier.test/login", ["cookie": "extra=2"])
+        XCTAssertEqual(answer["finalUrl"] as? String, "http://other.safarier.test/next")
+        XCTAssertEqual(sent("/next"), ["foreign=1", "parent=1"])
+        _ = try await page.request("http://public.safarier.test/bad")
+        let stored = await store.allCookies()
+        XCTAssertEqual(stored.first { $0.name == "sid" }?.value, "fresh")
+        XCTAssertEqual(stored.first { $0.name == "sid" }?.isHTTPOnly, true)
+        XCTAssertNil(stored.first { $0.name == "wide" }, "a site cannot set a cookie for a whole top-level domain")
+        let headers = try await page.call("""
+        return await new Promise(resolve => GM_xmlhttpRequest({ url: '/bad', onload: e => resolve(e.responseHeaders), onerror: () => resolve('error') }));
+        """) as? String
+        XCTAssertEqual(headers?.lowercased().contains("content-type"), true)
+        XCTAssertEqual(headers?.lowercased().contains("set-cookie"), false)
+    }
+
+    func testCookieRules() throws {
+        let http = try XCTUnwrap(URL(string: "http://a.example.co.uk/x")), https = try XCTUnwrap(URL(string: "https://a.example.co.uk/x"))
+        func accepts(_ header: String, _ url: URL) -> Bool {
+            HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: url).contains { UserScriptCookies.accepts($0, from: url) }
+        }
+        for good in ["a=1", "a=1; Domain=example.co.uk", "a=1; Domain=a.example.co.uk", "a=1; Secure", "__Host-a=1; Secure; Path=/"] { XCTAssertTrue(accepts(good, https), good) }
+        for bad in ["a=1; Domain=co.uk", "a=1; Domain=uk", "a=1; Domain=evil.test", "a=1; Domain=b.example.co.uk", "__Secure-a=1", "__Host-a=1; Secure; Path=/; Domain=example.co.uk"] {
+            XCTAssertFalse(accepts(bad, https), bad)
+        }
+        XCTAssertFalse(accepts("a=1; Secure", http))
+    }
+
+    func testBodiesAndEncodings() async throws {
+        let page = try await openPage()
+        _ = try await page.call("""
+        const send = (path, data, headers) => new Promise(resolve => GM_xmlhttpRequest({ method: 'POST', url: path, data, headers, onloadend: resolve }));
+        await send('/text', 'a=1');
+        await send('/blob', new Blob([new Uint8Array([0, 255, 13])], { type: 'image/png' }));
+        await send('/form', new URLSearchParams({ q: 'x y' }));
+        await send('/named', '{}', { 'content-type': 'application/json' });
+        return 1;
+        """)
+        let sent = Dictionary(server.requests.map { ($0.path, [$0.headers["content-type"] ?? "", $0.headers["content-length"] ?? ""]) }, uniquingKeysWith: { $1 })
+        XCTAssertEqual(sent["/text"], ["text/plain;charset=UTF-8", "3"])
+        XCTAssertEqual(sent["/blob"], ["image/png", "3"])
+        XCTAssertEqual(sent["/form"], ["application/x-www-form-urlencoded;charset=UTF-8", "5"])
+        XCTAssertEqual(sent["/named"], ["application/json", "2"])
+
+        let url = try XCTUnwrap(URL(string: "http://public.safarier.test/"))
+        func text(_ type: String, override: String? = nil) throws -> String {
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type]))
+            return UserScriptRequestPolicy.text(Data([0xC4, 0xE3, 0xBA, 0xC3]), response: response, overrideMimeType: override)
+        }
+        XCTAssertEqual(try text("text/html; charset=gbk"), "你好")
+        XCTAssertEqual(try text("text/html", override: "text/html; charset=GB18030"), "你好")
+    }
+
+    // MARK: - Values, libraries, updates
+
+    /// `GM_getValue` answers from what the page was opened with, so the next page needs the values stored meanwhile.
+    func testNextPageStartsWithStoredValues() async throws {
+        let page = try await openPage(header: ["@grant GM_setValue", "@grant GM_getValue"])
+        _ = try await page.call("await GM.setValue('count', 7); return 1;")
+        page.runtime.refreshStoredValues()
+        let next = try await page.openAnotherTab()
+        let value = try await next.call("return GM_getValue('count', 0);") as? Int
+        XCTAssertEqual(value, 7)
+        let first = try await page.request("http://public.safarier.test/still-connected")
+        XCTAssertEqual(first["event"] as? String, "load", "open pages keep their bridge")
+    }
+
+    func testLibrariesAndResources() async throws {
+        server.reply = { ["/lib.js": "var libValue = 'hello' // no line break", "/data.txt": "données"][$0.path] ?? "{}" }
+        let page = try await openPage(
+            header: ["@require http://cdn.safarier.test/lib.js", "@resource note http://cdn.safarier.test/data.txt", "@grant GM_getResourceText", "@grant GM_getResourceURL"],
+            body: "window.__lib = libValue;"
+        )
+        let seen = try await page.call("return [window.__lib, GM_getResourceText('note'), GM_getResourceURL('note'), String(GM_getResourceText('missing'))].join('|');") as? String
+        XCTAssertEqual(seen, "hello|données|data:application/json;base64,\(Data("données".utf8).base64EncodedString())|undefined")
+        let download = try XCTUnwrap(server.requests.first { $0.path == "/lib.js" })
+        XCTAssertEqual(download.via, "proxy", "downloads use the environment's connection")
+        XCTAssertTrue(download.headers["user-agent"]?.hasSuffix(Self.applicationName) == true)
+
+        page.runtime.reload()
+        XCTAssertEqual(page.runtime.loadedScripts.count, 1, "the files are cached")
+        XCTAssertEqual(server.requests.filter { $0.path == "/lib.js" }.count, 1)
+    }
+
+    func testWrongChecksumKeepsTheScriptOff() async throws {
+        server.reply = { $0.path == "/lib.js" ? "var libValue = 1;" : "{}" }
+        let page = try await openPage(header: ["@require http://cdn.safarier.test/lib.js#md5=5d41402abc4b2a76b9719d911017c592"], expectsScript: false)
+        try await wait("the download is refused") { page.runtime.dependencyStates[page.scriptID] != .downloading }
+        guard case .failed(let reason)? = page.runtime.dependencyStates[page.scriptID] else { return XCTFail("the script must not run") }
+        XCTAssertTrue(reason.contains("checksum"), reason)
+        XCTAssertEqual(page.runtime.loadedScripts.count, 0)
+    }
+
+    /// A library from a local address would be a way around the local network rules.
+    func testLibrariesCannotComeFromTheLocalNetwork() async throws {
+        let page = try await openPage(header: ["@require http://127.0.0.1:\(port)/lib.js"], expectsScript: false)
+        try await wait("the download is refused") { page.runtime.dependencyStates[page.scriptID] != .downloading }
+        XCTAssertFalse(server.requests.contains { $0.path == "/lib.js" })
+    }
+
+    func testUpdatesAreFoundByVersion() async throws {
+        let script = { (version: String) in
+            "// ==UserScript==\n// @name Tool\n// @version \(version)\n// @match *://*/*\n// @updateURL http://scripts.safarier.test/tool.meta.js\n// @downloadURL http://scripts.safarier.test/tool.user.js\n// ==/UserScript=="
+        }
+        let published = PublishedVersion()
+        server.reply = { $0.path.hasPrefix("/tool.") ? script(published.value) : "{}" }
+        let page = try await openPage()
+        let record = try page.runtime.workspace.importUserScript(code: script("1.9")).record
+        for (next, isUpdate) in [("1.9", false), ("1.8", false), ("1.10", true)] {
+            published.value = next
+            let update = try await page.runtime.availableUpdate(for: record)
+            XCTAssertEqual(update?.metadata.version, isUpdate ? next : nil)
+            XCTAssertEqual(update?.replaces?.id, isUpdate ? record.id : nil)
+        }
+        let fetched = try await page.runtime.fetchUserScript(from: try XCTUnwrap(URL(string: "http://scripts.safarier.test/tool.user.js")))
+        XCTAssertEqual(fetched.replaces?.id, record.id, "the same name and namespace is the same script")
+    }
+
+    func testOnlyScriptFilesAreOffered() throws {
+        func offered(_ address: String, type: String = "text/javascript", status: Int = 200) throws -> Bool {
+            UserScriptRuntime.isUserScript(try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(URL(string: address)), statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type])))
+        }
+        XCTAssertTrue(try offered("https://example.com/a.user.js"))
+        XCTAssertTrue(try offered("https://example.com/a.USER.js?v=1#x", type: "text/plain; charset=utf-8"))
+        XCTAssertFalse(try offered("https://example.com/a.user.js", type: "text/html"), "a page about a script")
+        XCTAssertFalse(try offered("https://example.com/a.user.js", status: 404))
+        XCTAssertFalse(try offered("https://example.com/a.js"))
+        XCTAssertFalse(try offered("https://example.com/?a.user.js"))
+        XCTAssertFalse(UserScriptRuntime.isUserScript(URLResponse(url: URL(fileURLWithPath: "/tmp/a.user.js"), mimeType: "text/javascript", expectedContentLength: 1, textEncodingName: nil)))
+    }
+
     // MARK: - Helpers
+
+    private static let applicationName = "Version/26.1 Safari/605.1.15"
+
+    private final class PublishedVersion: @unchecked Sendable {
+        var value = "1.9"
+    }
 
     private func wait(_ what: String, until condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(10)
@@ -442,8 +621,11 @@ final class UserScriptRequestTests: XCTestCase {
         try workspace.enableUserScript(record.id, for: profile.id)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        configuration.applicationNameForUserAgent = Self.applicationName
         let proxy = ProxySettings(name: "probe", kind: .httpConnect, host: "127.0.0.1", port: Int(port))
+        try ProxyConfigurationBuilder.apply(usesProxy ? proxy : nil, password: nil, to: configuration.websiteDataStore)
         let runtime = try XCTUnwrap(try UserScriptSupport.attach(profile: profile, workspace: workspace, to: configuration, proxy: usesProxy ? proxy : nil).runtime)
+        if expectsScript { try await wait("the script's files are there") { runtime.loadedScripts.count == 1 } }
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.loadHTMLString(html, baseURL: URL(string: address))
         let page = Page(webView: webView, runtime: runtime, world: UserScriptRuntime.contentWorld(for: record.id), scriptID: record.id)

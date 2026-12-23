@@ -94,6 +94,32 @@ public final class UserScriptRuntime: NSObject {
     private let usesProxy: Bool
     private var activeBindings: [UUID: ScriptBinding] = [:]
 
+    /// A script with everything it needs to run, ready to be put into pages.
+    private struct PreparedScript {
+        let record: SafarierUserScriptRecord
+        /// The `@require` files, then the script.
+        let source: String
+        let resources: [String: [String: String]]
+        let token: String
+    }
+
+    private var prepared: [PreparedScript] = []
+    private var valuesChanged = false
+
+    /// Why an enabled script does not run yet: its `@require` and `@resource` files.
+    public enum DependencyState: Equatable, Sendable {
+        case downloading
+        case failed(String)
+    }
+
+    public private(set) var dependencyStates: [UUID: DependencyState] = [:]
+    /// Called when a script starts to run, or cannot run, after its files were downloaded.
+    public var onScriptsChanged: (@MainActor () -> Void)?
+    /// Gives requests the user agent and cookies of the environment's pages. The factory completes it after this runtime
+    /// is created, so it is only read when a request is sent.
+    private let configuration: WKWebViewConfiguration?
+    static let maximumDownloadBytes = 20 * 1_048_576
+
     /// An answer is held in memory and copied to the page, so it needs a limit.
     var maximumResponseBytes = 64 * 1_048_576
     var resolveHost: @Sendable (String) async -> [String] = { await UserScriptRequestPolicy.resolve($0) }
@@ -114,6 +140,11 @@ public final class UserScriptRuntime: NSObject {
         let localHosts = UserScriptApprovedHosts()
         weak var webView: WKWebView?
         private(set) var isCancelled = false
+        /// `nil` for `anonymous` requests and downloads: no cookies are sent or stored.
+        var cookies: UserScriptCookies?
+        /// Cookies the script gave for the first origin.
+        var scriptCookie: String?
+        let isDownload: Bool
         /// Ends whatever the request is waiting for: the user's answer or the network.
         var onCancel: (@MainActor () -> Void)?
 
@@ -124,6 +155,17 @@ public final class UserScriptRuntime: NSObject {
             self.documentID = documentID
             self.pageHost = pageHost
             self.webView = webView
+            isDownload = false
+        }
+
+        /// `localHost`: a host the user already chose to load a script from, which may be local.
+        init(downloadAllowingLocalHost localHost: String?) {
+            scriptID = UUID()
+            scriptName = ""
+            connects = UserScriptConnectList([])
+            documentID = ""
+            pageHost = localHost
+            isDownload = true
         }
 
         func cancel() {
@@ -134,6 +176,8 @@ public final class UserScriptRuntime: NSObject {
     }
 
     private var activeRequests: [RequestKey: ActiveRequest] = [:]
+    /// Files the browser itself fetches for scripts (source, updates, `@require`). They belong to no page.
+    private var downloads: [UUID: ActiveRequest] = [:]
     var activeRequestCount: Int { activeRequests.count }
 
     private struct QuestionKey: Hashable {
@@ -157,8 +201,10 @@ public final class UserScriptRuntime: NSObject {
         userContentController: WKUserContentController,
         proxy: ProxySettings? = nil,
         proxyPassword: String? = nil,
-        allowsLocalNetwork: Bool = false
+        allowsLocalNetwork: Bool = false,
+        configuration: WKWebViewConfiguration? = nil
     ) throws {
+        self.configuration = configuration
         self.profileID = profileID
         self.workspace = workspace
         self.userContentController = userContentController
@@ -225,6 +271,8 @@ public final class UserScriptRuntime: NSObject {
         invalidateActiveBindings()
         userContentController.removeAllUserScripts()
         loadedScripts = []
+        prepared = []
+        for request in Array(downloads.values) { request.cancel() }
         urlSession.invalidateAndCancel()
     }
 
@@ -247,70 +295,151 @@ public final class UserScriptRuntime: NSObject {
         invalidateActiveBindings()
         userContentController.removeAllUserScripts()
 
+        prepared = []
+        dependencyStates = [:]
+        loadedScripts = []
         let records = (try? workspace.enabledUserScripts(for: profileID)) ?? []
-        if records.isEmpty {
-            loadedScripts = []
-            return []
-        }
+        guard !records.isEmpty else { return [] }
 
-        let currentGeneration = generation
-        var injected: [SafarierUserScriptRecord] = []
+        var incomplete: [SafarierUserScriptRecord] = []
         for record in records {
-            guard let source = try? workspace.userScriptSource(for: record.id) else {
-                log("skip unreadable script \(record.name) (\(record.id.uuidString))")
-                continue
-            }
-            let privileged = record.requiresIsolatedWorld
-            let injectionTime: WKUserScriptInjectionTime = record.runAt == .documentStart ? .atDocumentStart : .atDocumentEnd
-            if privileged {
-                let world = Self.contentWorld(for: record.id)
-                let sessionToken = UUID().uuidString
-                let initialValues = valueStore.allValues(profileID: profileID, scriptID: record.id)
-                let wrapped = Self.wrapScript(record: record, source: source, initialValues: initialValues, bridgeToken: sessionToken)
-                let userScript = WKUserScript(
-                    source: wrapped,
-                    injectionTime: injectionTime,
-                    forMainFrameOnly: record.noFrames,
-                    in: world
-                )
-                userContentController.addUserScript(userScript)
-                if activeBindings[record.id] != nil {
-                    userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: world)
-                }
-                let proxy = ScriptMessageHandlerProxy(
-                    runtime: self,
-                    scriptID: record.id,
-                    boundWorld: world,
-                    sessionToken: sessionToken,
-                    generation: currentGeneration
-                )
-                userContentController.addScriptMessageHandler(proxy, contentWorld: world, name: Self.messageHandlerName)
-                activeBindings[record.id] = ScriptBinding(
-                    scriptID: record.id,
-                    world: world,
-                    sessionToken: sessionToken,
-                    generation: currentGeneration,
-                    record: record,
-                    rules: UserScriptRules(record.metadata),
-                    handler: proxy
-                )
-            } else {
-                let wrapped = Self.wrapScript(record: record, source: source, initialValues: [:], bridgeToken: "")
-                let userScript = WKUserScript(
-                    source: wrapped,
-                    injectionTime: injectionTime,
-                    forMainFrameOnly: record.noFrames,
-                    in: .page
-                )
-                userContentController.addUserScript(userScript)
-            }
-            injected.append(record)
+            if prepare(record) { continue }
+            if dependencyStates[record.id] != nil { incomplete.append(record) }
         }
+        installUserScripts()
+        let summary = loadedScripts.map { "\($0.name)@\($0.version) (\($0.runAt.rawValue))" }.joined(separator: ", ")
+        log("loaded \(loadedScripts.count) script(s) for profile \(profileID.uuidString) (gen=\(generation)): \(summary)")
+        if !incomplete.isEmpty {
+            let expected = generation
+            Task { [weak self] in
+                for record in incomplete { await self?.completeDependencies(of: record, generation: expected) }
+            }
+        }
+        return loadedScripts
+    }
 
-        loadedScripts = injected
-        let summary = injected.map { "\($0.name)@\($0.version) (\($0.runAt.rawValue))" }.joined(separator: ", ")
-        log("loaded \(injected.count) script(s) for profile \(profileID.uuidString) (gen=\(currentGeneration)): \(summary)")
-        return injected
+    /// Reads a script and the files it needs and connects its bridge. `false` when it cannot run (yet).
+    private func prepare(_ record: SafarierUserScriptRecord) -> Bool {
+        guard let source = try? workspace.userScriptSource(for: record.id) else {
+            log("skip unreadable script \(record.name) (\(record.id.uuidString))")
+            return false
+        }
+        let cache = workspace.userScriptResources
+        guard record.dependencies.allSatisfy({ cache.entry(for: $0) != nil }) else {
+            dependencyStates[record.id] = .downloading
+            return false
+        }
+        var parts: [String] = []
+        for address in record.requires.map(record.resolvedAddress) {
+            guard let entry = cache.entry(for: address) else { return false }
+            // A library may end in a comment or without a semicolon.
+            parts.append(String(decoding: entry.data, as: UTF8.self) + "\n;\n")
+        }
+        var resources: [String: [String: String]] = [:]
+        if record.allowsGrant("getResource") {
+            for resource in record.resources {
+                guard let entry = cache.entry(for: record.resolvedAddress(resource.url)) else { return false }
+                resources[resource.name] = ["m": entry.mimeType, "d": entry.data.base64EncodedString()]
+            }
+        }
+        let token = UUID().uuidString
+        if record.requiresIsolatedWorld {
+            let world = Self.contentWorld(for: record.id)
+            if activeBindings[record.id] != nil {
+                userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: world)
+            }
+            let proxy = ScriptMessageHandlerProxy(runtime: self, scriptID: record.id, boundWorld: world, sessionToken: token, generation: generation)
+            userContentController.addScriptMessageHandler(proxy, contentWorld: world, name: Self.messageHandlerName)
+            activeBindings[record.id] = ScriptBinding(
+                scriptID: record.id, world: world, sessionToken: token, generation: generation,
+                record: record, rules: UserScriptRules(record.metadata), handler: proxy
+            )
+        }
+        dependencyStates[record.id] = nil
+        prepared.append(PreparedScript(record: record, source: parts.joined() + source, resources: resources, token: token))
+        loadedScripts.append(record)
+        return true
+    }
+
+    /// Puts the prepared scripts into the pages opened from now on, with the values they have stored by now.
+    private func installUserScripts() {
+        valuesChanged = false
+        userContentController.removeAllUserScripts()
+        for script in prepared {
+            let record = script.record
+            let privileged = record.requiresIsolatedWorld
+            let wrapped = Self.wrapScript(
+                record: record,
+                source: script.source,
+                initialValues: privileged ? valueStore.allValues(profileID: profileID, scriptID: record.id) : [:],
+                bridgeToken: privileged ? script.token : "",
+                resources: script.resources
+            )
+            userContentController.addUserScript(WKUserScript(
+                source: wrapped,
+                injectionTime: record.runAt == .documentStart ? .atDocumentStart : .atDocumentEnd,
+                forMainFrameOnly: record.noFrames,
+                in: privileged ? Self.contentWorld(for: record.id) : .page
+            ))
+        }
+    }
+
+    /// `GM_getValue` answers at once, from the values a page was opened with. Called before a page is shown, so that it
+    /// starts with what earlier pages stored.
+    public func refreshStoredValues() {
+        if valuesChanged { installUserScripts() }
+    }
+
+    // MARK: - Files scripts need
+
+    private func completeDependencies(of record: SafarierUserScriptRecord, generation expected: UInt64) async {
+        let cache = workspace.userScriptResources
+        do {
+            for address in record.dependencies where cache.entry(for: address) == nil {
+                guard let url = URL(string: address) else { throw UserScriptRequestPolicy.Refusal.unsupportedScheme }
+                let file = try await download(url, allowingLocalHost: record.sourceURL.flatMap { URL(string: $0) }.flatMap { UserScriptHost.canonical(of: $0) })
+                guard UserScriptIntegrity.accepts(file.data, for: address) else { throw DownloadError.wrongChecksum(Self.sanitizedURLForLog(url)) }
+                try cache.store(file.data, mimeType: file.mimeType, for: address)
+            }
+            guard expected == generation else { return }
+            if prepare(record) {
+                installUserScripts()
+                log("loaded \(record.name)@\(record.version) after downloading its files")
+            }
+        } catch {
+            guard expected == generation else { return }
+            dependencyStates[record.id] = .failed(error.localizedDescription)
+            log("cannot run \(record.name)@\(record.version): \(Self.sanitizedTextForLog(error.localizedDescription))")
+        }
+        onScriptsChanged?()
+    }
+
+    enum DownloadError: Error, Equatable, LocalizedError {
+        case wrongChecksum(String)
+        case status(Int, String)
+
+        var errorDescription: String? {
+            switch self {
+            case .wrongChecksum(let address): return "The checksum of \(address) is wrong"
+            case .status(let status, let address): return "HTTP \(status): \(address)"
+            }
+        }
+    }
+
+    /// Fetches a file through the environment's own connection, without cookies.
+    func download(_ url: URL, allowingLocalHost localHost: String?) async throws -> (data: Data, mimeType: String, url: URL) {
+        let request = ActiveRequest(downloadAllowingLocalHost: localHost)
+        let id = UUID()
+        downloads[id] = request
+        defer { downloads[id] = nil }
+        let answer = try await send(URLRequest(url: url, timeoutInterval: 30), for: request).get()
+        guard (200..<300).contains(answer.response.statusCode) else {
+            throw DownloadError.status(answer.response.statusCode, Self.sanitizedURLForLog(url))
+        }
+        // The type ends up in a data: address, so only a plain type/subtype passes.
+        let type = answer.response.mimeType ?? ""
+        let isPlain = type.split(separator: "/", omittingEmptySubsequences: false).count == 2 && type.split(separator: "/").allSatisfy { UserScriptRequestPolicy.isToken(String($0)) }
+        return (answer.body, isPlain ? type : "application/octet-stream", answer.response.url ?? url)
     }
 
     // MARK: - Per-Script Isolated Bridge Handling
@@ -415,6 +544,7 @@ public final class UserScriptRuntime: NSObject {
             }
             let value = payload["value"] ?? NSNull()
             valueStore.setValue(value, profileID: profileID, scriptID: scriptID, key: key)
+            valuesChanged = true
             replyHandler(["ok": true], nil)
 
         case "deleteValue":
@@ -423,6 +553,7 @@ public final class UserScriptRuntime: NSObject {
                 return
             }
             valueStore.deleteValue(profileID: profileID, scriptID: scriptID, key: key)
+            valuesChanged = true
             replyHandler(["ok": true], nil)
 
         case "listValues":
@@ -465,6 +596,9 @@ public final class UserScriptRuntime: NSObject {
                 pageHost: page.host,
                 webView: message.webView
             )
+            if payload["anonymous"] as? Bool != true, let store = configuration?.websiteDataStore.httpCookieStore {
+                request.cookies = UserScriptCookies(store: store)
+            }
             performXMLHttpRequest(request, payload: payload, replyHandler: replyHandler)
 
         case "abortRequest":
@@ -518,9 +652,12 @@ public final class UserScriptRuntime: NSObject {
             return
         }
         activeRequests[key] = active
+        active.scriptCookie = [request.value(forHTTPHeaderField: "Cookie"), payload["cookie"] as? String]
+            .compactMap { $0 }.filter { !$0.isEmpty && UserScriptRequestPolicy.isHeaderValue($0) }.joined(separator: "; ")
         let method = request.httpMethod ?? "GET"
         let safeURL = Self.sanitizedURLForLog(url)
         let responseType = (payload["responseType"] as? String ?? "text").lowercased()
+        let mimeType = payload["overrideMimeType"] as? String
         let startedAt = Date()
         Task {
             let result = await self.send(request, for: active)
@@ -529,7 +666,7 @@ public final class UserScriptRuntime: NSObject {
             switch result {
             case .success(let answer):
                 self.log("xhr [\(name)] \(method) \(safeURL) -> HTTP \(answer.response.statusCode) (\(elapsed)ms)")
-                replyHandler(Self.scriptResponse(answer, responseType: responseType, requestedURL: url), nil)
+                replyHandler(Self.scriptResponse(answer, responseType: responseType, mimeType: mimeType, requestedURL: url), nil)
             case .failure(let error):
                 self.log("xhr error [\(name)] \(method) \(safeURL) (\(elapsed)ms): \(Self.sanitizedTextForLog(error.localizedDescription))")
                 self.noteRefusal(error, scriptID: active.scriptID)
@@ -539,18 +676,22 @@ public final class UserScriptRuntime: NSObject {
         }
     }
 
-    private static func scriptResponse(_ answer: UserScriptTransfer.Answer, responseType: String, requestedURL: URL) -> [String: Any] {
+    private static func scriptResponse(_ answer: UserScriptTransfer.Answer, responseType: String, mimeType: String?, requestedURL: URL) -> [String: Any] {
         let status = answer.response.statusCode
         var result: [String: Any] = [
             "status": status,
             "statusText": HTTPURLResponse.localizedString(forStatusCode: status),
             "finalUrl": (answer.response.url ?? requestedURL).absoluteString,
-            "responseHeaders": answer.response.allHeaderFields.map { "\($0.key): \($0.value)" }.joined(separator: "\r\n"),
-            "responseText": String(decoding: answer.body, as: UTF8.self),
+            // Like fetch, without `Set-Cookie`: it can hold cookies that scripts must not see (HttpOnly).
+            "responseHeaders": answer.response.allHeaderFields
+                .filter { "\($0.key)".lowercased() != "set-cookie" }.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\r\n"),
             "readyState": 4,
         ]
         if responseType == "arraybuffer" || responseType == "blob" {
             result["responseBase64"] = answer.body.base64EncodedString()
+            result["responseType"] = mimeType ?? answer.response.value(forHTTPHeaderField: "Content-Type") ?? ""
+        } else {
+            result["responseText"] = UserScriptRequestPolicy.text(answer.body, response: answer.response, overrideMimeType: mimeType)
         }
         return result
     }
@@ -566,13 +707,17 @@ public final class UserScriptRuntime: NSObject {
     }
 
     private func send(_ request: URLRequest, for active: ActiveRequest) async -> Result<UserScriptTransfer.Answer, any Error> {
+        var request = request
         do {
             guard let url = request.url else { throw UserScriptRequestPolicy.Refusal.invalidRequest }
             try await authorize(url, for: active)
+            if request.value(forHTTPHeaderField: "User-Agent") == nil { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+            request = await addingCookies(to: request, for: active)
+            guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
         } catch {
             return .failure(error)
         }
-        let limit = maximumResponseBytes
+        let limit = active.isDownload ? Self.maximumDownloadBytes : maximumResponseBytes
         let localHosts = active.localHosts
         // The name may resolve to another address by the time the connection is made; the address that really answered
         // decides. A proxy resolves names itself, and its own address says nothing about the site.
@@ -587,7 +732,7 @@ public final class UserScriptRuntime: NSObject {
                     return UserScriptHost.canonical(of: url).map(localHosts.contains) == true || UserScriptRequestPolicy.usesSystemProxy(url)
                 },
                 redirect: { [weak self] response, next in
-                    await self?.follow(next, from: response.url, for: active) ?? .failure(.cancelled)
+                    await self?.follow(next, from: response, for: active) ?? .failure(.cancelled)
                 },
                 completion: { continuation.resume(returning: $0) }
             )
@@ -595,14 +740,32 @@ public final class UserScriptRuntime: NSObject {
             sessionDelegate.start(task, transfer: transfer)
         }
         active.onCancel = nil
+        if case .success(let answer) = result { await active.cookies?.save(from: answer.response) }
         return result
     }
 
-    private func follow(_ request: URLRequest, from previous: URL?, for active: ActiveRequest) async -> Result<URLRequest, UserScriptRequestPolicy.Refusal> {
+    /// What pages of this environment send, so that a site does not see another browser when a script asks.
+    var userAgent: String {
+        let name = configuration?.applicationNameForUserAgent ?? ""
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)" + (name.isEmpty ? "" : " \(name)")
+    }
+
+    private func addingCookies(to request: URLRequest, for active: ActiveRequest) async -> URLRequest {
+        guard let url = request.url else { return request }
+        var request = request
+        let header = await active.cookies?.header(for: url, extra: active.scriptCookie) ?? active.scriptCookie
+        request.setValue(header?.isEmpty == false ? header : nil, forHTTPHeaderField: "Cookie")
+        return request
+    }
+
+    private func follow(_ request: URLRequest, from response: HTTPURLResponse, for active: ActiveRequest) async -> Result<URLRequest, UserScriptRequestPolicy.Refusal> {
         guard let url = request.url else { return .failure(.invalidRequest) }
         do {
+            await active.cookies?.save(from: response)
             try await authorize(url, for: active)
-            return .success(UserScriptRequestPolicy.withoutCredentials(request, movedFrom: previous))
+            guard !UserScriptRequestPolicy.isSameOrigin(response.url, url) else { return .success(await addingCookies(to: request, for: active)) }
+            active.scriptCookie = nil
+            return .success(await addingCookies(to: UserScriptRequestPolicy.withoutCredentials(request), for: active))
         } catch {
             return .failure(error as? UserScriptRequestPolicy.Refusal ?? .invalidRequest)
         }
@@ -619,6 +782,12 @@ public final class UserScriptRuntime: NSObject {
             if !isLocal, !usesProxy, !UserScriptHost.isAddress(host), !UserScriptRequestPolicy.usesSystemProxy(url) {
                 isLocal = await resolveHost(host).contains { LocalNetworkGuard.isLocal(host: $0) }
             }
+        }
+        if active.isDownload {
+            guard !isLocal || host == active.pageHost else { throw UserScriptRequestPolicy.Refusal.localNetwork(host) }
+            if isLocal { active.localHosts.insert(host) }
+            guard !active.isCancelled else { throw UserScriptRequestPolicy.Refusal.cancelled }
+            return
         }
         let decisions = connectStore.decisions(profileID: profileID, scriptID: active.scriptID)
         switch UserScriptRequestPolicy.verdict(host: host, pageHost: active.pageHost, isLocal: isLocal, list: active.connects, decisions: decisions) {
@@ -692,7 +861,8 @@ public final class UserScriptRuntime: NSObject {
         record: SafarierUserScriptRecord,
         source: String,
         initialValues: [String: Any],
-        bridgeToken: String = ""
+        bridgeToken: String = "",
+        resources: [String: [String: String]] = [:]
     ) -> String {
         let metaDict: [String: Any] = [
             "id": record.id.uuidString,
@@ -891,8 +1061,21 @@ public final class UserScriptRuntime: NSObject {
             const d = typeof detailsOrText === 'string' ? { text: detailsOrText, title } : (detailsOrText || {});
             __sfrBridge('notification', { text: String(d.text ?? ''), title: String(d.title || __sfrMeta.name) }).catch(() => {});
           }
-          function GM_getResourceText() { return ''; }
-          function GM_getResourceURL() { return ''; }
+          const __sfrResources = Object.assign(Object.create(null), JSON.parse(\(stringLiteral(serializeJSON(resources)))));
+          function __sfrBytes(base64) {
+            const binary = atob(base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            return bytes;
+          }
+          function GM_getResourceText(name) {
+            const file = __sfrResources[String(name)];
+            return file ? new TextDecoder().decode(__sfrBytes(file.d)) : undefined;
+          }
+          function GM_getResourceURL(name) {
+            const file = __sfrResources[String(name)];
+            return file ? 'data:' + file.m + ';base64,' + file.d : undefined;
+          }
           function GM_download(urlOrDetails, name) {
             const d = typeof urlOrDetails === 'string' ? { url: urlOrDetails, name } : (urlOrDetails || {});
             const a = document.createElement('a');
@@ -905,6 +1088,15 @@ public final class UserScriptRuntime: NSObject {
             if (typeof d.onload === 'function') d.onload();
             return { abort() {} };
           }
+          // Everything a browser's own request can send, except a stream.
+          async function __sfrBody(data) {
+            if (data === undefined || data === null || typeof data === 'string') return {};
+            const response = new Response(data);
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            let binary = '';
+            for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+            return { dataBase64: btoa(binary), contentType: response.headers.get('content-type') || 'application/octet-stream' };
+          }
           function GM_xmlhttpRequest(details) {
             const d = details || {};
             let address = String(d.url || '');
@@ -915,6 +1107,8 @@ public final class UserScriptRuntime: NSObject {
               url: address,
               headers: d.headers || {},
               data: typeof d.data === 'string' ? d.data : undefined,
+              cookie: typeof d.cookie === 'string' ? d.cookie : undefined,
+              overrideMimeType: typeof d.overrideMimeType === 'string' ? d.overrideMimeType : undefined,
               timeout: typeof d.timeout === 'number' ? d.timeout : 30000,
               responseType: d.responseType || 'text',
               anonymous: Boolean(d.anonymous)
@@ -933,22 +1127,19 @@ public final class UserScriptRuntime: NSObject {
             if (typeof d.onloadstart === 'function') {
               try { d.onloadstart({ context: d.context, readyState: 1 }); } catch (_) {}
             }
-            __sfrBridge('xmlhttpRequest', reqPayload).then(res => {
+            __sfrBody(d.data).then(body => {
+              if (finished) throw new Error('ABORTED');
+              return __sfrBridge('xmlhttpRequest', Object.assign(reqPayload, body));
+            }).then(res => {
               if (finished) return;
               finished = true;
               let response = res.responseText;
               if (reqPayload.responseType === 'json') {
                 try { response = JSON.parse(res.responseText); } catch (_) {}
               } else if (reqPayload.responseType === 'arraybuffer' && res.responseBase64) {
-                const bin = atob(res.responseBase64);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                response = bytes.buffer;
+                response = __sfrBytes(res.responseBase64).buffer;
               } else if (reqPayload.responseType === 'blob' && res.responseBase64) {
-                const bin = atob(res.responseBase64);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                response = new Blob([bytes]);
+                response = new Blob([__sfrBytes(res.responseBase64)], { type: res.responseType || '' });
               }
               const evt = Object.assign({ context: d.context, response }, res);
               if (typeof d.onreadystatechange === 'function') d.onreadystatechange(evt);
@@ -1026,8 +1217,9 @@ public final class UserScriptRuntime: NSObject {
             registerMenuCommand: GM_registerMenuCommand,
             unregisterMenuCommand: GM_unregisterMenuCommand,
             notification: GM_notification,
-            getResourceText: GM_getResourceText,
-            getResourceURL: GM_getResourceURL,
+            async getResourceText(name) { return GM_getResourceText(name); },
+            async getResourceURL(name) { return GM_getResourceURL(name); },
+            async getResourceUrl(name) { return GM_getResourceURL(name); },
             download: GM_download,
             xmlHttpRequest: GM_xmlhttpRequest
           };
@@ -1088,7 +1280,8 @@ public enum UserScriptSupport {
             userContentController: configuration.userContentController,
             proxy: proxy,
             proxyPassword: proxyPassword,
-            allowsLocalNetwork: profile.allowsLocalNetworkAccess
+            allowsLocalNetwork: profile.allowsLocalNetworkAccess,
+            configuration: configuration
         )
         let loaded = runtime.reload()
         let state: CapabilityState = loaded.isEmpty

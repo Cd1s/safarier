@@ -17,7 +17,7 @@ public final class ProfileLock {
 
     /// 已被其它进程持有时抛 `ProfileLockError.alreadyRunning`。
     public static func acquire(profileID: UUID, in directory: URL) throws -> ProfileLock {
-        try PrivateFile.createDirectory(at: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("\(profileID.uuidString).lock")
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ProfileLockError.cannotOpen(url.path, errno) }

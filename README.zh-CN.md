@@ -86,7 +86,7 @@ Cask 会自动选择 Apple Silicon 或 Intel 版本，后续用 `brew upgrade --
 | **断连阻断，零真实 IP 泄漏** | 每个环境的网页请求与 DNS 解析强制走该环境的独立代理通道；如果节点断开，页面立即停止加载，绝不静默退回本机网络。 |
 | **直连绕过系统代理与指定物理网卡** | 在出站选择「直连」时可开启「**强制使用本机网络**」，支持自动跟随主物理网卡或锁定指定副网卡（如 Wi-Fi 手机热点），启动前自动完成候选 DNS 探活并放行本机 `localhost`，按需展示各网卡真实公网出口 IP，并在检测到 Clash TUN 时提示一键关闭 WebRTC；完全跳过系统代理与虚拟隧道且零影响宿主机其他软件，目标网卡断开时严格 Fail-Closed 阻断不回退。CLI 支持 `--bypass-system-proxy`、`--no-bypass-system-proxy` 与 `--local-interface`。 |
 
-支持 [Clash YAML 订阅及本地文件](docs/clash-upstream-proxies.md)中的 **HTTP / HTTPS、SOCKS5、Shadowsocks / SS2022、VMess、Trojan、AnyTLS、VLESS / Reality、Mieru 和 Hysteria2**（含端口跳跃）。这些节点均可直接绑定环境或用作前置；只导入节点，不应用 Clash 的 DNS、路由规则和监听配置。
+支持 [Clash YAML 订阅及本地文件](docs/clash-upstream-proxies.md)中的 **HTTP / HTTPS、SOCKS5、Shadowsocks / SS2022 / ShadowTLS、VMess、Trojan、AnyTLS、VLESS / Reality、Mieru、Hysteria、Hysteria2、TUIC v5 和 SSH**（含端口跳跃），也支持 **sing-box JSON**、**SIP008** 文件，以及 `tuic://`、`hysteria://`、`ssh://` 链接。不能使用的节点会列出原因，不影响其它节点。这些节点均可直接绑定环境或用作前置；只导入节点，不应用 Clash 的 DNS、路由规则和监听配置。
 
 添加和刷新订阅默认跟随系统网络设置；遇到 HTTP 403 时会自动直连重试一次。自动重试仅用于下载订阅。
 

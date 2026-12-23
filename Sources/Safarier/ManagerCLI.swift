@@ -57,7 +57,7 @@ enum ManagerCLI {
            webgpu=打开 WebGPU（真 Safari 在 macOS 15 上没有，打开后和真 Safari 不一致），
            fontlist=按环境语言过滤内置与下载的中日韩专用字体（如英文环境隐藏宋体、冬青黑体、苹方），保留通用字体回退。
            新建环境默认 default（afp,tz,safari,fontlist）；all 是全部六项。launch/probe 上的 --spi 只覆盖这一次运行。
-    sub add --url：订阅网址（http / https / file），或直接给节点链接（ss:// ss2022:// vless:// vmess:// trojan:// anytls:// socks://，
+    sub add --url：订阅网址（http / https / file），或直接给节点链接（ss:// ss2022:// vless:// vmess:// trojan:// anytls:// tuic:// hysteria:// ssh:// socks://，
            多条用换行分隔，也可以是 Base64；- 表示从标准输入读）。直接给的链接保存在元数据目录的 subscriptions-inline/ 里，
            sub update 时重新读它。订阅里 hysteria2 等暂不支持的协议会跳过，其余节点照常导入。
     profile clone：复制全部设置到新环境（新 ID，不复制 Cookie 等网站数据），默认名字加「副本」。
@@ -285,7 +285,7 @@ enum ManagerCLI {
             throw error
         }
         print("\(subscription.id.uuidString) (\(result.nodes.count) nodes)")
-        if result.skippedCount > 0 { print(DisplayText.importSummary(result)) }
+        if result.isIncomplete { print(DisplayText.importSummary(result)) }
         return 0
     }
 
@@ -315,7 +315,7 @@ enum ManagerCLI {
             subscription.updatedAt = Date()
             try workspace.subscriptions.update(subscription)
             updated += 1
-            let skipped = result.skippedCount > 0 ? L10n.text("（%@）", DisplayText.importSummary(result)) : ""
+            let skipped = result.isIncomplete ? L10n.text("（%@）", DisplayText.importSummary(result)) : ""
             print(L10n.text("已更新 %@：%lld nodes", subscription.name, result.nodes.count) + skipped)
         }
         if subscriptions.isEmpty { print(L10n.text("（空）")) }

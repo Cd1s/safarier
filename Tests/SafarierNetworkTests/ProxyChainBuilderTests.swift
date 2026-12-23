@@ -47,6 +47,24 @@ final class ProxyChainBuilderTests: XCTestCase {
         XCTAssertThrowsError(try ProxyChainBuilder.resolve(exit, in: workspace, credentials: credentials))
     }
 
+    func testShadowTLSUpstreamKeepsItsCarrierAndTheExitGoesThroughIt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = SafarierWorkspace(root: root)
+        let node = try SubscriptionParser.parseLine(NodeProtocolTests.shadowTLSLink)
+        let subscription = Subscription(name: "Subscription", url: URL(string: "https://example.com/sub")!, nodes: [node])
+        try workspace.subscriptions.insert(subscription)
+        let exit = ProxySettings(name: "Exit", kind: .socks5, host: "exit.example.com", port: 1080,
+                                 upstream: .node(subscriptionID: subscription.id, name: node.name))
+        let chain = try XCTUnwrap(ProxyChainBuilder.resolve(exit, in: workspace, credentials: InMemoryCredentialStore()))
+        let config = try chain.configuration(inboundPort: 23456)
+        XCTAssertEqual(config.outbounds.map { $0["type"] }, [.string("shadowsocks"), .string("socks"), .string("shadowtls")])
+        XCTAssertEqual(config.outbounds[1]["detour"], config.outbounds[0]["tag"])
+        XCTAssertEqual(config.outbounds[0]["detour"], config.outbounds[2]["tag"])
+        XCTAssertEqual(config.route["final"], config.outbounds[1]["tag"])
+        XCTAssertEqual(config.outbounds[2]["server"], .string("192.0.2.7"))
+    }
+
     func testMissingCredentialsAndDeletedUpstreamCannotBecomeSingleHop() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

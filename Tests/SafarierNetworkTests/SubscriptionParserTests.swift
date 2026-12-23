@@ -409,12 +409,12 @@ final class SubscriptionParserTests: XCTestCase {
         XCTAssertEqual(try SubscriptionParser.parse("ss2022://2022-blake3-aes-128-gcm:\(Self.key16)@ss.example.com:8388#a").count, 1)
     }
 
-    /// 机场订阅里混着 hysteria2 / tuic / ssr：跳过这些行，SS2022 和 VLESS 节点照常导入。
+    /// 机场订阅里混着 hysteria2 / juicity / ssr：跳过这些行，SS2022 和 VLESS 节点照常导入。
     func testMixedSubscriptionSkipsUnsupportedSchemes() throws {
         let lines = [
             "hysteria2://pw@h.example:443?sni=h.example#hy2-01",
             "ss://2022-blake3-aes-256-gcm:\(Self.key32)@ss.example.com:8388#🇯🇵 SS2022",
-            "tuic://uuid:pw@t.example:443#tuic",
+            "juicity://uuid:pw@t.example:443#juicity",
             "vless://00000000-0000-0000-0000-000000000001@v.example:443?security=tls&type=ws#vless",
             "ssr://c3NyLmV4YW1wbGU6ODM4ODpvcmlnaW46YWVzLTI1Ni1jZmI6cGxhaW46Y0hjOg",
             "hysteria2://pw@h2.example:443#hy2-02",
@@ -422,16 +422,16 @@ final class SubscriptionParserTests: XCTestCase {
         for content in [lines.joined(separator: "\n"), Data(lines.joined(separator: "\n").utf8).base64EncodedString()] {
             let result = try SubscriptionParser.parseResult(content)
             XCTAssertEqual(result.nodes.map(\.name), ["🇯🇵 SS2022", "vless"])
-            XCTAssertEqual(result.skippedSchemes, ["hysteria2": 2, "tuic": 1, "ssr": 1])
+            XCTAssertEqual(result.skippedSchemes, ["hysteria2": 2, "juicity": 1, "ssr": 1])
             XCTAssertEqual(result.skippedCount, 4)
             XCTAssertEqual(try SubscriptionParser.parse(content).map(\.type), [.shadowsocks, .vless])
         }
 
         // 全是不支持的协议：报第一个。
-        XCTAssertThrowsError(try SubscriptionParser.parse("tuic://a@t.example:443#a\nhysteria2://b@h.example:443#b")) {
-            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("tuic"))
+        XCTAssertThrowsError(try SubscriptionParser.parse("juicity://a@t.example:443#a\nhysteria2://b@h.example:443#b")) {
+            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("juicity"))
         }
-        // 支持的协议写错了仍然整份报错（不悄悄丢节点）。
+        // Without any usable node, the broken line of a supported protocol is the error to show.
         XCTAssertThrowsError(try SubscriptionParser.parse("hysteria2://b@h.example:443#b\nss://2022-blake3-aes-128-gcm:\(Self.key16)@ss.example.com#no-port")) {
             guard case .invalidLine = $0 as? SubscriptionParseError else { return XCTFail("\($0)") }
         }
@@ -486,8 +486,8 @@ final class SubscriptionParserTests: XCTestCase {
                 XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("hysteria2"), line)
             }
         }
-        XCTAssertThrowsError(try SubscriptionParser.parseLine("TUIC://u:p@t.example:443#t")) {
-            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("tuic"), "协议名不区分大小写")
+        XCTAssertThrowsError(try SubscriptionParser.parseLine("JUICITY://u:p@t.example:443#t")) {
+            XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("juicity"), "协议名不区分大小写")
         }
         XCTAssertThrowsError(try SubscriptionParser.parseLine("vles://00000000-0000-0000-0000-000000000001@v.example:443#typo")) {
             XCTAssertEqual($0 as? SubscriptionParseError, .unsupportedScheme("vles"))

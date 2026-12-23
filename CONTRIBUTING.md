@@ -43,7 +43,7 @@ Capabilities that require runtime lookup belong in the Native Engine Bridge (`Sa
 | Module | Responsibility |
 |---|---|
 | `SafarierCore` | Models and storage: `Profile`, `ProxySettings`, `Subscription`, `MacDeviceModel` presets, SPI feature flags, Runner launch spec, profile locks, Keychain. Foundation only. |
-| `SafarierNetwork` | Subscription parsing (SS / SS2022, VLESS / Reality, VMess, Trojan, AnyTLS, SOCKS), `sing-box` config and process lifecycle, follow-proxy GeoIP (`ProxyGeoResolver`). |
+| `SafarierNetwork` | Subscription parsing (SS / SS2022 / ShadowTLS, VLESS / Reality, VMess, Trojan, AnyTLS, TUIC, Hysteria, SSH, SOCKS; share links, Clash YAML, sing-box JSON, SIP008), `sing-box` config and process lifecycle, follow-proxy GeoIP (`ProxyGeoResolver`). |
 | `SafarierWebKit` | `WKWebViewConfiguration` assembly: data stores, proxy, public privacy settings, `SPIPrivacyAdapter`, device and display simulation, font allowlist planner. |
 | `SafarierObjCSupport` | Native Engine Bridge: the boundary for selector and type checks, `@try`, swizzles, C-API bridges. |
 | `Safarier` | The app binary. `ManagerGUI` (SwiftUI manager), `ManagerCLI` (`safarier profile/proxy/sub/...`), `Browser` (Safari-style windows, tabs, menus, context menus), `RunnerMain` (one Runner process per environment), `ProbeController`. |

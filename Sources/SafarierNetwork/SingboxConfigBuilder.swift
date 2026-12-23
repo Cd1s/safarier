@@ -23,6 +23,15 @@ public indirect enum SingboxJSONValue: Codable, Equatable, Sendable {
         else { throw DecodingError.dataCorruptedError(in: single, debugDescription: "Unsupported JSON value") }
     }
 
+    /// The text of a string or a whole number. Subscriptions write ports and versions either way.
+    var scalarText: String? {
+        switch self {
+        case .string(let value): return value
+        case .number(let value): return String(value)
+        default: return nil
+        }
+    }
+
     public func encode(to encoder: Encoder) throws {
         var single = encoder.singleValueContainer()
         switch self {
@@ -93,11 +102,13 @@ public struct SingboxConfigBuilder: Sendable {
             throw SingboxConfigError.invalidNode(error)
         }
         guard node.type != .mieru else { throw SingboxConfigError.mieruRequiresBridge }
-        return try makeConfiguration(inboundPort: inboundPort, outbound: makeOutbound(node), inboundAddress: inboundAddress, logLevel: logLevel)
+        return try makeConfiguration(inboundPort: inboundPort, outbound: makeOutbound(node), carrier: makeCarrier(node),
+                                     inboundAddress: inboundAddress, logLevel: logLevel)
     }
 
     static func makeConfiguration(
-        inboundPort: Int, outbound: [String: SingboxJSONValue], upstream: [String: SingboxJSONValue]? = nil,
+        inboundPort: Int, outbound: [String: SingboxJSONValue], carrier: [String: SingboxJSONValue]? = nil,
+        upstream: [String: SingboxJSONValue]? = nil, upstreamCarrier: [String: SingboxJSONValue]? = nil,
         inboundAddress: String = defaultInboundAddress, logLevel: String = "warn"
     ) throws -> SingboxConfiguration {
         guard (1...65535).contains(inboundPort) else { throw SingboxConfigError.invalidInboundPort(inboundPort) }
@@ -110,21 +121,29 @@ public struct SingboxConfigBuilder: Sendable {
 
         var exit = outbound
         var outbounds = [outbound, ["type": .string("direct"), "tag": .string(directTag)]]
-        if var entry = upstream {
-            entry["tag"] = .string("upstream")
+        if let carrier {
+            outbounds = tagged(outbound, carrier: carrier, tag: proxyTag) + [outbounds[1]]
+        }
+        if let entry = upstream {
+            let entries = tagged(entry, carrier: upstreamCarrier, tag: "upstream")
             exit["tag"] = .string(proxyTag)
             exit["detour"] = .string("upstream")
             // 两跳不提供任何直连或自动切换出口。
-            outbounds = [entry, exit]
+            outbounds = [entries[0], exit] + entries.dropFirst()
         }
         return SingboxConfiguration(
             log: ["level": .string(logLevel)],
             inbounds: [inbound],
             outbounds: outbounds,
             route: ["final": .string(proxyTag)],
-            dns: outbounds.contains(where: { $0["domain_resolver"] != nil })
-                ? ["servers": .array([.object(["type": .string("local"), "tag": .string("node-dns")])])] : nil
+            dns: nodeDNS(for: outbounds)
         )
+    }
+
+    /// The resolver that `domain_resolver` of an outbound refers to.
+    static func nodeDNS(for outbounds: [[String: SingboxJSONValue]]) -> [String: SingboxJSONValue]? {
+        outbounds.contains(where: { $0["domain_resolver"] != nil })
+            ? ["servers": .array([.object(["type": .string("local"), "tag": .string("node-dns")])])] : nil
     }
 
     /// 构造本机物理网卡直连配置：本地 SOCKS5 入站 + 绑定物理网卡的 direct 出站 + 不绑网卡的 direct-loopback 回环分流 + 绑定同接口的生效主 UDP DNS。
@@ -215,6 +234,50 @@ public struct SingboxConfigBuilder: Sendable {
         try Self.build(inboundPort: inboundPort, node: node)
     }
 
+    /// The outbound of a node under its own tag, followed by the connection that carries it, if it needs one.
+    static func tagged(
+        _ outbound: [String: SingboxJSONValue], carrier: [String: SingboxJSONValue]?, tag: String
+    ) -> [[String: SingboxJSONValue]] {
+        var main = outbound
+        main["tag"] = .string(tag)
+        guard var carrier else { return [main] }
+        let carrierTag = tag + "-carrier"
+        carrier["tag"] = .string(carrierTag)
+        main["detour"] = .string(carrierTag)
+        return [main, carrier]
+    }
+
+    /// sing-box has no ShadowTLS option on Shadowsocks. It is an outbound of its own, and the Shadowsocks outbound
+    /// connects through it with `detour`. https://sing-box.sagernet.org/configuration/outbound/shadowtls/
+    static func makeCarrier(_ node: SubscriptionNode) -> [String: SingboxJSONValue]? {
+        guard node.usesShadowTLS else { return nil }
+        var tls = makeTLS(node)
+        tls["server_name"] = node.parameters["shadow-tls-host"].map(SingboxJSONValue.string)
+        let alpn = listValue(node.parameters["shadow-tls-alpn"])
+        if !alpn.isEmpty { tls["alpn"] = .array(alpn) }
+        var result: [String: SingboxJSONValue] = [
+            "type": .string("shadowtls"),
+            "server": .string(node.server),
+            "server_port": .number(node.serverPort),
+            "version": .number(Int(node.parameters["shadow-tls-version"] ?? "") ?? 0),
+            "tls": .object(tls),
+        ]
+        if let password = node.parameters["shadow-tls-password"], !password.isEmpty { result["password"] = .string(password) }
+        result["domain_resolver"] = makeDomainResolver(node)
+        return result
+    }
+
+    private static func makeDomainResolver(_ node: SubscriptionNode) -> SingboxJSONValue? {
+        let strategies = ["ipv4": "ipv4_only", "ipv6": "ipv6_only", "ipv4-prefer": "prefer_ipv4", "ipv6-prefer": "prefer_ipv6"]
+        guard let ipVersion = node.parameters["ip-version"], let strategy = strategies[ipVersion] else { return nil }
+        return .object(["server": .string("node-dns"), "strategy": .string(strategy)])
+    }
+
+    private static func listValue(_ text: String?, separator: Character = ",") -> [SingboxJSONValue] {
+        (text ?? "").split(separator: separator).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.map(SingboxJSONValue.string)
+    }
+
     static func makeOutbound(_ node: SubscriptionNode) -> [String: SingboxJSONValue] {
         var result: [String: SingboxJSONValue] = [
             "type": .string(node.type.singboxType),
@@ -239,6 +302,13 @@ public struct SingboxConfigBuilder: Sendable {
             if let password = node.password {
                 result["password"] = .string(method.map { SubscriptionParser.normalizedShadowsocksPassword(password, method: $0) } ?? password)
             }
+            if node.usesShadowTLS {
+                // The server belongs to the carrier, which has TCP only.
+                result.removeValue(forKey: "server")
+                result.removeValue(forKey: "server_port")
+                result["network"] = .string("tcp")
+                return result
+            }
             // SIP002 插件：`plugin=obfs-local;obfs=http;obfs-host=example.com`，第一个 `;` 前是插件名。
             if let plugin = node.parameters["plugin"], !plugin.isEmpty {
                 // `plugin=%3B`（只有一个分号）split 后为空：插件名为空时整个插件都不写（之前会数组越界崩溃）。
@@ -260,45 +330,85 @@ public struct SingboxConfigBuilder: Sendable {
             if let password = node.password, !password.isEmpty { result["password"] = .string(password) }
         case .hysteria2:
             if let password = node.password { result["password"] = .string(password) }
-            if let ports = node.parameters["server_ports"] {
-                result.removeValue(forKey: "server_port")
-                result["server_ports"] = .array(ports.split(separator: ",").map { .string(String($0)) })
+            addPortHopping(node, to: &result)
+            for field in ["up_mbps", "down_mbps"] {
+                if let speed = node.parameters[field].flatMap({ Int($0) }) { result[field] = .number(speed) }
             }
             if let obfs = node.parameters["obfs"], let password = node.parameters["obfs-password"] {
                 result["obfs"] = .object(["type": .string(obfs), "password": .string(password)])
             }
         case .anytls:
             if let password = node.password { result["password"] = .string(password) }
+        case .tuic:
+            // https://sing-box.sagernet.org/configuration/outbound/tuic/
+            result["uuid"] = node.uuid.map(SingboxJSONValue.string)
+            result["password"] = node.password.map(SingboxJSONValue.string)
+            for field in ["congestion_control", "udp_relay_mode", "heartbeat"] {
+                result[field] = node.parameters[field].map(SingboxJSONValue.string)
+            }
+            for field in ["zero_rtt_handshake", "udp_over_stream"] where node.parameters[field] == "1" {
+                result[field] = .bool(true)
+            }
+        case .hysteria:
+            // https://sing-box.sagernet.org/configuration/outbound/hysteria/
+            for field in ["up", "down", "obfs", "auth"] {
+                result[field] = node.parameters[field].map(SingboxJSONValue.string)
+            }
+            if let password = node.password, !password.isEmpty { result["auth_str"] = .string(password) }
+            addPortHopping(node, to: &result)
+        case .ssh:
+            // https://sing-box.sagernet.org/configuration/outbound/ssh/
+            result["user"] = .string(node.username.flatMap { $0.isEmpty ? nil : $0 } ?? "root")
+            if let password = node.password, !password.isEmpty { result["password"] = .string(password) }
+            for field in ["private_key", "private_key_passphrase", "client_version"] {
+                result[field] = node.parameters[field].map(SingboxJSONValue.string)
+            }
+            let hostKeys = listValue(node.parameters["host_key"], separator: "\n")
+            if !hostKeys.isEmpty { result["host_key"] = .array(hostKeys) }
+            let algorithms = listValue(node.parameters["host_key_algorithms"])
+            if !algorithms.isEmpty { result["host_key_algorithms"] = .array(algorithms) }
         case .mieru:
             // Mieru 只能由运行管理器桥接；不构造 sing-box 不认识的协议字段。
             return [:]
         }
 
-        // AnyTLS 和 Hysteria2 都必须启用 TLS。
-        if node.tls || node.type == .anytls || node.type == .hysteria2 || node.reality != nil {
-            var tls: [String: SingboxJSONValue] = ["enabled": .bool(true)]
-            if let serverName = node.serverName { tls["server_name"] = .string(serverName) }
-            if node.allowsInsecureTLS { tls["insecure"] = .bool(true) }
-            // `alpn=h2,http/1.1`（百分号已解码）。
-            let alpn = (node.parameters["alpn"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            if !alpn.isEmpty { tls["alpn"] = .array(alpn.map { .string($0) }) }
-            if let reality = node.reality {
-                var object: [String: SingboxJSONValue] = ["enabled": .bool(true), "public_key": .string(reality.publicKey)]
-                if let shortID = reality.shortID { object["short_id"] = .string(shortID) }
-                tls["reality"] = .object(object)
-            }
-            // sing-box 的 Reality 客户端必须开 uTLS；链接没给指纹时用 chrome（和 Xray 客户端的默认一致）。
-            if let fingerprint = node.tlsFingerprint ?? (node.reality != nil ? "chrome" : nil) {
-                tls["utls"] = .object(["enabled": .bool(true), "fingerprint": .string(fingerprint)])
-            }
-            result["tls"] = .object(tls)
+        // AnyTLS 和基于 QUIC 的协议都必须启用 TLS。
+        if node.tls || node.type == .anytls || node.type.usesQUIC || node.reality != nil {
+            result["tls"] = .object(makeTLS(node))
         }
         if let transport = makeTransport(node) { result["transport"] = .object(transport) }
-        let strategies = ["ipv4": "ipv4_only", "ipv6": "ipv6_only", "ipv4-prefer": "prefer_ipv4", "ipv6-prefer": "prefer_ipv6"]
-        if let ipVersion = node.parameters["ip-version"], let strategy = strategies[ipVersion] {
-            result["domain_resolver"] = .object(["server": .string("node-dns"), "strategy": .string(strategy)])
-        }
+        result["domain_resolver"] = makeDomainResolver(node)
         return result
+    }
+
+    private static func addPortHopping(_ node: SubscriptionNode, to result: inout [String: SingboxJSONValue]) {
+        guard let ports = node.parameters["server_ports"] else { return }
+        result.removeValue(forKey: "server_port")
+        result["server_ports"] = .array(ports.split(separator: ",").map { .string(String($0)) })
+        result["hop_interval"] = node.parameters["hop_interval"].map(SingboxJSONValue.string)
+    }
+
+    private static func makeTLS(_ node: SubscriptionNode) -> [String: SingboxJSONValue] {
+        var tls: [String: SingboxJSONValue] = ["enabled": .bool(true)]
+        if let serverName = node.serverName { tls["server_name"] = .string(serverName) }
+        if node.parameters["disable_sni"] == "1" { tls["disable_sni"] = .bool(true) }
+        if node.allowsInsecureTLS { tls["insecure"] = .bool(true) }
+        // `alpn=h2,http/1.1`（百分号已解码）。
+        var alpn = listValue(node.parameters["alpn"])
+        // QUIC cannot connect without a common ALPN. sing-box sets none for TUIC, mihomo uses h3.
+        if alpn.isEmpty, node.type == .tuic { alpn = [.string("h3")] }
+        if !alpn.isEmpty { tls["alpn"] = .array(alpn) }
+        if let reality = node.reality {
+            var object: [String: SingboxJSONValue] = ["enabled": .bool(true), "public_key": .string(reality.publicKey)]
+            if let shortID = reality.shortID { object["short_id"] = .string(shortID) }
+            tls["reality"] = .object(object)
+        }
+        // sing-box 的 Reality 客户端必须开 uTLS；链接没给指纹时用 chrome（和 Xray 客户端的默认一致）。
+        // With QUIC every connection would fail with "unsupported usage for uTLS". mihomo has no uTLS there either.
+        if !node.type.usesQUIC, let fingerprint = node.tlsFingerprint ?? (node.reality != nil ? "chrome" : nil) {
+            tls["utls"] = .object(["enabled": .bool(true), "fingerprint": .string(fingerprint)])
+        }
+        return tls
     }
 
     /// 订阅里的传输方式（Xray 的 `type` / `net`）→ sing-box 的 transport。`tcp` / `raw` 就是不加传输层，
@@ -370,16 +480,19 @@ private extension SubscriptionNodeType {
         case .anytls: return "anytls"
         case .hysteria2: return "hysteria2"
         case .mieru: return "mieru"
+        case .tuic: return "tuic"
+        case .hysteria: return "hysteria"
+        case .ssh: return "ssh"
         }
     }
 }
 
 private extension SubscriptionNode {
-    /// VLESS Reality：`security=reality&pbk=公钥&sid=短 ID`（只有 pbk 也算）。
+    /// Reality：`security=reality&pbk=公钥&sid=短 ID`（VLESS 只有 pbk 也算）。
     var reality: (publicKey: String, shortID: String?)? {
-        guard type == .vless else { return nil }
+        guard [.vless, .vmess, .trojan, .anytls].contains(type) else { return nil }
         let publicKey = parameters["pbk"] ?? parameters["publicKey"] ?? parameters["public_key"]
-        guard parameters["security"]?.lowercased() == "reality" || publicKey?.isEmpty == false,
+        guard parameters["security"]?.lowercased() == "reality" || type == .vless,
               let publicKey, !publicKey.isEmpty else { return nil }
         let shortID = parameters["sid"] ?? parameters["shortId"] ?? parameters["short_id"]
         return (publicKey, shortID.flatMap { $0.isEmpty ? nil : $0 })

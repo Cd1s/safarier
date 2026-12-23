@@ -180,11 +180,11 @@ struct SubscriptionEditorView: View {
                     TextField("订阅链接", text: $url, prompt: Text("https://… 或直接粘贴 ss:// vless:// 等节点链接"), axis: .vertical)
                         .autocorrectionDisabled()
                         .lineLimit(1...6)
-                    Button("选择 Clash YAML 文件…") { chooseFile() }
+                    Button("选择订阅文件…") { chooseFile() }
                 } header: {
                     Text("添加订阅")
                 } footer: {
-                    Text("可填写订阅网址、粘贴节点链接或 Clash YAML，也可选择本地文件。Clash 支持 HTTP / HTTPS、SOCKS5、Shadowsocks / SS2022、VMess、Trojan、AnyTLS、VLESS / Reality、Mieru 和 Hysteria2；只导入节点，不应用文件中的路由或 DNS 设置。")
+                    Text("可填写订阅网址、粘贴节点链接，也可选择本地文件。Clash YAML、sing-box JSON 和 SIP008 按内容自动识别。Clash YAML 支持 HTTP / HTTPS、SOCKS5、Shadowsocks / SS2022 / ShadowTLS、VMess、Trojan、AnyTLS、VLESS / Reality、Mieru、Hysteria、Hysteria2、TUIC v5 和 SSH；只导入节点，不应用文件中的路由或 DNS 设置。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

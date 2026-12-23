@@ -876,7 +876,7 @@ final class ManagerModel: ObservableObject {
         }
         reload()
         selection = .subscription(subscription.id)
-        if result.skippedCount > 0 {
+        if result.isIncomplete {
             message = Message(title: L10n.text("已添加「%@」", name), detail: DisplayText.importSummary(result))
         }
     }
@@ -915,7 +915,7 @@ final class ManagerModel: ObservableObject {
                 latest.updatedAt = Date()
                 try workspace.subscriptions.update(latest)
                 reload()
-                if result.skippedCount > 0 {
+                if result.isIncomplete {
                     message = Message(title: L10n.text("已更新「%@」", latest.name), detail: DisplayText.importSummary(result))
                 }
             } catch {

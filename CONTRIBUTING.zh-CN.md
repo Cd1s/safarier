@@ -43,7 +43,7 @@
 | 模块 | 负责什么 |
 |---|---|
 | `SafarierCore` | 数据模型与存储：`Profile`、`ProxySettings`、`Subscription`、`MacDeviceModel` 机型库、SPI 开关、Runner 启动参数、环境锁、钥匙串。只依赖 Foundation。 |
-| `SafarierNetwork` | 订阅解析（SS / SS2022、VLESS / Reality、VMess、Trojan、AnyTLS、SOCKS），`sing-box` 配置生成与进程管理，跟随代理的 GeoIP（`ProxyGeoResolver`）。 |
+| `SafarierNetwork` | 订阅解析（SS / SS2022 / ShadowTLS、VLESS / Reality、VMess、Trojan、AnyTLS、TUIC、Hysteria、SSH、SOCKS；分享链接、Clash YAML、sing-box JSON、SIP008），`sing-box` 配置生成与进程管理，跟随代理的 GeoIP（`ProxyGeoResolver`）。 |
 | `SafarierWebKit` | 组装 `WKWebViewConfiguration`：数据存储、代理、公开的隐私设置、`SPIPrivacyAdapter`、机型与屏幕模拟、字体白名单规划。 |
 | `SafarierObjCSupport` | 原生引擎桥接层：负责selector 与类型检查、`@try`、方法替换、C API 桥接。 |
 | `Safarier` | 应用本体。`ManagerGUI`（SwiftUI 管理器）、`ManagerCLI`（`safarier profile/proxy/sub/...`）、`Browser`（Safari 式窗口、标签、菜单、右键菜单）、`RunnerMain`（每个环境一个 Runner 进程）、`ProbeController`。 |

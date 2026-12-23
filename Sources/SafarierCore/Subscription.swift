@@ -11,6 +11,15 @@ public enum SubscriptionNodeType: String, Codable, Sendable, CaseIterable {
     case anytls
     case hysteria2
     case mieru
+    case tuic
+    case hysteria
+    case ssh
+
+    /// Runs over UDP. sing-box refuses uTLS and Reality there, but only when it connects: `sing-box check` accepts both.
+    public var usesQUIC: Bool { [.hysteria, .hysteria2, .tuic].contains(self) }
+
+    /// Unknown to the versions that read `subscriptions.json` up to document version 1.
+    var needsDocumentVersion2: Bool { [.tuic, .hysteria, .ssh].contains(self) }
 }
 
 /// A proxy node cached from a subscription.
@@ -122,6 +131,9 @@ public struct SubscriptionNode: Codable, Equatable, Identifiable, Sendable {
         guard (1...65535).contains(serverPort) else {
             throw SubscriptionNodeValidationError.invalidPort(serverPort)
         }
+        if type.usesQUIC, parameters["security"]?.lowercased() == "reality" {
+            throw SubscriptionNodeValidationError.unsupportedOption("Reality over QUIC")
+        }
         switch type {
         case .vless, .vmess:
             guard let uuid, !uuid.isEmpty else { throw SubscriptionNodeValidationError.missingIdentity }
@@ -147,7 +159,101 @@ public struct SubscriptionNode: Codable, Equatable, Identifiable, Sendable {
             guard Self.supportedShadowsocksMethods.contains(Self.normalizedShadowsocksMethod(method)) else {
                 throw SubscriptionNodeValidationError.unsupportedCipher(method)
             }
+            try validateShadowTLS()
+        case .tuic:
+            guard let uuid, !uuid.isEmpty else { throw SubscriptionNodeValidationError.missingField("uuid") }
+            // sing-box stops the whole process on a TUIC UUID it cannot parse.
+            guard UUID(uuidString: uuid) != nil else { throw SubscriptionNodeValidationError.invalidField("uuid") }
+            guard let password, !password.isEmpty else { throw SubscriptionNodeValidationError.missingCredential }
+            try requireParameter("congestion_control", in: ["cubic", "new_reno", "bbr"])
+            try requireParameter("udp_relay_mode", in: ["native", "quic"])
+            try requireDuration("heartbeat")
+        case .hysteria:
+            for field in ["up", "down"] {
+                guard let value = parameters[field] else { throw SubscriptionNodeValidationError.missingField(field) }
+                guard NodeBandwidth.canonical(value) == value else { throw SubscriptionNodeValidationError.invalidField(field) }
+            }
+            if let auth = parameters["auth"], Data(base64Encoded: auth) == nil {
+                throw SubscriptionNodeValidationError.invalidField("auth")
+            }
+            try requirePortRanges()
+            try requireDuration("hop_interval")
+        case .ssh:
+            let key = parameters["private_key"] ?? ""
+            guard password?.isEmpty == false || !key.isEmpty else { throw SubscriptionNodeValidationError.missingCredential }
+            // A subscription must never make sing-box open a file of its choice, so only the key itself is accepted.
+            guard key.isEmpty || key.contains("PRIVATE KEY-----") else {
+                throw SubscriptionNodeValidationError.unsupportedOption("private key file")
+            }
+            for line in (parameters["host_key"] ?? "").split(separator: "\n") {
+                let parts = line.split(separator: " ")
+                guard parts.count >= 2, Data(base64Encoded: String(parts[1])) != nil else {
+                    throw SubscriptionNodeValidationError.invalidField("host key")
+                }
+            }
         }
+    }
+
+    /// ShadowTLS wraps a Shadowsocks node: `plugin=shadow-tls` plus the `shadow-tls-*` parameters.
+    public var usesShadowTLS: Bool { type == .shadowsocks && parameters["plugin"] == "shadow-tls" }
+
+    private func validateShadowTLS() throws {
+        guard usesShadowTLS else { return }
+        guard let host = parameters["shadow-tls-host"], !host.isEmpty else {
+            throw SubscriptionNodeValidationError.missingField("shadow-tls host")
+        }
+        guard let version = parameters["shadow-tls-version"], ["1", "2", "3"].contains(version) else {
+            throw SubscriptionNodeValidationError.invalidField("shadow-tls version")
+        }
+        // Version 1 has no password.
+        guard version == "1" || parameters["shadow-tls-password"]?.isEmpty == false else {
+            throw SubscriptionNodeValidationError.missingField("shadow-tls password")
+        }
+    }
+
+    private func requireParameter(_ name: String, in allowed: [String]) throws {
+        guard let value = parameters[name] else { return }
+        guard allowed.contains(value) else { throw SubscriptionNodeValidationError.unsupported(name, value) }
+    }
+
+    /// Go's duration syntax, such as `30s` or `1m30s`.
+    private func requireDuration(_ name: String) throws {
+        guard let value = parameters[name] else { return }
+        guard value.range(of: #"^([0-9]{1,9}(ms|s|m|h))+$"#, options: .regularExpression) != nil else {
+            throw SubscriptionNodeValidationError.invalidField(name)
+        }
+    }
+
+    /// `2000:3000,443:443`, the form sing-box reads.
+    private func requirePortRanges() throws {
+        guard let value = parameters["server_ports"] else { return }
+        for range in value.split(separator: ",", omittingEmptySubsequences: false) {
+            let bounds = range.split(separator: ":", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+            guard bounds.count == 2, bounds[0] >= 1, bounds[0] <= bounds[1], bounds[1] <= 65535 else {
+                throw SubscriptionNodeValidationError.invalidField("server_ports")
+            }
+        }
+    }
+}
+
+/// Bandwidth as Hysteria v1 needs it. b is bits and B is bytes.
+public enum NodeBandwidth {
+    /// Returns the form sing-box reads, such as `100 Mbps`. A number without a unit is in Mbps, as in mihomo.
+    /// sing-box is strict about the case of the prefix, while subscriptions also write `100 mbps`. The case of the
+    /// b decides between bits and bytes, so `MBPS` stays ambiguous and is refused.
+    public static func canonical(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let digits = trimmed.prefix { $0.isASCII && $0.isNumber }
+        guard let amount = Int(digits), amount > 0 else { return nil }
+        var unit = trimmed.dropFirst(digits.count).trimmingCharacters(in: .whitespaces)
+        if unit.isEmpty { unit = "Mbps" }
+        guard unit.range(of: #"^[KMGTkmgt]?[bB]ps$"#, options: .regularExpression) != nil else { return nil }
+        if unit.count == 4 { unit = unit.prefix(1).uppercased() + unit.dropFirst() }
+        let factors = ["K": 1_000, "M": 1_000_000, "G": 1_000_000_000, "T": 1_000_000_000_000]
+        let (scaled, overflow) = amount.multipliedReportingOverflow(by: factors[String(unit.prefix(1))] ?? 1)
+        let bytes = unit.hasSuffix("Bps") ? scaled : scaled / 8
+        // Hysteria refuses less than 16 KiB/s.
+        return !overflow && bytes >= 16_384 ? "\(amount) \(unit)" : nil
     }
 }
 
@@ -163,6 +269,18 @@ public enum SubscriptionNodeValidationError: Error, Equatable {
     case unsupportedCipher(String)
     case invalidMieruOptions
     case socksTLSUnsupported
+    /// The values below are names of fields and options, never credentials.
+    case missingField(String)
+    case invalidField(String)
+    case unsupportedOption(String)
+    /// The entry does not have the shape of a node at all.
+    case malformed
+
+    /// The value comes from the subscription, so it is shown only when it looks like a plain keyword.
+    public static func unsupported(_ option: String, _ value: String) -> Self {
+        let isKeyword = value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$"#, options: .regularExpression) != nil
+        return .unsupportedOption(isKeyword ? "\(option): \(value)" : option)
+    }
 }
 
 extension SubscriptionNodeValidationError: LocalizedError {

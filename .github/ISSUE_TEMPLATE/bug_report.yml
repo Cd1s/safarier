@@ -70,7 +70,11 @@ body:
         - Trojan
         - AnyTLS
         - SOCKS
-        - Other (hysteria2 / tuic …, currently skipped) / 其它（目前会跳过）
+        - Hysteria / Hysteria2
+        - TUIC v5
+        - ShadowTLS
+        - SSH
+        - Other (currently skipped) / 其它（目前会跳过）
 
   - type: input
     id: environment

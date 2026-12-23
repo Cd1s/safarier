@@ -94,12 +94,33 @@ final class ManagerFixesTests: XCTestCase {
     func testRefreshReportsUnsupportedNodesInsteadOfSilentlyDroppingThem() throws {
         XCTAssertEqual(ManagerCLI.run(["sub", "add", "--name", "s", "--url", link]), 0)
         let subscription = try XCTUnwrap(workspace.subscriptions.all().first)
-        try Data((link + "\ntuic://sample@proxy.example.com:443\n").utf8).write(to: subscription.url)
+        try Data((link + "\njuicity://sample@proxy.example.com:443\n").utf8).write(to: subscription.url)
         let model = ManagerModel(workspace: workspace)
         model.refresh(subscription)
         spin(until: { model.message != nil })
-        XCTAssertEqual(model.message?.detail, "导入 1 个节点；跳过 1 个暂不支持的节点（tuic ×1）。")
+        XCTAssertEqual(model.message?.detail, "导入 1 个节点；跳过 1 个暂不支持的节点（juicity ×1）。")
         XCTAssertEqual(model.subscriptions.first?.nodes.count, 1)
+    }
+
+    func testRefreshNamesRejectedNodesAndTheReason() throws {
+        XCTAssertEqual(ManagerCLI.run(["sub", "add", "--name", "s", "--url", link]), 0)
+        let subscription = try XCTUnwrap(workspace.subscriptions.all().first)
+        let bad = "tuic://old-token@proxy.example.com:443#Tokyo\nss://not-a-link-secret@proxy.example.com#broken\n"
+        try Data((link + "\n" + bad).utf8).write(to: subscription.url)
+        let model = ManagerModel(workspace: workspace)
+        model.refresh(subscription)
+        spin(until: { model.message != nil })
+        XCTAssertEqual(model.message?.detail, "导入 1 个节点。\n另有 2 个节点不能使用：\nTokyo（tuic）：不支持 TUIC v4\n#3（ss）：格式错误")
+        XCTAssertEqual(model.subscriptions.first?.nodes.map(\.name), ["node-a"])
+    }
+
+    func testCredentialsInNewLinkSchemesAreRedacted() {
+        for link in ["hysteria://proxy.example.com:443?auth=top-secret&obfsParam=top-secret", "ssh://root:top-secret@proxy.example.com:22",
+                     "tuic://00000000-0000-0000-0000-000000000001:top-secret@proxy.example.com:443"] {
+            let text = DisplayText.sanitizeDiagnosticText("failed: \(link)")
+            XCTAssertFalse(text.contains("top-secret"), text)
+            XCTAssertTrue(text.contains("proxy.example.com"), text)
+        }
     }
 
     /// 编辑器里语言 / 时区选了「自定义」却没填：报错，不悄悄存成「跟随系统」。

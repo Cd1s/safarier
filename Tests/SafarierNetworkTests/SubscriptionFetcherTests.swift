@@ -130,11 +130,11 @@ final class SubscriptionFetcherTests: XCTestCase {
     }
 
     func testUnsupportedTypesWithoutClashSupportDoNotTriggerFormatNegotiation() async throws {
-        let (fetcher, url) = makeFetcher(format: "mixed-tuic")
+        let (fetcher, url) = makeFetcher(format: "mixed-juicity")
         let result = try await fetcher.fetchResult(from: url)
 
         XCTAssertEqual(result.nodes.count, 1)
-        XCTAssertEqual(result.skippedSchemes, ["tuic": 1])
+        XCTAssertEqual(result.skippedSchemes, ["juicity": 1])
         XCTAssertEqual(requests(for: url).map(\.route), ["system"])
     }
 
@@ -260,7 +260,7 @@ private class SubscriptionResponseProtocol: URLProtocol {
         var links = "socks://proxy.example:1080#Example"
         if request.url?.path == "/all-hysteria" { links = hysteria }
         if request.url?.path == "/mixed-hysteria" { links += "\n" + hysteria }
-        if request.url?.path == "/mixed-tuic" { links += "\ntuic://uuid:pw@t.example:443#TUIC" }
+        if request.url?.path == "/mixed-juicity" { links += "\njuicity://uuid:pw@t.example:443#Juicity" }
         let text: String
         if status != 200 {
             text = " "

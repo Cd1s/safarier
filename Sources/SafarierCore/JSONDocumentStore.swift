@@ -9,8 +9,8 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
         public var records: [Record]
     }
 
-    // 旧版不认识 upstream，却能把代理解码成单跳；只有代理文档支持版本 2。
-    public static var currentVersion: Int { Record.self == ProxySettings.self ? 2 : 1 }
+    // 旧版不认识 upstream，却能把代理解码成单跳；只有代理和订阅文档支持版本 2。
+    public static var currentVersion: Int { Record.self == ProxySettings.self || Record.self == Subscription.self ? 2 : 1 }
 
     public let fileURL: URL
     private let privateFile: Bool
@@ -54,17 +54,22 @@ public final class JSONDocumentStore<Record: Codable & Sendable>: @unchecked Sen
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         // 含任一前置时，整个文件必须让旧版拒绝读取。无前置的代理仍保留旧版兼容性。
         let hasUpstream = (records as? [ProxySettings])?.contains { $0.upstream != nil } == true
-        return try encoder.encode(Document(version: hasUpstream ? 2 : 1, records: records))
+        // The same for node types an older version does not know. Without them the file stays readable for it.
+        let hasNewNodes = (records as? [Subscription])?.contains { $0.nodes.contains(where: \.type.needsDocumentVersion2) } == true
+        return try encoder.encode(Document(version: hasUpstream || hasNewNodes ? 2 : 1, records: records))
     }
 
     public static func decode(_ data: Data) throws -> [Record] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .deferredToDate
-        let document = try decoder.decode(Document.self, from: data)
-        guard document.version <= currentVersion else {
-            throw StoreError.unsupportedVersion(document.version)
-        }
-        return document.records
+        // Read the version first: records of a newer version may not decode, and that error would not name the reason.
+        let version = try decoder.decode(Header.self, from: data).version
+        guard version <= currentVersion else { throw StoreError.unsupportedVersion(version) }
+        return try decoder.decode(Document.self, from: data).records
+    }
+
+    private struct Header: Decodable {
+        let version: Int
     }
 
     public enum StoreError: Error, Equatable {

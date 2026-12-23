@@ -302,6 +302,7 @@
 "全部展开" = "Expand All";
 "全部折叠" = "Collapse All";
 "选择组内全部环境" = "Select All Profiles in Group";
+"在组内新建环境…" = "New Profile in Group…";
 "启动组内环境…" = "Launch Profiles in Group…";
 "结束组内环境…" = "Stop Profiles in Group…";
 "启动所选环境…" = "Launch Selected Profiles…";
@@ -1298,7 +1299,7 @@
 "已热重载 %lld 个油猴脚本与扩展并刷新当前页面。" = "Hot-reloaded %lld userscript(s) and extensions, and refreshed the page.";
 "搜索环境、账号或备注" = "Search profiles, accounts, or notes";
 "没有与「%@」匹配的环境" = "No profiles match “%@”";
-"可以搜索名称、备注、代理、节点、订阅和网址；中文也可以输入拼音或首字母。" = "You can search names, notes, proxies, nodes, subscriptions and URLs. Chinese text is also found by pinyin or its initials.";
+"可以搜索名称、组、备注、代理、节点、订阅和网址；中文也可以输入拼音或首字母。" = "You can search names, groups, notes, proxies, nodes, subscriptions and URLs. Chinese text is also found by pinyin or its initials.";
 "已原地更新油猴脚本 %@（%@ → %@，%@）" = "Updated userscript %@ (%@ → %@, %@)";
 "已原地更新油猴脚本 %@ %@（%@）" = "Updated userscript %@ %@ (%@)";
 "此次原地更新影响 %lld 个已启用环境：%@" = "This in-place update affects %lld enabled profiles: %@";

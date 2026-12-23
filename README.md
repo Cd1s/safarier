@@ -75,7 +75,7 @@ The app is ad-hoc signed rather than signed with an Apple Developer ID and notar
 | Capability | What It Does for You |
 |---|---|
 | **Independent Account Spaces** | Create unlimited **Persistent** spaces (stay logged in forever) or **Temporary Private** spaces (auto-wiped when closed). Press **`⌘D`** to clone any environment in one click. |
-| **Find Any Account Instantly** | Press **`⌘F`** in the manager, or **`⌥⌘K`** from any browser window, and type part of a name, note, proxy, node, subscription or URL. Results are ranked, `3` finds *Account 3* before *Account 13*, and Chinese names are found by pinyin or initials (`zfb` finds 支付宝). Press `↩` to open the environment or bring it to the front. |
+| **Find Any Account Instantly** | Press **`⌘F`** in the manager, or **`⌥⌘K`** from any browser window, and type part of a name, group, note, proxy, node, subscription or URL. Results are ranked, `3` finds *Account 3* before *Account 13*, and Chinese names are found by pinyin or initials (`zfb` finds 支付宝). Press `↩` to open the environment or bring it to the front. |
 | **Groups, Pins & Bulk Actions** | Sort environments into named, colored groups that collapse, pin the important ones to the top, and drag to reorder. Select several to launch, stop, move, pin, duplicate or delete them, or to give them another proxy or node: a preview lists what will change and what is skipped, and many launches are spaced out by free memory and process count. See [Organizing Environments](#organizing-environments). |
 | **Startup Tab Lists** | Configure multiple URLs per environment, reorder them, and pause individual tabs without deleting them. Enabled tabs open in order in one window with the first tab selected as Home. See [Startup Tabs](docs/startup-tabs.md). |
 | **Per-Environment Extensions** | Install Safari-compatible Web Extensions once and enable them per environment (macOS 15.4+). Each environment gets its own extension storage and identity, and extension background requests use that environment's proxy, cookies and fingerprint settings. See [Web Extensions](docs/web-extensions.md). |
@@ -100,9 +100,9 @@ Subscription tables and node pickers offer individual and batch **HTTPS latency*
 
 ## Organizing Environments
 
-An environment can be in one group and can be pinned. The manager lists pinned environments first, then each group, then the rest; collapsed groups stay collapsed. Search ignores the grouping and shows the group next to each result. Renaming, recoloring, merging or deleting a group never touches the data of its environments.
+An environment can be in one group and can be pinned. The manager lists pinned environments first, then each group, then the rest; collapsed groups stay collapsed. Search ranks results across all groups, finds environments by the name of their group as well, and shows the group with each result. Renaming, recoloring, merging or deleting a group never touches the data of its environments.
 
-- **Mouse**: drag environments within a section or onto another one. Dragging one of several selected environments moves all of them. Group commands are in the context menu of the group's header.
+- **Mouse**: drag environments within a section or onto another one. Dragging one of several selected environments moves all of them. Drag a group's header onto another one to reorder groups. The header's context menu has the group commands, including a new environment in that group; the **New Profile** button also starts with the group of the selected environments.
 - **Keyboard and VoiceOver**: select with `↑` `↓`, `⇧` and `⌘A`. The **Profiles** menu has every command: `⇧⌘P` pins, `⌥⌘↑` / `⌥⌘↓` move, `⌥⌘G` creates a group from the selection.
 - **Several at once**: every action first lists what it will change and what it skips, for example running environments or ones with unsaved changes. Launches wait until enough memory and processes are free; the rest can be cancelled at any time. `⌘Z` undoes changes to groups, pins, order, proxies and nodes, but not the deletion of environments.
 

@@ -88,6 +88,23 @@ final class ProfileOrganizerTests: XCTestCase {
         XCTAssertNil(step([], 1))
     }
 
+    func testGroupsMoveWithTheSameRules() {
+        let third = ProfileGroup(name: "Third")
+        let all = [work, shops, third]
+        func names(_ groups: [ProfileGroup]) -> String { groups.map(\.name).joined(separator: " ") }
+        func onto(_ id: UUID, _ target: UUID) -> String { names(ProfileOrganizer.moveGroup(id, toPlaceOf: target, in: all)) }
+        XCTAssertEqual(onto(work.id, shops.id), "Shops Work Third")
+        XCTAssertEqual(onto(work.id, third.id), "Shops Third Work")
+        XCTAssertEqual(onto(third.id, work.id), "Third Work Shops")
+        XCTAssertEqual(onto(third.id, shops.id), "Work Third Shops")
+        XCTAssertEqual(onto(work.id, work.id), names(all))
+        XCTAssertEqual(onto(UUID(), work.id), names(all))
+        XCTAssertEqual(onto(work.id, UUID()), names(all))
+        XCTAssertEqual(names(ProfileOrganizer.moveGroup(third.id, before: work.id, in: all)), "Third Work Shops")
+        XCTAssertEqual(names(ProfileOrganizer.moveGroup(work.id, before: work.id, in: all)), names(all), "in front of itself")
+        XCTAssertEqual(names(ProfileOrganizer.moveGroup(work.id, in: all)), "Shops Third Work")
+    }
+
     // MARK: - Undo
 
     private func makeChange(_ before: [Profile], _ after: [Profile], _ groupsBefore: [ProfileGroup]? = nil, _ groupsAfter: [ProfileGroup]? = nil) -> MetadataChange {

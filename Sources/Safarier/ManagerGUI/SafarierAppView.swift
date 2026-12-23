@@ -25,7 +25,7 @@ struct SafarierAppView: View {
         }
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
-            case .newProfile: ProfileEditorView(model: model, original: nil)
+            case .newProfile(let group): ProfileEditorView(model: model, original: nil, group: group)
             case .newSubscription: SubscriptionEditorView(model: model)
             case .renameSubscription(let subscription): SubscriptionRenameView(model: model, subscription: subscription)
             case .newProxy: ProxyEditorView(model: model, original: nil)
@@ -133,7 +133,7 @@ struct SafarierAppView: View {
             } description: {
                 Text("每个环境有独立的 Cookie、存储、语言、时区和代理，在自己的窗口里运行。")
             } actions: {
-                Button("新建环境…") { model.sheet = .newProfile }
+                Button("新建环境…") { model.sheet = .newProfile(group: nil) }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
             }
@@ -367,7 +367,7 @@ struct ManagerSidebar: View {
                 Divider()
                 HStack(spacing: 12) {
                     // 英文文案比中文长：缩一点字宽，别在侧边栏底栏折成两行。
-                    Button { model.sheet = .newProfile } label: {
+                    Button { model.sheet = .newProfile(group: model.groupOfSelection?.id) } label: {
                         Label("新建环境", systemImage: "plus")
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -503,7 +503,8 @@ struct ProfileRow: View {
                         .fontWeight(.medium)
                         .lineLimit(1)
                     ModeBadge(mode: profile.mode)
-                    if let group { ProfileGroupBadge(group: group) }
+                    // A search that found the group says so below, with the matching part marked.
+                    if let group, match?.otherMatches.contains(where: { $0.field == .group }) != true { ProfileGroupBadge(group: group) }
                     RunStateDot(state: state)
                 }
                 HStack(spacing: 10) {

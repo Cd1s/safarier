@@ -186,6 +186,83 @@ final class ManagerOrganizeTests: XCTestCase {
         XCTAssertFalse(editor.hasChanges)
     }
 
+    func testGroupsAreReorderedByDropAndKeyboard() throws {
+        for name in ["A", "B", "C"] { try workspace.createProfileGroup(name: name) }
+        let model = makeModel()
+        let original = model.groups
+        func names() -> String { model.groups.map(\.name).joined() }
+        model.dropGroup(original[0].id, on: .group(original[2].id))
+        nextEvent()
+        XCTAssertEqual(names(), "BCA")
+        model.dropGroup(original[2].id, on: .pinned)
+        nextEvent()
+        XCTAssertEqual(names(), "CBA")
+        model.dropGroup(original[2].id, on: .ungrouped)
+        nextEvent()
+        XCTAssertEqual(names(), "BAC")
+        model.moveGroup(original[1], by: 1)
+        nextEvent()
+        XCTAssertEqual(names(), "ABC")
+        model.moveGroup(original[0], by: -1)
+        nextEvent()
+        XCTAssertEqual(try workspace.profileGroups.all(), original)
+        undoManager.undo()
+        XCTAssertEqual(names(), "BAC", "the step that changed nothing is not in the history")
+    }
+
+    // MARK: - New environments and search
+
+    func testNewEnvironmentStartsInTheGroupOfTheSelection() async throws {
+        let work = try workspace.createProfileGroup(name: "Work"), shops = try workspace.createProfileGroup(name: "Shops")
+        let a = try insert("a", group: work), b = try insert("b", group: work), c = try insert("c", group: shops), d = try insert("d")
+        let model = makeModel()
+        func group(_ profiles: Profile...) -> UUID? {
+            model.selectedItems = Set(profiles.map { ManagerModel.Selection.profile($0.id) })
+            return model.groupOfSelection?.id
+        }
+        XCTAssertEqual(group(a), work.id)
+        XCTAssertEqual(group(a, b), work.id)
+        XCTAssertNil(group(a, c))
+        XCTAssertNil(group(a, d))
+        XCTAssertNil(group(d))
+        XCTAssertNil(group())
+
+        model.setCollapsed(true, groups: [shops.id])
+        let editor = ProfileEditorState(original: nil, group: shops.id)
+        editor.values.name = "new"
+        let saved = await editor.save(using: model, selectSavedProfile: true)
+        XCTAssertTrue(saved, editor.errorText ?? "")
+        let created = try XCTUnwrap(model.profiles.first { $0.name == "new" })
+        XCTAssertEqual(created.groupID, shops.id)
+        XCTAssertEqual(model.selection, .profile(created.id))
+        XCTAssertEqual(model.collapsedGroups, [], "the new environment is visible")
+
+        let late = ProfileEditorState(original: nil, group: work.id)
+        late.values.name = "late"
+        model.deleteGroup(work)
+        let savedLate = await late.save(using: model, selectSavedProfile: false)
+        XCTAssertTrue(savedLate)
+        XCTAssertNil(model.profiles.first { $0.name == "late" }?.groupID, "the group was deleted while the form was open")
+    }
+
+    func testSearchFindsEnvironmentsByGroupAndSaysSo() throws {
+        let group = try workspace.createProfileGroup(name: "Amazon 店铺")
+        let member = try insert("member", group: group)
+        let named = try insert("amazon login")
+        try insert("other")
+        let model = makeModel()
+        XCTAssertEqual(model.profiles(matching: "amazon").map(\.id), [named.id, member.id])
+        XCTAssertEqual(model.searchProfiles("amazon").last?.match.otherMatches.map(\.field), [.group])
+        XCTAssertEqual(model.profiles(matching: "dianpu").map(\.id), [member.id], "by its pronunciation")
+        XCTAssertEqual(model.profiles(matching: "member amazon").map(\.id), [member.id])
+
+        try model.updateGroup(group, name: "Etsy", color: .red)
+        XCTAssertEqual(model.profiles(matching: "etsy").map(\.id), [member.id])
+        XCTAssertEqual(model.profiles(matching: "amazon").map(\.id), [named.id], "the old name is forgotten")
+        model.deleteGroup(try XCTUnwrap(model.groups.first))
+        XCTAssertEqual(model.profiles(matching: "etsy").map(\.id), [])
+    }
+
     // MARK: - Several environments at once
 
     func testOneIsActedOnDirectlyAndSeveralShowAPlanFirst() throws {
@@ -299,8 +376,16 @@ final class ManagerOrganizeTests: XCTestCase {
 
     func testDraggedEnvironmentsArriveAsTheirIDs() async throws {
         let ids = [UUID(), UUID()]
-        let received = await ProfileDrag.ids(from: ids.map(ProfileDrag.provider) + [NSItemProvider(object: "text" as NSString)])
+        var providers = ids.map { ProfileDrag.provider(for: $0) }
+        providers.append(NSItemProvider(object: "text" as NSString))
+        let received = await ProfileDrag.ids(from: providers)
         XCTAssertEqual(received, Set(ids))
+        let group = UUID()
+        let dragged = [ProfileDrag.provider(forGroup: group)]
+        let asGroup = await ProfileDrag.ids(from: dragged, as: ProfileDrag.groupType)
+        XCTAssertEqual(asGroup, [group])
+        let asEnvironment = await ProfileDrag.ids(from: dragged)
+        XCTAssertEqual(asEnvironment, [], "a group is never taken for an environment")
     }
 
     // MARK: - Command line

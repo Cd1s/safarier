@@ -36,27 +36,32 @@ extension ProfileGroupColor {
 
 // MARK: - Drag and drop
 
-/// Environments dragged inside the sidebar. A type of its own, so that text fields and other apps do not take them.
+/// Environments and groups dragged inside the sidebar. Types of their own, so that text fields and other apps do not take them.
 @MainActor
 enum ProfileDrag {
     /// Declared in the Info.plist that `scripts/build-app.sh` writes.
     static let contentType = UTType(exportedAs: "sh.safarier.environment", conformingTo: .data)
+    static let groupType = UTType(exportedAs: "sh.safarier.group", conformingTo: .data)
 
-    static func provider(for id: UUID) -> NSItemProvider {
+    static func provider(for id: UUID) -> NSItemProvider { provider(for: id, as: contentType) }
+    static func provider(forGroup id: UUID) -> NSItemProvider { provider(for: id, as: groupType) }
+
+    private static func provider(for id: UUID, as type: UTType) -> NSItemProvider {
         let provider = NSItemProvider()
         let data = Data(id.uuidString.utf8)
-        provider.registerDataRepresentation(forTypeIdentifier: contentType.identifier, visibility: .all) { completion in
+        provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
             completion(data, nil)
             return nil
         }
         return provider
     }
 
-    static func ids(from providers: [NSItemProvider]) async -> Set<UUID> {
+    static func ids(from providers: [NSItemProvider], as type: UTType? = nil) async -> Set<UUID> {
+        let type = type ?? contentType
         var ids = Set<UUID>()
         for provider in providers {
             let data: Data? = await withCheckedContinuation { continuation in
-                _ = provider.loadDataRepresentation(forTypeIdentifier: contentType.identifier) { data, _ in
+                _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
                     continuation.resume(returning: data)
                 }
             }
@@ -71,6 +76,18 @@ enum ProfileDrag {
             if !ids.isEmpty { model.drop(ids, in: section, before: anchor) }
         }
     }
+
+    /// On a header, which takes environments and groups.
+    static func drop(_ providers: [NSItemProvider], onHeaderOf section: ProfileSection, model: ManagerModel) {
+        Task {
+            if let group = await ids(from: providers, as: groupType).first {
+                model.dropGroup(group, on: section)
+            } else {
+                let ids = await ids(from: providers)
+                if !ids.isEmpty { model.drop(ids, in: section) }
+            }
+        }
+    }
 }
 
 private struct ProfileDropTarget: ViewModifier {
@@ -82,15 +99,16 @@ private struct ProfileDropTarget: ViewModifier {
         content
             .contentShape(Rectangle())
             .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(isTargeted ? 0.3 : 0)))
-            .onDrop(of: [ProfileDrag.contentType], isTargeted: $isTargeted) { providers in
-                ProfileDrag.drop(providers, on: model, section: section)
+            .onDrop(of: [ProfileDrag.contentType, ProfileDrag.groupType], isTargeted: $isTargeted) { providers in
+                ProfileDrag.drop(providers, onHeaderOf: section, model: model)
                 return true
             }
     }
 }
 
 extension View {
-    /// Accepts environments and puts them at the end of the section: for headers, which also stand for collapsed groups.
+    /// Accepts environments, which go to the end of the section, and groups, which take its place. For headers, which also
+    /// stand for collapsed groups.
     func profileDropTarget(model: ManagerModel, section: ProfileSection) -> some View {
         modifier(ProfileDropTarget(model: model, section: section))
     }
@@ -127,6 +145,7 @@ struct ProfileGroupHeader: View {
             Spacer(minLength: 0)
         }
         .profileDropTarget(model: model, section: .group(group.id))
+        .onDrag { ProfileDrag.provider(forGroup: group.id) }
         .contextMenu { ProfileGroupMenu(model: model, group: group) }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isHeader)
@@ -135,6 +154,9 @@ struct ProfileGroupHeader: View {
         .accessibilityAction(named: Text(isCollapsed ? L10n.text("展开") : L10n.text("折叠"))) {
             model.setCollapsed(!isCollapsed, groups: [group.id])
         }
+        .accessibilityAction(named: Text("在组内新建环境…")) { model.sheet = .newProfile(group: group.id) }
+        .accessibilityAction(named: Text("组上移")) { model.moveGroup(group, by: -1) }
+        .accessibilityAction(named: Text("组下移")) { model.moveGroup(group, by: 1) }
         .accessibilityAction(named: Text("编辑组…")) { model.sheet = .editGroup(group) }
         .accessibilityAction(named: Text("选择组内全部环境")) { model.select(Set(model.members(of: group).map(\.id))) }
     }
@@ -151,6 +173,7 @@ struct ProfileGroupMenu: View {
         Button(isCollapsed ? L10n.text("展开") : L10n.text("折叠")) { model.setCollapsed(!isCollapsed, groups: [group.id]) }
         Button("选择组内全部环境") { model.select(members) }
             .disabled(members.isEmpty)
+        Button("在组内新建环境…") { model.sheet = .newProfile(group: group.id) }
         Divider()
         Button("启动组内环境…") { model.sheet = .bulk(.start, members) }
             .disabled(members.isEmpty)

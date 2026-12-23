@@ -117,13 +117,31 @@ extension ManagerModel {
     }
 
     func moveGroup(_ group: ProfileGroup, by offset: Int) {
-        guard canMoveGroup(group, by: offset) else { return }
-        changeMetadata(L10n.text("移动组")) {
-            try workspace.profileGroups.mutateAll(validating: false) { groups in
-                guard let index = groups.firstIndex(where: { $0.id == group.id }), groups.indices.contains(index + offset) else { return }
-                groups.swapAt(index, index + offset)
+        guard let index = groups.firstIndex(where: { $0.id == group.id }), groups.indices.contains(index + offset) else { return }
+        dropGroup(group.id, on: .group(groups[index + offset].id))
+    }
+
+    /// A group dropped on a header takes the place of that group. The headers above and below all groups stand for both ends.
+    func dropGroup(_ id: UUID, on section: ProfileSection) {
+        func moved(_ groups: [ProfileGroup]) -> [ProfileGroup] {
+            switch section {
+            case .pinned: return ProfileOrganizer.moveGroup(id, before: groups.first?.id, in: groups)
+            case .group(let target): return ProfileOrganizer.moveGroup(id, toPlaceOf: target, in: groups)
+            case .ungrouped: return ProfileOrganizer.moveGroup(id, in: groups)
             }
         }
+        guard moved(groups) != groups else { return }
+        changeMetadata(L10n.text("移动组")) {
+            try workspace.profileGroups.mutateAll(validating: false) { $0 = moved($0) }
+        }
+    }
+
+    /// The group all selected environments are in: where a new one most likely belongs.
+    var groupOfSelection: ProfileGroup? {
+        let ids = selectedProfileIDs
+        let selected = profiles.filter { ids.contains($0.id) }
+        guard let group = selected.first.flatMap({ self.group(of: $0) }), selected.allSatisfy({ $0.groupID == group.id }) else { return nil }
+        return group
     }
 
     // MARK: - Order

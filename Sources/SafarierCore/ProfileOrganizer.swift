@@ -106,11 +106,7 @@ public enum ProfileOrganizer {
         var moved = listed.filter { ids.contains($0.id) }
         guard !moved.isEmpty else { return profiles }
 
-        // Dropped in front of an environment that moves too: what follows it is the real neighbor.
-        let members = listed.filter { section(of: $0, groupIDs: groupIDs) == target }
-        let next = anchor.flatMap { id in members.firstIndex { $0.id == id } }
-            .flatMap { index in members[index...].first { !ids.contains($0.id) } }
-
+        let next = neighbor(at: anchor, in: listed.filter { section(of: $0, groupIDs: groupIDs) == target }, moving: ids)
         for index in moved.indices {
             switch target {
             case .pinned: moved[index].isPinned = true
@@ -118,16 +114,36 @@ public enum ProfileOrganizer {
             case .ungrouped: moved[index].organization = ProfileOrganization()
             }
         }
-        var result = profiles.filter { !ids.contains($0.id) }
-        let position: Int
-        if let next, let index = result.firstIndex(where: { $0.id == next.id }) {
-            position = index
-        } else if let last = result.lastIndex(where: { section(of: $0, groupIDs: groupIDs) == target }) {
-            position = last + 1
-        } else {
-            position = result.endIndex
+        let rest = profiles.filter { !ids.contains($0.id) }
+        let end = rest.lastIndex { section(of: $0, groupIDs: groupIDs) == target }.map { $0 + 1 } ?? rest.endIndex
+        return inserting(moved, into: rest, before: next, end: end)
+    }
+
+    /// Puts a group in front of `anchor`, or last.
+    public static func moveGroup(_ id: UUID, before anchor: UUID? = nil, in groups: [ProfileGroup]) -> [ProfileGroup] {
+        let next = neighbor(at: anchor, in: groups, moving: [id])
+        let rest = groups.filter { $0.id != id }
+        return inserting(groups.filter { $0.id == id }, into: rest, before: next, end: rest.endIndex)
+    }
+
+    /// Puts a group where `target` is, which makes room: a group from above goes behind it, one from below in front.
+    public static func moveGroup(_ id: UUID, toPlaceOf target: UUID, in groups: [ProfileGroup]) -> [ProfileGroup] {
+        guard let from = groups.firstIndex(where: { $0.id == id }), let to = groups.firstIndex(where: { $0.id == target }), from != to else {
+            return groups
         }
-        result.insert(contentsOf: moved, at: position)
+        let anchor = from < to ? to + 1 : to
+        return moveGroup(id, before: anchor < groups.count ? groups[anchor].id : nil, in: groups)
+    }
+
+    /// Dropped in front of something that moves too: what follows it is the real neighbor. nil: the end.
+    private static func neighbor<Record: Identifiable>(at anchor: UUID?, in records: [Record], moving ids: Set<UUID>) -> UUID? where Record.ID == UUID {
+        guard let index = records.firstIndex(where: { $0.id == anchor }) else { return nil }
+        return records[index...].first { !ids.contains($0.id) }?.id
+    }
+
+    private static func inserting<Record: Identifiable>(_ moved: [Record], into rest: [Record], before next: UUID?, end: Int) -> [Record] where Record.ID == UUID {
+        var result = rest
+        result.insert(contentsOf: moved, at: rest.firstIndex { $0.id == next } ?? end)
         return result
     }
 

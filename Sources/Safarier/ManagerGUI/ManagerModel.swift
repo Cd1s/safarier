@@ -47,7 +47,8 @@ final class ManagerModel: ObservableObject {
     }
 
     enum Sheet: Identifiable {
-        case newProfile
+        /// The form starts with this group; the user can still change it there.
+        case newProfile(group: UUID?)
         case newSubscription
         case renameSubscription(Subscription)
         case newProxy
@@ -104,7 +105,7 @@ final class ManagerModel: ObservableObject {
     @Published private(set) var profiles: [Profile] = [] { didSet { profileSearchCache.invalidate() } }
     @Published private(set) var proxies: [ProxySettings] = [] { didSet { profileSearchCache.invalidate() } }
     @Published private(set) var subscriptions: [Subscription] = [] { didSet { profileSearchCache.invalidate() } }
-    @Published private(set) var groups: [ProfileGroup] = []
+    @Published private(set) var groups: [ProfileGroup] = [] { didSet { profileSearchCache.invalidate() } }
     /// Groups whose environments are hidden in the sidebar. Kept in the user defaults: it is about this window, not the data.
     @Published private(set) var collapsedGroups: Set<UUID> = []
     static let collapsedGroupsKey = "ManagerCollapsedGroups"

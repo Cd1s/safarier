@@ -1026,6 +1026,7 @@
 "无法识别 %lld 行" = "%lld tanınmadı";
 "粘贴或输入多行代理后，这里会实时显示解析结果与重名自动编号预览。" = "Ayrıştırılan sonuçları ve otomatik yinelenen ad numaralandırmasını görmek için birden çok proxy satırı yapıştırın veya yazın.";
 "含认证" = "Kimlikli";
+"钥匙串访问失败：%@" = "Anahtar Zinciri'ne erişilemedi: %@";
 "第 %lld 行缺少认证密码：%@" = "%lld. satırda kimlik doğrulama parolası eksik: %@";
 "第 %lld 行无法识别：%@" = "%lld. satır tanınmadı: %@";
 "无认证代理不会访问钥匙串；同名项会自动追加序号。" = "Kimlik doğrulamasız proxy'ler Anahtar Zinciri'ne erişmez; aynı adlar otomatik numaralandırılır.";

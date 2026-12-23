@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftUI
 import SafarierCore
 import SafarierNetwork
@@ -211,23 +212,91 @@ enum DisplayText {
     }
 
     /// 跨模块错误与诊断文本脱敏：隐藏 URL 认证凭据、常见敏感查询参数值以及本机用户/临时目录路径。
+    ///
+    /// Host and port stay readable. Where a text can be read as a credential or as something harmless, it is hidden.
+    /// Every quantifier over arbitrary text has an upper bound, so a hostile line costs linear time.
     static func sanitizeDiagnosticText(_ raw: String) -> String {
         guard !raw.isEmpty else { return raw }
         var text = redactURLCredentials(in: raw)
-        text = replaceMatches(of: sensitiveQueryParamRegex, in: text, withTemplate: "$1$2=***")
+        text = replaceMatches(of: encodedURLCredentialRegex, in: text, withTemplate: "$1***%40")
+        text = replaceMatches(of: digestHeaderRegex, in: text, withTemplate: "$1***")
+        text = replaceMatches(of: authorizationHeaderRegex, in: text, withTemplate: "$1***")
+        text = replaceMatches(of: bearerTokenRegex, in: text, withTemplate: "$1***")
+        text = replaceMatches(of: bareUserInfoRegex, in: text, withTemplate: "***@")
+        text = replaceMatches(of: fourPartProxyRegex, in: text, withTemplate: "$1:***")
+        text = redactParameters(in: text)
         text = replaceMatches(of: tempPathRegex, in: text, withTemplate: "<temp-path>")
         text = replaceMatches(of: userHomePathRegex, in: text, withTemplate: "~")
         return text
     }
 
-    private static let urlCandidateRegex = try! NSRegularExpression(
-        pattern: #"([a-zA-Z][a-zA-Z0-9+.-]{1,15}://)([^\s"'`<>(){}「」『』【】（）《》，。；、：！？]+)"#
+    private static let urlSchemeRegex = try! NSRegularExpression(pattern: #"[a-zA-Z][a-zA-Z0-9+.-]{1,15}://"#)
+
+    /// A percent-encoded URL inside a query, such as `?url=socks5%3A%2F%2Fuser%3Apass%40host`.
+    private static let encodedURLCredentialRegex = try! NSRegularExpression(
+        pattern: #"(%3A%2F%2F)[^\s&"'#]{0,512}%40"#, options: [.caseInsensitive]
     )
 
-    private static let sensitiveQueryParamRegex = try! NSRegularExpression(
-        pattern: #"([?&])(subscription_key|access_token|sub_key|api_key|apikey|password|passwd|secret|token|pass|auth|pwd|key)=([^&#\s"'`<>(){}「」『』【】（）《》，。；、：！？]+)"#,
+    private static let digestHeaderRegex = try! NSRegularExpression(
+        pattern: #"(authorization["']?\s{0,4}[=:]\s{0,4}["']?digest\s{1,4})[^\r\n]+"#, options: [.caseInsensitive]
+    )
+
+    private static let authorizationHeaderRegex = try! NSRegularExpression(
+        pattern: #"(authorization["']?\s{0,4}[=:]\s{0,4}["']?(?:(?:basic|bearer|negotiate|ntlm|token)\s{1,4})?)(?!digest\s)[^\s"',;]+"#,
         options: [.caseInsensitive]
     )
+
+    /// The lookahead asks for a digit, padding or inner capital, so that "Basic authentication" stays a sentence.
+    private static let bearerTokenRegex = try! NSRegularExpression(
+        pattern: #"\b((?i:bearer|basic)\s{1,4})(?=[A-Za-z0-9._~+/-]{0,256}(?:[0-9=]|[a-z][A-Z]))[A-Za-z0-9._~+/-]{6,}=*"#
+    )
+
+    /// `user:pass@host` without scheme. `mailto:` and `email:` in front of an address are no user names.
+    private static let bareUserInfoRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9!#$%&*+._~^?\\|:/@-])(?!(?i:mailto|e-?mail|contact):)[A-Za-z0-9!#$%&*+._~^?\\|-]{1,128}:(?!//)\S{1,512}@"#
+            + #"(?=\[[0-9A-Fa-f:.]{2,45}\]|(?:[A-Za-z0-9_-]{1,63}\.){1,8}[A-Za-z0-9-]{1,63}|[A-Za-z0-9_-]{1,63}:\d)"#
+    )
+
+    /// `host:port:user:pass`.
+    private static let fourPartProxyRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_.:/@-])((?:(?:\d{1,3}\.){3}\d{1,3}|\[[0-9A-Fa-f:.]{2,45}\]|localhost|(?:[A-Za-z0-9_-]{1,63}\.){1,8}[A-Za-z][A-Za-z0-9-]{1,62})[：:]\d{1,5})[：:][^\s:：]{1,256}[：:][^\s，。；、）」』】]+"#
+    )
+
+    private static let queryParameterRegex = try! NSRegularExpression(
+        pattern: #"[?&#]([^=&?#\s"'<>]{1,64})=([^&#\s"'<>，。；、）」』】]+)"#
+    )
+
+    private static let assignedSecretRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,24}[_-]){0,3}(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key)\s{0,2}=\s{0,2}["']?)[^\s"'&#,;}]+"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let quotedSecretRegex = try! NSRegularExpression(
+        pattern: #"(["'](?:[A-Za-z0-9]{1,24}[_-]){0,3}(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|uuid)["']\s{0,4}:\s{0,4}["'])(?:\\.|[^"'\\]){1,1024}"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func redactParameters(in text: String) -> String {
+        var output = "", cursor = text.startIndex
+        let range = NSRange(text.startIndex..., in: text)
+        for match in queryParameterRegex.matches(in: text, range: range) {
+            guard let name = Range(match.range(at: 1), in: text), let value = Range(match.range(at: 2), in: text),
+                  isSecretParameter(String(text[name])) else { continue }
+            output += text[cursor..<value.lowerBound]
+            output += "***"
+            cursor = value.upperBound
+        }
+        output += text[cursor...]
+        output = replaceMatches(of: assignedSecretRegex, in: output, withTemplate: "$1***")
+        return replaceMatches(of: quotedSecretRegex, in: output, withTemplate: "$1***")
+    }
+
+    private static func isSecretParameter(_ rawName: String) -> Bool {
+        let name = (rawName.removingPercentEncoding ?? rawName).lowercased().filter { $0.isLetter || $0.isNumber }
+        return ["pass", "auth", "pwd", "key", "sig", "session", "uuid", "psk"].contains(name)
+            || ["password", "passwd", "passphrase", "secret", "token", "apikey", "accesskey", "privatekey", "subkey",
+                "subscriptionkey", "credential", "signature"].contains(where: name.contains)
+    }
 
     private static let tempPathRegex = try! NSRegularExpression(
         pattern: #"(?:/private/var/folders|/var/folders|/private/tmp)(?:/[^\s"'<>(){}「」『』【】（）《》，。；、:]+)?"#
@@ -247,17 +316,66 @@ enum DisplayText {
     }
 
     private static func redactURLCredentials(in text: String) -> String {
-        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        let matches = urlCandidateRegex.matches(in: text, options: [], range: fullRange)
-        guard !matches.isEmpty else { return text }
-
-        var result = text
-        for match in matches.reversed() {
-            guard let restRange = Range(match.range(at: 2), in: result) else { continue }
-            guard let atIndex = credentialAtIndex(in: result[restRange]) else { continue }
-            result.replaceSubrange(restRange.lowerBound..<atIndex, with: "***")
+        let markers = urlSchemeRegex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text) }
+        var output = "", cursor = text.startIndex
+        for (index, marker) in markers.enumerated() {
+            // The next URL may follow without a space.
+            let limit = index + 1 < markers.count ? markers[index + 1].lowerBound : text.endIndex
+            let body = text[marker.upperBound..<limit].prefix { !$0.isWhitespace && !"，。；、：！？）」』】》".contains($0) }
+            output += text[cursor..<marker.upperBound]
+            output += redactedURLBody(body, scheme: text[marker].dropLast(3).lowercased())
+            cursor = body.endIndex
         }
-        return result
+        output += text[cursor...]
+        return output
+    }
+
+    /// Schemes whose authority without `@` is a Base64 blob holding the credentials.
+    private static let shareLinkSchemes: Set<String> = [
+        "ss", "ssr", "ss2022", "shadowsocks", "vmess", "vless", "trojan", "anytls", "hysteria2", "hy2", "tuic", "socks", "socks5", "socks5h",
+    ]
+
+    private static func redactedURLBody(_ body: Substring, scheme: String) -> String {
+        // Quotes and brackets usually close a sentence around the URL, but a password may contain them too.
+        let narrow = body.prefix { !"\"'`<>(){}「『【（《".contains($0) }
+        if let at = credentialAtIndex(in: narrow) { return "***" + String(body[at...]) }
+
+        let end = body.firstIndex(where: { "/?#".contains($0) }) ?? body.endIndex
+        let authority = extractAuthorityToken(from: narrow)
+        let isShareLink = shareLinkSchemes.contains(scheme)
+        // A single label without port is a host for `http://intranet/`, but Base64 for `vmess://eyJh…`.
+        if isPlainAuthority(authority), !isShareLink || authority.contains(where: { ".:".contains($0) }) || authority == "localhost" {
+            return String(body)
+        }
+        if let at = body[..<end].lastIndex(of: "@") ?? body.lastIndex(of: "@") {
+            return "***" + String(body[at...])
+        }
+        if let kept = endpointPrefix(of: authority) { return kept + ":***" }
+        if isShareLink, body.contains(where: { $0.isASCII && ($0.isLetter || $0.isNumber) }) {
+            return "***" + (body.firstIndex(of: "#").map { String(body[$0...]) } ?? "")
+        }
+        if let colon = authority.firstIndex(of: ":"), !authority.hasPrefix("[") {
+            return String(body[..<colon]) + ":***"
+        }
+        return String(body)
+    }
+
+    /// `host`, `host:port` or `[ipv6]:port`. Unlike `isLikelyHostPortAuthority` this accepts ports out of range and
+    /// international names: both are worth reading in an error, and neither is a password.
+    private static func isPlainAuthority(_ token: Substring) -> Bool {
+        if token.hasPrefix("[") { return isLikelyHostPortAuthority(token) }
+        let parts = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard let host = parts.first, !host.isEmpty, parts.count <= 2,
+              host.allSatisfy({ $0.isLetter || $0.isNumber || ".-_".contains($0) }) else { return false }
+        return parts.count == 1 || (!parts[1].isEmpty && parts[1].allSatisfy { $0.isASCII && $0.isNumber })
+    }
+
+    /// `host:port` when more text follows it, as in `scheme://host:port:user:pass`.
+    private static func endpointPrefix(of authority: Substring) -> String? {
+        let hostEnd = authority.hasPrefix("[") ? authority.firstIndex(of: "]") ?? authority.startIndex : authority.startIndex
+        let colons = authority[hostEnd...].indices.filter { authority[$0] == ":" }
+        guard colons.count > 1, isPlainAuthority(authority[..<colons[1]]) else { return nil }
+        return String(authority[..<colons[1]])
     }
 
     /// 定位 URL 候选体（`scheme://` 之后）中真正的认证分隔 `@`，兼容密码含 `#`/`@`/`?`/`/`，同时不误伤无认证 URL 查询/备注里的 `@`。
@@ -356,7 +474,12 @@ enum DisplayText {
         requirePort: Bool,
         skipQueryParameterEmail: Bool = false
     ) -> String.Index? {
+        // Each candidate is read again to the end of its host. A line of nothing but `@` must not make that quadratic;
+        // the caller hides everything in front of the last `@` when no candidate fits.
+        var attempts = 0
         for index in searchSlice.indices.reversed() where searchSlice[index] == "@" {
+            attempts += 1
+            if attempts > 64 { return nil }
             guard index > fullSlice.startIndex else { continue }
             if skipQueryParameterEmail, isLikelyQueryParameterEmail(at: index, in: fullSlice) {
                 continue
@@ -382,7 +505,9 @@ enum DisplayText {
         return lastParam.contains("=")
     }
 
-    private static func extractAuthorityToken(from text: Substring) -> Substring {
+    private static func extractAuthorityToken(from fullText: Substring) -> Substring {
+        // No host name with port is longer than this.
+        let text = fullText.prefix(300)
         var token: Substring
         if let boundary = text.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" || $0 == "," || $0 == ";" || $0 == ")" }) {
             token = text[..<boundary]
@@ -547,7 +672,10 @@ enum DisplayText {
         case let error as SubscriptionParseError:
             switch error {
             case .invalidLine(let line):
-                let scheme = line.split(separator: ":", maxSplits: 1).first.map(String.init) ?? "?"
+                // A line without scheme may be a Base64 credential, so nothing of it can be shown.
+                let prefix = line.range(of: "://").map { line[..<$0.lowerBound] } ?? ""
+                let isScheme = prefix.count <= 16 && prefix.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*$"#, options: .regularExpression) != nil
+                let scheme = isScheme ? String(prefix) : "?"
                 return L10n.text("订阅里有一行无法解析（%@://…）。", scheme)
             case .invalidBase64: return L10n.text("订阅内容既不是 UTF-8 文本，也不是合法的 Base64。")
             case .invalidClash: return L10n.text("Clash 订阅格式错误，或节点参数不完整、不受支持。")
@@ -579,6 +707,9 @@ enum DisplayText {
             }
         case let error as SingboxProcessError:
             return error.description
+        case CredentialStoreError.keychain(let status):
+            let reason = SecCopyErrorMessageString(status, nil).map { $0 as String } ?? "OSStatus \(status)"
+            return L10n.text("钥匙串访问失败：%@", reason)
         case let error as RepositoryError:
             switch error {
             case .duplicateID: return L10n.text("已经有相同 ID 的记录。")

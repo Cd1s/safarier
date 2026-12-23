@@ -137,7 +137,7 @@ final class HTTPSProxyFixture {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             process.arguments = [script.path, root.path]
             process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
+            process.standardError = FileHandle.standardError
             try process.run()
             let ready = root.appendingPathComponent("ports.json")
             let deadline = Date().addingTimeInterval(10)
@@ -185,6 +185,8 @@ final class HTTPSProxyFixture {
     private static let script = #"""
 import base64,http.server,json,pathlib,select,signal,socket,socketserver,ssl,subprocess,sys,threading,time
 root=pathlib.Path(sys.argv[1])
+import resource
+print("DIAG| fixture",sys.version.split()[0],ssl.OPENSSL_VERSION,resource.getrlimit(resource.RLIMIT_NOFILE),file=sys.stderr,flush=True)
 (root/'cert.cnf').write_text('[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\n')
 subprocess.run(['/usr/bin/openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout',str(root/'key.pem'),'-out',str(root/'cert.pem'),'-config',str(root/'cert.cnf')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8)
 def record(file,text):

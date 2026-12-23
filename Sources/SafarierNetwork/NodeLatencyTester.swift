@@ -165,7 +165,7 @@ public extension ProxyConnectionTester {
             }
             entry += "output = \"\(ProxyGeoResolver.curlEscape(bodyURL.path))\"\n"
             // stderr is unbuffered, so a fast node appears before the slowest one finishes.
-            entry += "write-out = \"%{stderr}\(key)\\t%{exitcode}\\t%{http_code}\\t%{http_connect}\\t%{time_total}\\n\"\n"
+            entry += "write-out = \"%{stderr}\(key)\\t%{exitcode}\\t%{http_code}\\t%{http_connect}\\t%{time_total}\\t%{errormsg}\\n\"\n"
             if let certificate { entry += "cacert = \"\(ProxyGeoResolver.curlEscape(certificate.path))\"\n" }
             config.append(entry)
         }
@@ -200,10 +200,11 @@ public extension ProxyConnectionTester {
                 let line = String(decoding: buffer[..<newline], as: UTF8.self)
                 buffer.removeSubrange(...newline)
                 let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-                guard fields.count == 5, let key = UUID(uuidString: String(fields[0])),
+                if fields.count >= 6, fields[1] != "0" { print("DIAG| curl \(fields[1]) \(fields[4]) \(fields[5])") }
+                guard fields.count >= 5, let key = UUID(uuidString: String(fields[0])),
                       let code = Int32(fields[1]), pending.remove(key) != nil else { continue }
                 let result = Result {
-                    try readResult(exitCode: code, metrics: fields.dropFirst(2).joined(separator: "\n"),
+                    try readResult(exitCode: code, metrics: fields.dropFirst(2).prefix(3).joined(separator: "\n"),
                                    bodyURL: directory.appendingPathComponent(key.uuidString))
                 }
                 await update(key, result)

@@ -88,6 +88,7 @@ jobs:
           sw_vers
           xcodebuild -version
           swift --version
+          curl --version; ulimit -n; ulimit -Hn; sysctl kern.ipc.somaxconn kern.maxfilesperproc hw.ncpu hw.memsize net.inet.tcp.msl
 
       - name: Build bundled sing-box
         if: steps.sing-box.outputs.cache-hit != 'true'

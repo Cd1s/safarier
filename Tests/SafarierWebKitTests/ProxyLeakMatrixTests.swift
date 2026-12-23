@@ -57,6 +57,30 @@ final class ProxyLeakMatrixTests: XCTestCase {
         for recorder in [lab.stun, lab.http3, lab.transport] { XCTAssertEqual(recorder.datagrams.count, 0, label, line: line) }
     }
 
+    func testDiagTiming() async throws {
+        let few = ["font", "pdf", "track", "hls", "sharedworker-fetch"]
+        for (scheme, only) in [("http", few), ("https", few), ("http", nil), ("https", nil)] as [(String, [String]?)] {
+            try await withLabs([Variant(scheme: scheme)]) { labs in
+                let lab = labs[0].lab
+                let label = "\(scheme) \(only == nil ? "all" : "few")"
+                let speed = try await lab.browser.run("(() => { const t = performance.now(); let x = 0; for (let i = 0; i < 2e7; i++) x = (x + i * 7) % 1000003; return String(Math.round(performance.now() - t)) + ' ms isSecureContext ' + isSecureContext + ' wasm ' + (typeof WebAssembly); })()")
+                print("DIAG| \(label) | loop \(speed)")
+                let start = Date()
+                try await lab.startChannels(only)
+                var seen: Set<String> = []
+                let wanted = only.map { $0 + ["hls-variant", "hls-key", "hls-segment"] } ?? Self.routed(scheme).filter { $0 != "download" }
+                while Date().timeIntervalSince(start) < 60, !seen.isSuperset(of: wanted) {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    for tag in LeakLab.channels where !seen.contains(tag) && lab.arrived(tag) {
+                        seen.insert(tag)
+                        print("DIAG| \(label) | \(tag) | \(String(format: "%.1f", Date().timeIntervalSince(start)))")
+                    }
+                }
+                print("DIAG| \(label) | missing \(wanted.filter { !seen.contains($0) }) errors \((try? await lab.browser.run("JSON.stringify(window.errors)")) ?? "-")")
+            }
+        }
+    }
+
     /// Control: without a proxy every channel must reach the origin directly. Otherwise the other tests would prove
     /// nothing. DNS prefetch has nothing to reach, there the lookup counts.
     func testWithoutProxyEveryChannelIsSeenGoingDirect() async throws {

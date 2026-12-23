@@ -162,6 +162,8 @@ struct NoSearchResults: View {
                 .font(.caption)
                 .foregroundStyle(.tertiary)
         }
+        // Sidebar lists limit their rows to one line, which cut off the hint.
+        .lineLimit(nil)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 4)
     }

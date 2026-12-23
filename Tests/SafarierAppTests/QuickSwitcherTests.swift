@@ -174,6 +174,15 @@ final class QuickSwitcherTests: XCTestCase {
         XCTAssertEqual(String(SearchHighlight.attributed(text, ranges: []).characters), text)
     }
 
+    /// The hint is longer than the sidebar is wide. Sidebar lists set a limit of one line, as this does.
+    func testEmptyResultHintWraps() {
+        func height(width: CGFloat) -> CGFloat {
+            let view = NoSearchResults(query: "qqq").frame(width: width, alignment: .leading).lineLimit(1)
+            return NSHostingView(rootView: view).fittingSize.height
+        }
+        XCTAssertGreaterThan(height(width: 200), height(width: 2000) + 10)
+    }
+
     // MARK: - From the browser
 
     private func launcherEnvironment(

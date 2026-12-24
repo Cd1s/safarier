@@ -109,6 +109,43 @@ final class SingboxProcessManagerTests: XCTestCase {
         }
     }
 
+    /// The cleanup holds the profile lock for two seconds when the leftover process ignores SIGTERM. An environment
+    /// that starts then has to wait instead of exiting as "already running".
+    func testEnvironmentCanStartDuringCleanup() throws {
+        let workspace = SafarierWorkspace(root: root)
+        let directory = workspace.singboxDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-c", "trap '' TERM; echo ready; while :; do sleep 0.2; done"]
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        defer {
+            kill(process.processIdentifier, SIGKILL)
+            process.waitUntilExit()
+        }
+        XCTAssertFalse(output.fileHandleForReading.availableData.isEmpty)
+
+        let id = UUID()
+        let record = SingboxProcessManager.ProcessRecord(
+            pid: process.processIdentifier,
+            identity: try XCTUnwrap(SingboxProcessManager.processIdentity(of: process.processIdentifier)),
+            configurationPath: SingboxProcessManager.configurationFileURL(for: id, in: directory).standardizedFileURL.path
+        )
+        try JSONEncoder().encode(record).write(to: SingboxProcessManager.pidFileURL(for: id, in: directory))
+        let cleanup = DispatchGroup()
+        DispatchQueue.global().async(group: cleanup) { SingboxProcessManager.reapOrphanIfIdle(profileID: id, workspace: workspace) }
+        let deadline = Date().addingTimeInterval(5)
+        while !ProfileLock.isHeld(profileID: id, in: workspace.locksDirectory), Date() < deadline { usleep(5_000) }
+        XCTAssertTrue(ProfileLock.isHeld(profileID: id, in: workspace.locksDirectory))
+
+        let lock = try ProfileLock.acquire(profileID: id, in: workspace.locksDirectory)
+        defer { lock.release() }
+        XCTAssertFalse(alive(process.processIdentifier) && process.isRunning, "the cleanup had finished first")
+        cleanup.wait()
+    }
+
     func testReusedPIDAndMismatchedPathsAreNotReaped() throws {
         try withRecordedProcess { process, id, record in
             var reused = record

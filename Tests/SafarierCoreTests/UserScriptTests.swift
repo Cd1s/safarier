@@ -265,4 +265,72 @@ final class UserScriptTests: XCTestCase {
         let entriesAfterRecover = try FileManager.default.contentsOfDirectory(atPath: workspace.userScriptsDirectory.path)
         XCTAssertFalse(entriesAfterRecover.contains { $0.contains(".staging.") || $0.contains(".backup.") })
     }
+
+    func testHostsHaveOneSpelling() {
+        let cases: [(String, String?)] = [
+            ("Example.COM", "example.com"), ("example.com.", "example.com"), ("127.1", "127.0.0.1"), ("0x7f.0.0.1", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"), ("0177.0.0.1", "127.0.0.1"), ("[0:0:0:0:0:0:0:1]", "::1"), ("::FFFF:127.0.0.1", "::ffff:127.0.0.1"),
+            ("xn--bcher-kva.example", "xn--bcher-kva.example"), ("%6cocalhost", nil), ("b\u{fc}cher.example", nil), ("a b", nil), ("", nil), (".", nil), ("[::1", nil),
+        ]
+        for (raw, expected) in cases { XCTAssertEqual(UserScriptHost.canonical(raw), expected, raw) }
+    }
+
+    func testConnectListFollowsTampermonkey() {
+        let list = UserScriptConnectList([
+            "example.com", "*.wild.example", "https://api.full.example:8443/path", "8.8.8.8", "localhost", "self", "com", "[::1]:6800", "B\u{dc}CHER.example",
+        ])
+        XCTAssertFalse(list.declaresAll)
+        for host in ["example.com", "a.example.com", "a.b.example.com", "wild.example", "x.wild.example", "api.full.example", "8.8.8.8", "localhost", "::1", "xn--bcher-kva.example"] {
+            XCTAssertTrue(list.names(host), host)
+        }
+        for host in ["notexample.com", "example.com.evil.test", "full.example", "18.8.8.8", "other.com", "self", "127.0.0.1"] {
+            XCTAssertFalse(list.names(host), host)
+        }
+        let all = UserScriptConnectList(["*"])
+        XCTAssertTrue(all.declaresAll)
+        XCTAssertFalse(all.names("example.com"), "`*` only allows offering every host")
+    }
+
+    func testConnectDecisionsArePerEnvironmentAndScript() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("userscript-connect-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = UserScriptConnectStore(baseDirectory: root)
+        let (profile, script) = (UUID(), UUID())
+        try store.set(.allow, host: "a.example", profileID: profile, scriptID: script)
+        try store.set(.deny, host: "b.example", profileID: profile, scriptID: script)
+        XCTAssertEqual(UserScriptConnectStore(baseDirectory: root).decisions(profileID: profile, scriptID: script), ["a.example": .allow, "b.example": .deny])
+        XCTAssertEqual(store.decisions(profileID: UUID(), scriptID: script), [:])
+        XCTAssertEqual(store.decisions(profileID: profile, scriptID: UUID()), [:])
+        try store.set(nil, host: "a.example", profileID: profile, scriptID: script)
+        XCTAssertEqual(store.decisions(profileID: profile, scriptID: script), ["b.example": .deny])
+    }
+
+    /// Scripts installed before `@connect` was read keep the hosts their header lists.
+    func testOldRecordsGetConnectFromTheirSource() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("userscript-old-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("old.user.js")
+        try Data("""
+        // ==UserScript==
+        // @name     Old
+        // @version  1.0
+        // @match    https://example.com/*
+        // @grant    GM_xmlhttpRequest
+        // @connect  api.example.com
+        // @domain   legacy.example
+        // ==/UserScript==
+        """.utf8).write(to: source)
+        let workspace = SafarierWorkspace(root: root.appendingPathComponent("store", isDirectory: true))
+        let record = try workspace.importUserScript(from: source)
+        XCTAssertEqual(record.connects, ["api.example.com", "legacy.example"])
+
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: workspace.userScriptsStoreURL)) as? [String: Any])
+        var records = try XCTUnwrap(document["records"] as? [[String: Any]])
+        records[0].removeValue(forKey: "connects")
+        records[0].removeValue(forKey: "metadataRevision")
+        document["records"] = records
+        try JSONSerialization.data(withJSONObject: document).write(to: workspace.userScriptsStoreURL)
+        XCTAssertEqual(try workspace.userScriptRecords(), [record])
+    }
 }

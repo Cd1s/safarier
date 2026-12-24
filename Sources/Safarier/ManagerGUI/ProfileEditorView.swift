@@ -327,10 +327,9 @@ struct ProfileEditorView: View {
                     editor.values.spi.remove(.disableWebRTC)
                 }
             }
-            // 改成直连后「跟随代理」已无意义（保存会被拒绝）：新环境和已有环境都回到跟随系统（自定义的不动）。
-            if !follow { editor.values.resetFollowProxyRegion() }
-            // 新环境：选了代理或节点就默认跟随代理出口。
-            guard original == nil, follow else { return }
+            // 新环境：选了代理或节点就默认跟随代理出口，切回直连恢复默认。已有环境不动：直连时改为跟随当前网络的出口。
+            guard original == nil else { return }
+            guard follow else { return editor.values.resetFollowProxyRegion() }
             if editor.values.languageSource == .system { editor.values.languageSource = .proxy }
             if editor.values.timeZoneSource == .system { editor.values.timeZoneSource = .proxy }
         }
@@ -392,6 +391,9 @@ struct ProfileEditorView: View {
         guard editor.values.languageSource == .proxy || editor.values.timeZoneSource == .proxy else {
             return L10n.text("自动语言按配置的时区匹配；未设置地区时区时跟随系统。自定义语言优先，字体按生效语言过滤。修改后需重启环境。")
         }
+        if editor.values.outboundKind == .direct {
+            return L10n.text("跟随出口 IP：每次启动查询网页实际使用的网络出口（例如系统级 VPN 或系统代理）的地区和时区，时区跟随时一并开启引擎层同步。自动语言优先匹配生效时区；查询失败时跟随系统。自定义语言优先。")
+        }
         return L10n.text("跟随代理：每次启动经代理查询出口地区和时区，时区跟随时一并开启引擎层同步。自动语言优先匹配生效时区；查询失败时按节点名称推断，仍无法判断则跟随系统。自定义语言优先。")
     }
 
@@ -408,7 +410,7 @@ struct ProfileEditorView: View {
 
     private func regionSourcePicker(_ title: String, selection: Binding<RegionSource>, isLanguage: Bool = false) -> some View {
         Picker(title, selection: selection) {
-            Text(DisplayText.followProxy).tag(RegionSource.proxy)
+            Text(editor.values.outboundKind == .direct ? DisplayText.followExitIP : DisplayText.followProxy).tag(RegionSource.proxy)
             if isLanguage {
                 Text("跟随时区").tag(RegionSource.system)
             } else {

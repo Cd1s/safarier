@@ -428,7 +428,7 @@ public final class SingboxProcessManager: @unchecked Sendable {
         let directory = workspace.singboxDirectory
         guard (FileManager.default.fileExists(atPath: pidFileURL(for: profileID, in: directory).path)
                || FileManager.default.fileExists(atPath: pidFileURL(for: profileID, in: directory.appendingPathComponent("mieru")).path)),
-              let lock = try? ProfileLock.acquire(profileID: profileID, in: workspace.locksDirectory) else { return false }
+              let lock = try? ProfileLock.acquire(profileID: profileID, in: workspace.locksDirectory, purpose: .cleanup) else { return false }
         defer { lock.release() }
         return reapOrphan(profileID: profileID, in: directory)
     }

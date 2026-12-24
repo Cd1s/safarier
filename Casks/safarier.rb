@@ -1,13 +1,13 @@
 cask "safarier" do
-  version "1.7.0"
+  version "1.7.3"
 
   on_arm do
-    sha256 "3c12c07ae5e04d68a02a8918fefe0ad70e72ea07c39378e8f3d9c04855e87403"
+    sha256 "f6d0826c772bd12e8b88020d2e203ee1c8a81e7ac1ea0cc46ba281dd8e4c211f"
 
     url "https://github.com/Cd1s/safarier/releases/download/v#{version}/Safarier-v#{version}-macOS-arm64.zip"
   end
   on_intel do
-    sha256 "8abd79d0d133f25f4704f0f87cecd98cfd1b53c1625bb5d44c5a48d2615a6de1"
+    sha256 "47cd0882e2ba42888d8f919ae790824c9a65f09d09aa88b8d6dbe4ecce9e32df"
 
     url "https://github.com/Cd1s/safarier/releases/download/v#{version}/Safarier-v#{version}-macOS-x86_64.zip"
   end

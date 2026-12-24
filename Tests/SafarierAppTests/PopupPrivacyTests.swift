@@ -80,4 +80,81 @@ final class PopupPrivacyTests: XCTestCase {
         XCTAssertEqual(evaluate(probe, in: popup.webView) as? String, openerSees, "弹窗和打开它的网页看到的 Safari 接口、WebRTC、时区一致")
         XCTAssertTrue(openerSees.hasSuffix("|Asia/Tokyo"), openerSees)
     }
+
+    /// Force-click previews and the share menu's own preview load pages outside the environment's proxy.
+    func testProxiedWindowsDoNotLetTheSystemLoadPages() throws {
+        _ = NSApplication.shared
+        let proxy = ProxySettings(name: "x", kind: .socks5, host: "127.0.0.1", port: 20001)
+        let page = try XCTUnwrap(URL(string: "https://shared.example.invalid/"))
+        for proxied in [true, false] {
+            let profile = Profile(name: "share", mode: .ephemeral, proxyID: proxied ? proxy.id : nil)
+            let output = try WebViewConfigurationFactory(credentials: InMemoryCredentialStore())
+                .make(profile: profile, proxy: proxied ? proxy : nil, processLanguages: [])
+            let session = BrowserSession(profile: profile, output: output, outboundDescription: "x", diagnostics: SPIDiagnostics())
+            self.session = session
+            let controller = session.openWindow(url: nil)
+            XCTAssertEqual(controller.webView.allowsLinkPreview, !proxied)
+
+            controller.webView.loadHTMLString("<!doctype html><title>Shared</title>", baseURL: page)
+            XCTAssertTrue(spin { controller.displayURL == page && controller.webView.title == "Shared" })
+            let items = controller.items(for: NSSharingServicePickerToolbarItem(itemIdentifier: .init("share")))
+            XCTAssertEqual(items.count, 1)
+            if proxied {
+                let item = try XCTUnwrap(items.first as? NSPreviewRepresentingActivityItem, "a bare link makes macOS load the page")
+                XCTAssertEqual(item.item as? URL, page)
+                XCTAssertEqual(item.title, "Shared")
+            } else {
+                XCTAssertEqual(items.first as? URL, page)
+            }
+            controller.window.close()
+        }
+    }
+
+    private func proxiedOutput(features: SPIFeatures) throws -> (profile: Profile, output: WebViewConfigurationFactory.Output) {
+        let proxy = ProxySettings(name: "x", kind: .socks5, host: "127.0.0.1", port: 20001)
+        let profile = Profile(name: "p", mode: .ephemeral, proxyID: proxy.id, spi: features)
+        let privacy = RunnerMain.privacyAdapter(features: features, diagnostics: SPIDiagnostics())
+        return (profile, try WebViewConfigurationFactory(credentials: InMemoryCredentialStore(), privacy: privacy)
+            .make(profile: profile, proxy: proxy, processLanguages: []))
+    }
+
+    /// A proxied environment does not open a pop-up in which something could still go around the proxy.
+    func testPopupWithAnOpenBypassIsRefused() throws {
+        _ = NSApplication.shared
+        let (profile, output) = try proxiedOutput(features: [.disableWebRTC])
+        for open in [nil, PrivacyFeature.proxyBypassGuard, .webRTCDisabled] {
+            let session = BrowserSession(profile: profile, output: .init(
+                configuration: output.configuration, extensionRuntime: nil, userScriptRuntime: nil, report: output.report,
+                preparePopup: { popup in
+                    var report = output.preparePopup(popup)
+                    if let open { report.set(.degraded("still on"), for: open) }
+                    return report
+                },
+                prepareNavigationPreferences: output.prepareNavigationPreferences
+            ), outboundDescription: "x", diagnostics: SPIDiagnostics())
+            self.session = session
+            let opener = session.openWindow(url: nil)
+            opener.webView.loadHTMLString("<!doctype html><title>opener</title>", baseURL: URL(string: "https://opener.example.invalid/"))
+            XCTAssertTrue(spin { opener.webView.url != nil && !opener.webView.isLoading })
+            let opened = evaluate("window.open('', '_blank') !== null", in: opener.webView) as? Bool
+            XCTAssertEqual(opened, open == nil, "\(open?.rawValue ?? "closed")")
+            XCTAssertEqual(session.openControllers.count, open == nil ? 2 : 1, "\(open?.rawValue ?? "closed")")
+            for controller in session.openControllers { controller.window.close() }
+        }
+    }
+
+    /// Turning privacy features off, or leaving WebRTC on, is the user's choice and must not keep a proxied environment
+    /// from starting. Uses the adapters the Runner uses.
+    func testProxiedEnvironmentStartsWithPrivacyFeaturesOff() throws {
+        let choices: [SPIFeatures] = [[], .defaultFeatures, .defaultProxiedFeatures, .all.subtracting(.disableWebRTC)]
+        for features in choices {
+            let features = features.subtracting(.fontAllowlist)
+            let (_, output) = try proxiedOutput(features: features)
+            XCTAssertNil(ProxyBypassGuard.reasonNotToStart(output.report), features.description)
+            XCTAssertEqual(output.report[.webRTCDisabled].name, features.contains(.disableWebRTC) ? "active" : "notRequested", features.description)
+            var popup = output.preparePopup(WKWebViewConfiguration())
+            popup.set(output.report[.proxy], for: .proxy)
+            XCTAssertNil(ProxyBypassGuard.reasonNotToStart(popup), "pop-up, \(features.description)")
+        }
+    }
 }

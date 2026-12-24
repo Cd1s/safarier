@@ -165,9 +165,20 @@ public enum UpdateChecker {
     /// 临时会话：不读写 Cookie 和缓存。
     @Sendable
     public static func defaultLoad(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        let session = URLSession(configuration: .ephemeral)
+        let session = makeSession()
         defer { session.finishTasksAndInvalidate() }
         return try await session.data(for: request)
+    }
+
+    /// 临时会话，重定向只跟到 GitHub 自己的 https 地址（附件会转到 `*.githubusercontent.com`）。
+    public static func makeSession(configuration: URLSessionConfiguration = .ephemeral) -> URLSession {
+        URLSession(configuration: configuration, delegate: UpdateRedirectPolicy(), delegateQueue: nil)
+    }
+
+    static func isGitHubURL(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", url.user == nil, url.port == nil || url.port == 443,
+              let host = url.host?.lowercased() else { return false }
+        return host == "github.com" || host == "api.github.com" || host.hasSuffix(".githubusercontent.com")
     }
 
     private static func isReleaseDownloadURL(_ url: URL) -> Bool {
@@ -176,5 +187,18 @@ public enum UpdateChecker {
 
     private static func isRepositoryURL(_ url: URL) -> Bool {
         url.scheme == "https" && url.host?.lowercased() == "github.com" && url.path.lowercased().hasPrefix("/cd1s/safarier/")
+    }
+}
+
+/// 拒绝的重定向不跟随：调用方会拿到 3xx 响应，按 HTTP 错误处理。
+private final class UpdateRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(UpdateChecker.isGitHubURL(request.url) ? request : nil)
     }
 }

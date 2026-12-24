@@ -4,7 +4,7 @@
   <p><strong>专为 macOS 打造的原生 Safari 多环境指纹浏览器</strong></p>
   <p>基于 Apple 真 Safari 内核与 Safari 无痕隐私护盾构建 — 支持多账号独立沙盒、34 款真实 Mac 机型模拟、语言时区自动跟随代理、内置全协议订阅引擎。</p>
   <p>
-    <a href="https://github.com/Cd1s/safarier/releases/latest"><img src="https://img.shields.io/badge/Release-v1.7.0-0A84FF?style=flat-square" alt="Release v1.7.0" /></a>
+    <a href="https://github.com/Cd1s/safarier/releases/latest"><img src="https://img.shields.io/badge/Release-v1.7.3-0A84FF?style=flat-square" alt="Release v1.7.3" /></a>
     <img src="https://img.shields.io/badge/macOS-14.0%2B-1d1d1f?style=flat-square&logo=apple" alt="macOS 14.0+" />
     <img src="https://img.shields.io/badge/Apple%20Silicon%20%26%20Intel-Universal-34C759?style=flat-square" alt="Universal" />
     <img src="https://img.shields.io/badge/Engine-Native%20Safari-007AFF?style=flat-square&logo=safari" alt="Native Safari" />
@@ -56,9 +56,9 @@ Cask 会自动选择 Apple Silicon 或 Intel 版本，后续用 `brew upgrade --
 
 | 版本 | 适用电脑 | 下载安装包 |
 |---|---|---|
-| **Apple Silicon 版** | 搭载 **Apple Silicon** 芯片的 Mac | [**`Safarier-v1.7.0-macOS-arm64.zip`**](https://github.com/Cd1s/safarier/releases/latest) |
-| **Intel 版** | 搭载 **Intel** 处理器的 Mac | [**`Safarier-v1.7.0-macOS-x86_64.zip`**](https://github.com/Cd1s/safarier/releases/latest) |
-| **Universal 通用版** | 双架构合一（Apple Silicon 与 Intel 通用） | [**`Safarier-v1.7.0-macOS-universal.zip`**](https://github.com/Cd1s/safarier/releases/latest) |
+| **Apple Silicon 版** | 搭载 **Apple Silicon** 芯片的 Mac | [**`Safarier-v1.7.3-macOS-arm64.zip`**](https://github.com/Cd1s/safarier/releases/latest) |
+| **Intel 版** | 搭载 **Intel** 处理器的 Mac | [**`Safarier-v1.7.3-macOS-x86_64.zip`**](https://github.com/Cd1s/safarier/releases/latest) |
+| **Universal 通用版** | 双架构合一（Apple Silicon 与 Intel 通用） | [**`Safarier-v1.7.3-macOS-universal.zip`**](https://github.com/Cd1s/safarier/releases/latest) |
 
 1. 解压下载的压缩包，将 **`Safarier.app`** 拖入「**应用程序**」（`/Applications`）文件夹。
 2. 首次打开如果系统弹出安全提示，在「终端」粘贴运行这一行命令即可正常打开：
@@ -75,15 +75,16 @@ Cask 会自动选择 Apple Silicon 或 Intel 版本，后续用 `brew upgrade --
 | 核心能力 | 实际效果与优势 |
 |---|---|
 | **多环境隔离与一键复制** | 支持 **持久环境**（长期保持账号登录态）与 **临时无痕环境**（关窗即焚）。支持右键或按 **`⌘D`** 一键复制环境配置，秒开新沙盒。 |
+| **秒找账号** | 在管理器按 **`⌘F`**，或在任意浏览窗口按 **`⌥⌘K`**，输入名称、备注、代理、节点、订阅或网址的一部分即可。结果按相关度排序，输入 `3` 时「账号 3」排在「账号 13」前面；中文名支持全拼和首字母（`zfb` 找到支付宝）。按 `↩` 直接打开环境，已在运行就切到前台。 |
 | **启动页签列表** | 每个环境可配置多个网址、调整顺序，并逐项暂停自动打开；启动时在同一窗口按顺序打开已启用项，并将首个启用项作为主页。详见[启动页签说明](docs/startup-tabs.md)。 |
 | **按环境启用扩展** | 安装一次 Safari 兼容的网页扩展，按环境分别启用（需 macOS 15.4 及以上）。每个环境的扩展数据和身份相互独立，扩展后台请求使用该环境的代理、Cookie 和指纹设置。详见[网页扩展说明](docs/web-extensions.md)。 |
 | **34 款真实 Mac 机型模拟** | 内置 **MacBook Pro 16" & 14"**（Apple Silicon XDR）、**MacBook Air 15" & 13"**、**iMac 24" 4.5K**、**Mac Studio（搭配 5K Studio Display）**、**Mac mini（4K Retina）**、**Mac Pro（搭配 6K Pro Display XDR）** 真实预设，自动对齐视口比例、Retina 像素比、P3 广色域与 HDR 屏幕特性。 |
-| **语言与时区自动跟随代理** | 开启「**跟随代理**」后，启动时自动识别出口地区与时区；语言默认按生效时区匹配（如美国时区使用 en-US）。仅手动配置时区也会同步语言，自定义语言优先。 |
+| **语言与时区自动跟随代理** | 开启「**跟随代理**」后，启动时自动识别出口地区与时区；语言默认按生效时区匹配（如美国时区使用 en-US）。仅手动配置时区也会同步语言，自定义语言优先。直连环境可选「**跟随出口 IP**」，按这台 Mac 当前网络（如系统级 VPN、系统代理）的出口匹配。 |
 | **真机级系统字体隔离** | 默认开启：屏蔽第三方字体，并按生效语言过滤内置及下载的中日韩专用字体；英文环境隐藏宋体、冬青黑体、苹方及其本地化别名，保留常用字体和通用字符回退。修改语言、时区或字体设置后需重启环境。 |
 | **内置全协议代理引擎** | 无需额外开启代理软件。支持直接导入机场订阅链接，或直接粘贴单条/多条节点链接（全面支持 `VLESS` / `Reality`、`VMess`、`Trojan`、`Shadowsocks` / `SS2022`、`AnyTLS`、`SOCKS5`、`HTTP`）。 |
 | **两跳链式代理** | 在代理编辑页为 SOCKS5 / HTTP 出口添加前置：已保存代理、订阅节点或自定义 sing-box 出站 JSON。环境选择此代理后使用完整链路，连接测试显示最终出口 IP；任一跳失败都不会退回单跳或直连。 |
 | **本地网络拦截** | 网站和扩展不能访问本机和局域网地址，无法扫描端口、探测局域网设备；直接打开局域网地址不受影响，也可以按环境允许访问。详见[本地网络拦截说明](docs/local-network.md)。 |
-| **断连阻断，零真实 IP 泄漏** | 每个环境的网页请求与 DNS 解析强制走该环境的独立代理通道；如果节点断开，页面立即停止加载，绝不静默退回本机网络。 |
+| **断连阻断，零真实 IP 泄漏** | 设置了代理或节点的环境，网页请求与 DNS 解析都走该环境的独立代理通道；如果节点断开，页面立即停止加载，绝不静默退回本机网络。会绕过代理的 WebKit 功能（WebRTC、WebTransport、DNS 预解析、点击归因）默认关闭。每条通道都在 CI 中实测，见[哪些流量经过环境的代理](docs/proxy-leaks.md)和 [WebRTC 与代理](docs/webrtc.md)。 |
 | **直连绕过系统代理与指定物理网卡** | 在出站选择「直连」时可开启「**强制使用本机网络**」，支持自动跟随主物理网卡或锁定指定副网卡（如 Wi-Fi 手机热点），启动前自动完成候选 DNS 探活并放行本机 `localhost`，按需展示各网卡真实公网出口 IP，并在检测到 Clash TUN 时提示一键关闭 WebRTC；完全跳过系统代理与虚拟隧道且零影响宿主机其他软件，目标网卡断开时严格 Fail-Closed 阻断不回退。CLI 支持 `--bypass-system-proxy`、`--no-bypass-system-proxy` 与 `--local-interface`。 |
 
 支持 [Clash YAML 订阅及本地文件](docs/clash-upstream-proxies.md)中的 **HTTP / HTTPS、SOCKS5、Shadowsocks / SS2022、VMess、Trojan、AnyTLS、VLESS / Reality、Mieru 和 Hysteria2**（含端口跳跃）。这些节点均可直接绑定环境或用作前置；只导入节点，不应用 Clash 的 DNS、路由规则和监听配置。
@@ -140,6 +141,7 @@ Safarier 完整还原了你在 Mac 上最顺手的 Safari 操作习惯：
 | **重新载入 / 忽略缓存刷新** | `⌘R` / `⌥⌘R` | **缩放页面 / 仅缩放文字** | `⌘+` `⌘-` / `⌥⌘+` `⌥⌘-` |
 | **页内查找 / 用所选内容查找** | `⌘F` / `⌘E` | **网页检查器 / 显示页面源代码** | `⌥⌘I` / `⌥⌘U` |
 | **存储页面为 / 打印与导出 PDF** | `⌘S` / `⌘P` | **查看下载项 / 打开环境管理器** | `⌥⌘L` / `⌥⌘0` |
+| **快速切换环境**（浏览器与管理器） | `⌥⌘K` | **查找环境**（管理器） | `⌘F`，再按 `↑` `↓` `↩`，`Esc` 清空 |
 
 ---
 

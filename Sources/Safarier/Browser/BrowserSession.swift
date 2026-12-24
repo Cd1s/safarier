@@ -53,6 +53,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private let prepareNavigationPreferences: @MainActor (WKWebpagePreferences) -> Void
     /// 最近一个弹窗配置上的落实情况（测试和诊断用）。
     private(set) var lastPopupReport: PrivacyCapabilityReport?
+    /// The configuration `admitsPopup` just prepared, so opening the view does not prepare it again.
+    private weak var admittedPopup: WKWebViewConfiguration?
     private let deviceSimulation: DeviceSimulation?
     /// 第一次给 WebView 套机型模拟的结果；和 `viewportFit` 合起来决定能力报告里的 deviceModel。
     private var deviceSimulationState: CapabilityState?
@@ -64,6 +66,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private var reportPrinted = false
     private var didFinishLaunching = false
     private var pendingStartup: (urls: [URL], background: Bool)?
+    /// 启动页签要等扩展载入完成再打开（最多等 `extensionStartupTimeout` 秒），见 `start(urls:background:)`。
+    private var waitedForExtensions = false
+    static let extensionStartupTimeout: Double = 5
     /// 默认关闭：普通浏览时不向系统登记可远程检查的调试目标。「开发 → 允许检查网页元素」打开，
     /// ⌥⌘I / ⌥⌘C 打开检查器时也会自动打开（之后新开的窗口、网页弹窗都跟着这个值）。网页读不到它。
     private(set) var inspectable = false
@@ -132,16 +137,28 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             profile.timeZoneIdentifier.map { L10n.text("时区：") + $0 },
         ].compactMap { $0 }
         if !region.isEmpty {
-            let source = profile.followProxyLanguages || profile.followProxyTimeZone ? L10n.text("（跟随代理出口）") : ""
+            let source = profile.followProxyLanguages || profile.followProxyTimeZone ? L10n.text("（跟随出口 IP）") : ""
             details.append(region.joined(separator: " · ") + source)
         }
         self.startPageDetails = details
         super.init()
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
-        self.userScriptRuntime?.onOpenTab = { [weak self] url, active in
+        self.userScriptRuntime?.onOpenTab = { [weak self] url, active, source in
             guard let self else { return }
-            self.openTab(in: self.frontmostController, url: url, background: !active)
+            // A userscript acts for the page it runs in, not for the user.
+            self.openTab(in: self.frontmostController, url: url, background: !active, initiator: .content(source: source))
         }
+        self.userScriptRuntime?.onConnectRequest = { [weak self] request, answer in
+            guard let self, let host = self.controllers.first(where: { $0.webView === request.webView }) else { return answer(.dismissed) }
+            UserScriptPrompts.askToConnect(request, profileName: self.profile.name, in: host.window, answer: answer)
+        }
+        self.userScriptRuntime?.onScriptsChanged = { [weak self] in
+            guard let self else { return }
+            // Open pages were loaded without the script that is ready now.
+            self.userScriptReloadGeneration &+= 1
+            self.refreshOpenUserScriptsPopovers()
+        }
+        self.userScriptRuntime?.onRefusal = { [weak self] in self?.refreshOpenUserScriptsPopovers() }
         if #available(macOS 15.4, *), let runtime = self.extensionRuntime as? WebExtensionRuntime {
             self.extensionHooks = WebExtensionBridge(session: self, runtime: runtime)
         }
@@ -219,16 +236,21 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         return loaded
     }
 
+    /// Runs after scripts or extensions changed: the toolbar button and the open panels show the new state.
     func refreshOpenUserScriptsPopovers() {
         for controller in controllers {
+            controller.updateExtensionsButton()
             controller.refreshUserScriptsPopoverIfShown()
         }
     }
 
     // MARK: - 窗口与标签
 
+    /// 谁让标签打开网址。本地网络拦截只信任浏览器自己的操作。
     enum NavigationInitiator {
+        /// 用户在浏览器里的操作：地址栏、历史、启动页签、Agent。
         case browser
+        /// 网页（⌘点按、中键点按链接开新标签）、油猴脚本或扩展；`source` 是发起它的网页地址，扩展为 nil。
         case content(source: URL?)
     }
 
@@ -252,7 +274,16 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     /// 启动页签共用一个窗口，全部挂好后再统一选中第一项并决定前后台显示，避免中途切页和窗口闪烁。
     func start(urls: [URL], background: Bool = false) {
-        _ = try? startAgentBridge()
+        // 扩展的后台脚本还没注册好监听器时，起始页里的内容脚本发出的消息会丢失：等扩展载入，最多等这么久。
+        // Agent socket 也等到这之后：它一应答，Agent 就会把环境当作已经打开了启动页签。
+        // The runtime also exists without extensions (they can be enabled later): nothing to wait for then.
+        if let runtime = extensionRuntime, !runtime.states.isEmpty, !waitedForExtensions {
+            waitedForExtensions = true
+            Self.runOnce(after: { await runtime.waitUntilSettled() }, timeout: Self.extensionStartupTimeout) { [weak self] in
+                self?.start(urls: urls, background: background)
+            }
+            return
+        }
         let first = openWindow(url: urls.first, background: true)
         first.window.center()
         var anchor = first
@@ -264,6 +295,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             NSApp.activate(ignoringOtherApps: true)
             first.window.makeKeyAndOrderFront(nil)
         }
+        // 启动页签建好、选好之后再接受 Agent：它一应答，Agent 就会把环境当作已经打开。
+        _ = try? startAgentBridge()
     }
 
     /// Runner 入口在 `app.run()` 之前调这里：等 `applicationDidFinishLaunching` 完成再建窗并激活，
@@ -341,9 +374,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         extensionPage: WKWebViewConfiguration? = nil, background: Bool = false, initiator: NavigationInitiator = .browser
     ) -> BrowserWindowController {
         guard let host else {
-            let controller = openWindow(url: nil, configuration: popupConfiguration, extensionPage: extensionPage, background: background)
-            _ = controller.load(url, initiator: initiator)
-            return controller
+            return openWindow(url: url, configuration: popupConfiguration, extensionPage: extensionPage, background: background, initiator: initiator)
         }
         let controller = makeController(configuration: popupConfiguration, extensionPage: extensionPage, contentSize: host.window.contentLayoutRect.size)
         attachTab(controller, after: host)
@@ -411,12 +442,16 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private func makeWebView(configuration popupConfiguration: WKWebViewConfiguration?, extensionPage: WKWebViewConfiguration?) -> BrowserWebView {
         // 网页打开的视图必须原样用 WebKit 交来的配置（window.opener 在里面），只在它上面补齐页面级设置。
         // 扩展页面的配置由 WebKit 从本环境的配置复制而来，不用再补。
-        if let popupConfiguration { alignPopupConfiguration(popupConfiguration) }
+        // createWebViewWith 已经用 admitsPopup 补过；这里兜住直接带配置开窗口、标签的调用方。
+        if let popupConfiguration, popupConfiguration !== admittedPopup { alignPopupConfiguration(popupConfiguration) }
+        admittedPopup = nil
         let webView = BrowserWebView(
             frame: NSRect(origin: .zero, size: Self.defaultContentSize), configuration: popupConfiguration ?? extensionPage ?? configuration
         )
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
+        // A force click on a link previews it in a system panel that loads the page itself, outside this environment's proxy.
+        if report[.proxy].name == "active" { webView.allowsLinkPreview = false }
         webView.isInspectable = inspectable
         WebViewSPI.setDeveloperExtrasEnabled(inspectable, on: webView.configuration.preferences)
         return webView
@@ -434,11 +469,25 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         prepareNavigationPreferences(preferences)
     }
 
+    /// Prepares the configuration of a pop-up a page asked for. False when something in it could still go around this
+    /// environment's proxy; the pop-up must not open then.
+    func admitsPopup(_ popupConfiguration: WKWebViewConfiguration) -> Bool {
+        alignPopupConfiguration(popupConfiguration)
+        var popup = lastPopupReport ?? PrivacyCapabilityReport()
+        popup.set(report[.proxy], for: .proxy)
+        guard let reason = ProxyBypassGuard.reasonNotToStart(popup) else {
+            admittedPopup = popupConfiguration
+            return true
+        }
+        FileHandle.standardError.write(Data("[proxy] pop-up refused: \(reason)\n".utf8))
+        return false
+    }
+
     /// 本会话里生效的项，在弹窗上没生效就记一行日志（逐项明细不打，每个弹窗都会走一遍）。
     private func alignPopupConfiguration(_ popupConfiguration: WKWebViewConfiguration) {
         let popup = preparePopup(popupConfiguration)
         lastPopupReport = popup
-        for feature in [PrivacyFeature.advancedPrivacyProtections, .webRTCDisabled, .safariAPIs, .webGPU]
+        for feature in [PrivacyFeature.advancedPrivacyProtections, .webRTCDisabled, .safariAPIs, .webGPU, .proxyBypassGuard]
         where report[feature].name == "active" && popup[feature].name != "active" {
             FileHandle.standardError.write(Data("[spi] popup：\(feature.rawValue) \(popup[feature].summary)\n".utf8))
         }
@@ -503,8 +552,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     var openControllers: [BrowserWindowController] { controllers }
 
     func controllerClosed(_ controller: BrowserWindowController) {
-        extensionHooks?.tabClosed(controller)
         controllers.removeAll { $0 === controller }
+        extensionHooks?.tabClosed(controller)
     }
 
     private func registerExtensionController(_ controller: BrowserWindowController, activate: Bool) {
@@ -837,6 +886,10 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     @objc func openManager(_ sender: Any?) {
         ManagerLauncher.openOrWakeManager(workspace: workspace)
     }
+    /// The manager shows the list: it knows what is running and starts environments with all checks.
+    @objc func quickSwitchEnvironment(_ sender: Any?) {
+        ManagerLauncher.openOrWakeManager(workspace: workspace, request: .showQuickSwitcher)
+    }
 
     // MARK: - ⌘D 启动页签写入与撤销
 
@@ -960,7 +1013,8 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             return true
         case #selector(newWindow(_:)), #selector(newTab(_:)), #selector(focusLocation(_:)),
              #selector(cycleWindowsForward(_:)), #selector(cycleWindowsBackward(_:)),
-             #selector(showHistory(_:)), #selector(openHistoryEntry(_:)), #selector(openManager(_:)):
+             #selector(showHistory(_:)), #selector(openHistoryEntry(_:)), #selector(openManager(_:)),
+             #selector(quickSwitchEnvironment(_:)):
             return true
         default:
             return false

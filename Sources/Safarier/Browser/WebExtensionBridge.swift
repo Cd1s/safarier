@@ -51,7 +51,6 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
     /// 测试用：每次向扩展报告标签移动时调用（标签，原位置）。
     var onTabMoved: ((BrowserWindowController, Int) -> Void)?
     private weak var activeTab: ExtensionTab?
-    private var recentTabRequestTimes: [String: Date] = [:]
 
     init(session: BrowserSession, runtime: WebExtensionRuntime) {
         self.session = session
@@ -514,17 +513,6 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         // 以目标窗口当前选中的标签为锚点：后台打开时 openTab 会把锚点保持为选中，不能是别的标签。
         let host = (configuration.window as? ExtensionWindow)?.selectedBrowser ?? activeTab?.browser
         guard let session else { return completionHandler(nil, Self.sessionClosed) }
-        // WebKit may replay the same background tabs.create request while a service worker is
-        // restarting. Collapse a duplicate for a short window so one logical action cannot
-        // create a burst of identical tabs.
-        let key = "\(ObjectIdentifier(extensionContext).hashValue)|\(ObjectIdentifier(host as AnyObject).hashValue)|\(configuration.url?.absoluteString ?? "")|\(configuration.shouldBeActive)"
-        let now = Date()
-        recentTabRequestTimes = recentTabRequestTimes.filter { now.timeIntervalSince($0.value) < 5 }
-        if let last = recentTabRequestTimes[key], now.timeIntervalSince(last) < 5 {
-            completionHandler(host.map { tab(for: $0) }, nil)
-            return
-        }
-        recentTabRequestTimes[key] = now
         let opened = session.openTab(
             in: host, url: configuration.url, extensionPage: Self.pageConfiguration(for: configuration.url, of: extensionContext),
             background: !configuration.shouldBeActive, initiator: .content(source: nil)
@@ -686,8 +674,8 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
 
     func webView(for context: WKWebExtensionContext) -> WKWebView? { browser?.webView }
     func title(for context: WKWebExtensionContext) -> String? { browser?.webView.title }
-    func url(for context: WKWebExtensionContext) -> URL? { browser?.webView.url }
-    func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !(browser?.webView.isLoading ?? false) }
+    func url(for context: WKWebExtensionContext) -> URL? { browser?.pageURL }
+    func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !(browser?.isPageLoading ?? false) }
 
     func isSelected(for context: WKWebExtensionContext) -> Bool {
         guard let browser else { return false }
@@ -718,7 +706,7 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     }
 
     func reload(fromOrigin: Bool, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        browser?.reload(fromOrigin: fromOrigin, initiator: .content(source: browser?.webView.url))
+        browser?.reload(fromOrigin: fromOrigin, initiator: .content(source: browser?.pageURL))
         completionHandler(nil)
     }
 

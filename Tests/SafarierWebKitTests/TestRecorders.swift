@@ -17,6 +17,10 @@ final class RecordingServer: @unchecked Sendable {
     private var recorded: [Request] = []
     /// Response body for a request (default `{}`), called on the server's queue.
     var reply: (Request) -> String = { _ in "{}" }
+    /// Requests that are recorded and never answered, called on the server's queue.
+    var holds: (Request) -> Bool = { _ in false }
+    /// Status line and extra headers for a request (default a plain 200), called on the server's queue.
+    var head: (Request) -> (status: String, headers: [String]) = { _ in ("200 OK", []) }
 
     /// `host: nil` listens on every interface (used for a target reached through a non-loopback address).
     init(host: String? = "127.0.0.1") throws {
@@ -115,8 +119,11 @@ final class RecordingServer: @unchecked Sendable {
         for item in components?.queryItems ?? [] { query[item.name] = item.value ?? "" }
         let request = Request(via: tunnel == nil ? "direct" : "proxy", target: tunnel, path: components?.path ?? requestLine[1], query: query, headers: headers)
         recorded.append(request)
+        if holds(request) { return }
         let body = Data(reply(request).utf8)
-        let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        let answer = self.head(request)
+        let extra = answer.headers.map { $0 + "\r\n" }.joined()
+        let response = "HTTP/1.1 \(answer.status)\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n\(extra)Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(response.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
     }
 }

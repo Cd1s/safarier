@@ -21,8 +21,7 @@ final class UserScriptsPopoverController: NSViewController {
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var scriptSwitchMap: [ObjectIdentifier: SafarierUserScriptRecord] = [:]
     private var extensionSwitchMap: [ObjectIdentifier: SafarierExtensionRecord] = [:]
-    private var extensionToggleTokens: [UUID: UInt64] = [:]
-    private var extensionToggleTasks: [UUID: Task<Void, Never>] = [:]
+    private var connectButtonMap: [ObjectIdentifier: UUID] = [:]
 
     init(windowController: BrowserWindowController) {
         self.windowController = windowController
@@ -31,12 +30,6 @@ final class UserScriptsPopoverController: NSViewController {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
-    deinit {
-        for task in extensionToggleTasks.values {
-            task.cancel()
-        }
-    }
 
     override func loadView() {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 360))
@@ -162,9 +155,16 @@ final class UserScriptsPopoverController: NSViewController {
         managerButton.bezelStyle = .rounded
         managerButton.controlSize = .small
 
+        let updateButton = NSButton(title: "", target: self, action: #selector(checkForUpdatesClicked(_:)))
+        updateButton.bezelStyle = .rounded
+        updateButton.controlSize = .small
+        updateButton.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: L10n.text("检查脚本更新"))
+        updateButton.imagePosition = .imageOnly
+        updateButton.toolTip = L10n.text("检查脚本更新")
+
         let footerSpacer = NSView()
         footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let footerRow = NSStackView(views: [importButton, reloadButton, footerSpacer, managerButton])
+        let footerRow = NSStackView(views: [importButton, reloadButton, updateButton, footerSpacer, managerButton])
         footerRow.orientation = .horizontal
         footerRow.alignment = .centerY
         footerRow.spacing = 6
@@ -198,6 +198,7 @@ final class UserScriptsPopoverController: NSViewController {
         }
         scriptSwitchMap.removeAll()
         extensionSwitchMap.removeAll()
+        connectButtonMap.removeAll()
 
         let scripts = (try? session.workspace.userScriptRecords()) ?? []
         let extensions = (try? session.workspace.extensionRecords()) ?? []
@@ -255,7 +256,8 @@ final class UserScriptsPopoverController: NSViewController {
             let extHeader = makeSectionHeader(L10n.text("已安装扩展（%lld）", extensions.count))
             listStack.addArrangedSubview(extHeader)
             for ext in extensions {
-                let isEnabled = ext.enabledProfileIDs.contains(profileID)
+                // Off until the user has confirmed the permissions it asks for now.
+                let isEnabled = session.workspace.isExtensionEnabled(ext, for: profileID)
                 let loadState = session.extensionRuntime?.states[ext.id]
                 let row = makeExtensionRow(ext, isEnabled: isEnabled, loadState: loadState)
                 listStack.addArrangedSubview(row)
@@ -328,7 +330,11 @@ final class UserScriptsPopoverController: NSViewController {
         if !isEnabled {
             detailParts.append(record.enabledForAllProfiles && record.disabledProfileIDs.contains(profileID) ? L10n.text("全局已排除") : L10n.text("未启用"))
         } else if !isLoaded {
-            detailParts.append(L10n.text("已启用待重载"))
+            switch session?.userScriptRuntime?.dependencyStates[record.id] {
+            case .downloading?: detailParts.append(L10n.text("正在下载所需文件"))
+            case .failed(let reason)?: detailParts.append(L10n.text("所需文件下载失败：%@", reason))
+            case nil: detailParts.append(L10n.text("已启用待重载"))
+            }
         } else if isMatched && needsPageRefresh {
             detailParts.append(L10n.text("已启用待刷新"))
         } else {
@@ -336,6 +342,9 @@ final class UserScriptsPopoverController: NSViewController {
         }
         if record.enabledForAllProfiles && !record.disabledProfileIDs.contains(profileID) {
             detailParts.append(L10n.text("全部环境"))
+        }
+        if let host = session?.userScriptRuntime?.refusedHosts[record.id] {
+            detailParts.append(L10n.text("已拒绝访问 %@", host))
         }
         let matchPreview = (record.matches + record.includes).first ?? ""
         if !matchPreview.isEmpty {
@@ -367,7 +376,18 @@ final class UserScriptsPopoverController: NSViewController {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let row = NSStackView(views: [dot, textStack, spacer, toggle])
+        var views: [NSView] = [dot, textStack, spacer]
+        if let store = session?.userScriptRuntime?.connectStore, !store.decisions(profileID: profileID, scriptID: record.id).isEmpty {
+            let button = NSButton(title: "", target: self, action: #selector(connectButtonClicked(_:)))
+            button.image = NSImage(systemSymbolName: "network", accessibilityDescription: L10n.text("网站权限"))
+            button.imagePosition = .imageOnly
+            button.isBordered = false
+            button.toolTip = L10n.text("网站权限")
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            connectButtonMap[ObjectIdentifier(button)] = record.id
+            views.append(button)
+        }
+        let row = NSStackView(views: views + [toggle])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
@@ -481,36 +501,52 @@ final class UserScriptsPopoverController: NSViewController {
         rebuildContent()
     }
 
+    @objc private func connectButtonClicked(_ sender: NSButton) {
+        guard let scriptID = connectButtonMap[ObjectIdentifier(sender)] else { return }
+        connectMenu(for: scriptID).popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
+    }
+
+    /// Every remembered decision of one script; choosing one forgets it.
+    func connectMenu(for scriptID: UUID) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let hint = NSMenuItem(title: L10n.text("点按一项可以撤销，脚本下次访问时会重新询问。"), action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        menu.addItem(hint)
+        guard let session, let store = session.userScriptRuntime?.connectStore else { return menu }
+        for (host, decision) in store.decisions(profileID: session.profile.id, scriptID: scriptID).sorted(by: { $0.key < $1.key }) {
+            let title = host == UserScriptConnectStore.allHosts
+                ? L10n.text("允许访问所有网站")
+                : decision == .allow ? L10n.text("允许访问 %@", host) : L10n.text("禁止访问 %@", host)
+            let item = NSMenuItem(title: title, action: #selector(forgetConnectDecision(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = [scriptID.uuidString, host]
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func forgetConnectDecision(_ sender: NSMenuItem) {
+        guard let session, let target = sender.representedObject as? [String], target.count == 2, let scriptID = UUID(uuidString: target[0]) else { return }
+        do {
+            try session.userScriptRuntime?.connectStore.set(nil, host: target[1], profileID: session.profile.id, scriptID: scriptID)
+        } catch {
+            statusBannerText = L10n.text("更新油猴脚本状态失败：%@", error.localizedDescription)
+        }
+        rebuildContent()
+    }
+
     @objc private func extensionSwitchToggled(_ sender: NSSwitch) {
         guard let session, let record = extensionSwitchMap[ObjectIdentifier(sender)] else { return }
-        let enable = sender.state == .on
-        let token = (extensionToggleTokens[record.id] ?? 0) &+ 1
-        extensionToggleTokens[record.id] = token
-        extensionToggleTasks[record.id]?.cancel()
-        extensionToggleTasks[record.id] = nil
-
+        guard sender.state == .off else {
+            // Turning one on always asks first; the sheet belongs to the window because this panel may close meanwhile.
+            windowController?.confirmEnablingExtension(record)
+            return
+        }
         do {
-            if enable {
-                try session.workspace.enableExtension(record.id, for: session.profile.id)
-            } else {
-                try session.workspace.disableExtension(record.id, for: session.profile.id)
-            }
+            try session.workspace.disableExtension(record.id, for: session.profile.id)
             session.onProfilesDidChange(ProfilesSyncNotification.workspaceScope(for: session.workspace.root))
-            if enable, let runtime = session.extensionRuntime {
-                statusBannerText = L10n.text("正在加载扩展「%@」…", record.name)
-                rebuildContent()
-                extensionToggleTasks[record.id] = Task { @MainActor [weak self] in
-                    let state = await runtime.load(record)
-                    guard let self, self.extensionToggleTokens[record.id] == token, !Task.isCancelled else { return }
-                    self.extensionToggleTasks[record.id] = nil
-                    if case .failed(let reason) = state {
-                        self.statusBannerText = L10n.text("扩展「%@」加载失败：%@", record.name, reason)
-                    } else {
-                        self.statusBannerText = L10n.text("已启用并加载扩展「%@」。", record.name)
-                    }
-                    self.rebuildContent()
-                }
-            } else if !enable, let runtime = session.extensionRuntime {
+            if let runtime = session.extensionRuntime {
                 let result = runtime.unload(record)
                 switch result {
                 case .unloaded, .notLoaded:
@@ -518,13 +554,11 @@ final class UserScriptsPopoverController: NSViewController {
                 case .failed(let reason):
                     statusBannerText = L10n.text("扩展「%@」已从配置停用，但运行时卸载失败：%@（重启环境后生效）。", record.name, reason)
                 }
-                rebuildContent()
             } else {
-                statusBannerText = enable
-                    ? L10n.text("已启用扩展「%@」，重启环境后生效。", record.name)
-                    : L10n.text("已停用扩展「%@」，重启环境后生效。", record.name)
-                rebuildContent()
+                statusBannerText = L10n.text("已停用扩展「%@」，重启环境后生效。", record.name)
             }
+            session.refreshOpenUserScriptsPopovers()
+            rebuildContent()
         } catch {
             statusBannerText = L10n.text("更新扩展状态失败：%@", error.localizedDescription)
             rebuildContent()
@@ -533,6 +567,19 @@ final class UserScriptsPopoverController: NSViewController {
 
     @objc private func importScriptClicked(_ sender: Any?) {
         windowController?.loadUserScript(sender)
+    }
+
+    @objc private func checkForUpdatesClicked(_ sender: NSButton) {
+        guard let windowController else { return }
+        sender.isEnabled = false
+        statusBannerText = L10n.text("正在检查脚本更新…")
+        rebuildContent()
+        Task { @MainActor [weak self, weak sender] in
+            let result = await windowController.checkForUserScriptUpdates()
+            sender?.isEnabled = true
+            self?.statusBannerText = result
+            self?.rebuildContent()
+        }
     }
 
     @objc private func reloadAndRefreshClicked(_ sender: Any?) {

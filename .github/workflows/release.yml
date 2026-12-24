@@ -1,7 +1,7 @@
 name: Release
 
 # 手动触发（只接受 main）：在 macOS 运行器上跑完整测试，编 sing-box / Mieru，打 arm64、x86_64、Universal
-# 三个 ZIP 和 .sha256，解压后做签名校验和无头 probe 冒烟检查，最后建成「草稿」Release。
+# 三个 ZIP 和 .sha256，解压后做签名校验，再真正启动打开网页（scripts/smoke-test-package.py），最后建成「草稿」Release。
 # 草稿对应用内更新和 Homebrew 都不可见；维护者下载验证后在 GitHub 上点「发布」，
 # update-cask.yml 随 release: published 自动更新 Casks/safarier.rb。
 # 发布说明来自 .github/release-notes/v<版本>.md，构建信息由这里追加。
@@ -70,14 +70,16 @@ jobs:
           set -o pipefail
           swift build --build-tests
           SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box" swift test --skip-build \
-            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise' \
-            --skip 'LocalNetworkGuardTests' \
-            --skip 'LocalNetworkInterfaceResolverTests' \
-            --skip 'LocalNetworkNavigationTests' \
-            --skip 'SafariBehaviorTests/testMainResourceDataIsOriginalSourceNotDOM' 2>&1 | tee test.log
+            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise' 2>&1 | tee test.log
           # 带 --skip 时汇总行是 'Selected tests'，不带时是 'All tests'。
-          grep -E "Test Suite '(All|Selected) tests' passed" -A1 test.log | tail -1 > test-summary.txt
+          grep -aE "Test Suite '(All|Selected) tests' passed" -A1 test.log | tail -1 > test-summary.txt
           cat test-summary.txt
+
+      - name: Crash backtrace
+        if: failure()
+        run: |
+          [ -f test.log ] || exit 0  # failed before the tests
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box" python3 scripts/ci-crash-summary.py test.log
 
       - name: Package
         run: |
@@ -94,8 +96,6 @@ jobs:
 
       - name: Verify packages
         run: |
-          rosetta=false
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then rosetta=true; fi
           for arch in arm64 x86_64 universal; do
             zip="Safarier-v$VERSION-macOS-$arch.zip"
             (cd release && shasum -a 256 -c "$zip.sha256")
@@ -108,17 +108,19 @@ jobs:
             for binary in "$app/Contents/MacOS/Safarier" "$app/Contents/Helpers/sing-box" "$app/Contents/Helpers/mieru"; do
               echo "$arch ${binary#"$app/"}: $(lipo -archs "$binary")"
             done
-            if [ "$arch" = "x86_64" ] && [ "$rosetta" != true ]; then
-              echo "没有 Rosetta，跳过 x86_64 的 probe 冒烟检查"
+          done
+
+      # Opens pages, a subscription, userscript requests and windows in the packages themselves: the tests above run without
+      # an app bundle and miss what macOS does to a bundled app. ci.yml does the same on macOS 15 and 27 once a day.
+      - name: Start packages
+        run: |
+          echo '127.0.0.1 direct.safarier.test' | sudo tee -a /etc/hosts
+          for arch in arm64 universal x86_64; do
+            if [ "$arch" = "x86_64" ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+              echo "没有 Rosetta，跳过 x86_64 的启动检查"
               continue
             fi
-            home="$(mktemp -d)"
-            bin="$app/Contents/MacOS/Safarier"
-            # profile create 最后一行输出新环境的 UUID；probe 退出码非 0（超时、加载失败、脚本失败）时这一步直接失败。
-            id="$(SAFARIER_HOME="$home" "$bin" profile create --name smoke --mode ephemeral | tail -1)"
-            [[ "$id" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "没拿到 profile ID：$id" >&2; exit 1; }
-            SAFARIER_HOME="$home" "$bin" probe "$id" > "probe-$arch.json"
-            python3 -c 'import json,sys; t=open(sys.argv[1]).read(); d,_=json.JSONDecoder().raw_decode(t[t.index("{"):]); print(sys.argv[2], "probe outbound:", json.dumps(d.get("outbound")))' "probe-$arch.json" "$arch"
+            python3 scripts/smoke-test-package.py "release/Safarier-v$VERSION-macOS-$arch.zip"
           done
 
       - name: Create draft release
@@ -133,7 +135,7 @@ jobs:
             echo "- Built on GitHub Actions \`macos-26\`: $(sw_vers -productVersion), $(xcodebuild -version | sed -n 1p)"
             echo "- Bundled helpers: $(out/sing-box/sing-box version | sed -n 1p), Mieru $(grep -oE 'MIERU_VERSION:-[0-9.]+' scripts/build-mieru.sh | cut -d- -f2)"
             echo "- \`swift test\`: $(cat test-summary.txt | sed 's/^[[:space:]]*//') (live canvas-noise check skipped on the virtual GPU)"
-            echo "- Every package was checked after extraction with \`shasum -c\`, \`codesign --verify --deep --strict\` and a headless \`probe\` run."
+            echo "- Every package was checked after extraction with \`shasum -c\`, \`codesign --verify --deep --strict\` and by opening pages in it (\`scripts/smoke-test-package.py\`)."
           } >> "$notes"
           gh release create "$TAG" release/* \
             --draft \

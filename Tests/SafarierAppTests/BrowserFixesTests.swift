@@ -350,7 +350,7 @@ final class BrowserFixesTests: XCTestCase {
         let profile = Profile(name: "geo", mode: .ephemeral, languages: ["th-TH", "th"], timeZoneIdentifier: "Asia/Bangkok",
                               followProxyLanguages: true, followProxyTimeZone: true)
         let geo = try Self.makeSession(profile)
-        XCTAssertTrue(geo.startPageDetails.contains("语言：th-TH, th · 时区：Asia/Bangkok（跟随代理出口）"), "\(geo.startPageDetails)")
+        XCTAssertTrue(geo.startPageDetails.contains("语言：th-TH, th · 时区：Asia/Bangkok（跟随出口 IP）"), "\(geo.startPageDetails)")
         XCTAssertFalse(session.startPageDetails.contains { $0.hasPrefix("语言：") || $0.hasPrefix("时区：") }, "跟随系统时不显示")
     }
 

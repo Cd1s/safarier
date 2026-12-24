@@ -69,16 +69,17 @@ final class ExtensionBridgeTests: XCTestCase {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
         let script = """
         const api = globalThis.browser ?? globalThis.chrome;
-        let done = false;
-        setInterval(async () => {
-          if (done) return;
+        // One check at a time: ticks that overlap while the browser is slow to answer would each see two tabs and each
+        // open one, whatever `done` says by then.
+        const check = async () => {
           for (const w of await api.windows.getAll({ populate: true })) {
             if (w.tabs && w.tabs.length === 2 && w.tabs[1].active) {
-              done = true;
-              await api.tabs.create({ windowId: w.id, active: false, url: 'about:blank' });
+              return api.tabs.create({ windowId: w.id, active: false, url: 'about:blank' });
             }
           }
-        }, 100);
+          setTimeout(check, 100);
+        };
+        check();
         """
         let (session, _, _, _, _) = try await makeSession(background: script)
         let first = session.openWindow(url: nil, background: true)
@@ -240,6 +241,37 @@ final class ExtensionBridgeTests: XCTestCase {
         XCTAssertFalse(opened.isExtensionPage)
         XCTAssertFalse(first.window.tabGroup?.windows.contains(opened.window) == true, "a sized window.open opens a window")
         XCTAssertEqual(opened.window.contentView?.frame.size, size)
+    }
+
+    /// Every `tabs.create` call opens a tab of its own, also when an extension asks for the same page several times in a
+    /// row, and the background script that asks runs once.
+    func testEveryTabsCreateOpensItsOwnTab() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let recorder = try EventRecorder()
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        let script = """
+        const api = globalThis.browser ?? globalThis.chrome;
+        const report = (e) => fetch('http://127.0.0.1:\(port)/e?d=' + encodeURIComponent(JSON.stringify(e))).catch(() => {});
+        report({ type: 'started' });
+        const run = async () => {
+          const [w] = await api.windows.getAll();
+          if (!w) return setTimeout(run, 100);
+          const page = { windowId: w.id, active: false, url: 'http://127.0.0.1:\(port)/same' };
+          const tabs = await Promise.all([api.tabs.create(page), api.tabs.create(page)]);
+          tabs.push(await api.tabs.create(page));
+          report({ type: 'created', ids: tabs.map((t) => t.id) });
+        };
+        run();
+        """
+        let (session, _, _, _, _) = try await makeSession(background: script, hostPermissions: true)
+        session.openWindow(url: nil, background: true)
+        try await recorder.waitForEvents(timeout: 20) { $0.contains { $0["type"] as? String == "created" } }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let ids = recorder.events.first { $0["type"] as? String == "created" }?["ids"] as? [Int] ?? []
+        XCTAssertEqual(Set(ids).count, 3, "\(recorder.events)")
+        XCTAssertEqual(session.openControllers.count, 4)
+        XCTAssertEqual(recorder.events.filter { $0["type"] as? String == "started" }.count, 1)
     }
 
     /// Closing a tab is reported as a removal only; the tabs after it shift but did not move.
@@ -580,6 +612,39 @@ final class ExtensionBridgeTests: XCTestCase {
         try XCTUnwrap(session.reopenLastClosed(in: nil))
         spin(until: { context_.openTabs.count == 2 })
         XCTAssertEqual(context_.openTabs.count, 2, "both restored tabs are announced to the extension")
+    }
+
+    /// The Extensions button, which opens an extension's popup, is in the toolbar while an extension is enabled.
+    func testExtensionsButtonFollowsEnabledExtensions() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, _, _, workspace, _) = try await makeSession()
+        let controller = session.openWindow(url: nil, background: true)
+        let button = NSToolbarItem.Identifier("extensions")
+        func isShown() -> Bool { controller.window.toolbar?.items.contains { $0.itemIdentifier == button } ?? false }
+        XCTAssertTrue(isShown())
+        XCTAssertNotNil(controller.extensionsButton, "popups are anchored to it")
+
+        let record = try XCTUnwrap(try workspace.extensionRecords().first)
+        let runtime = try XCTUnwrap(session.extensionRuntime)
+        runtime.unload(record)
+        session.refreshOpenUserScriptsPopovers()
+        XCTAssertFalse(isShown())
+        await runtime.load(record)
+        session.refreshOpenUserScriptsPopovers()
+        XCTAssertTrue(isShown())
+    }
+
+    /// Startup tabs open after the extensions have loaded, so messages from their content scripts find a listener.
+    func testStartupTabsWaitForExtensions() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WebExtension engine requires macOS 15.4") }
+        let (session, _, _, _, _) = try await makeSession(settle: false)
+        let runtime = try XCTUnwrap(session.extensionRuntime)
+        session.start(urls: [URL(string: "about:blank#one")!], background: true)
+        XCTAssertTrue(session.openControllers.isEmpty, "opened a tab before the extensions were loaded")
+        let deadline = Date().addingTimeInterval(BrowserSession.extensionStartupTimeout + 5)
+        while session.openControllers.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(session.openControllers.count, 1)
+        XCTAssertFalse(runtime.states.values.contains(.pending), "\(runtime.states)")
     }
 
     /// The first `status` an Agent receives already lists the startup tabs, in order, with the first one selected.

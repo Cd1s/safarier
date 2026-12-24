@@ -48,7 +48,7 @@ enum ManagerCLI {
       safarier agent tab-list | tab-new | tab-close PROFILE_ID_OR_NAME [--tab N]
     --sub/--node：出站走订阅里的节点（按节点名匹配，名字带空格时加引号）；启动时自动起 sing-box 转成本地 SOCKS5。
            和 --proxy 二选一：设了一个就清掉另一个。
-    --lang/--tz：proxy（或 auto）= 跟随代理，每次启动按代理出口 IP 的国家自动设置；
+    --lang/--tz：proxy（或 auto）= 跟随代理，每次启动按代理出口 IP 的国家自动设置；直连时按这台 Mac 当前网络（含系统级 VPN）的出口 IP；
            --lang timezone（兼容 system / none）= 按生效时区匹配；--tz system（或 none）= 跟随系统时区。
            其它值是语言标签（逗号分隔）或时区标识。未自定义语言时优先匹配生效时区，无地区时区时跟随系统。
     --device：模拟机型（见 device list），决定浏览窗口的默认视口尺寸、比例和屏幕色域 / HDR。
@@ -375,48 +375,67 @@ enum ManagerCLI {
         return (effective, linked.count - effective)
     }
 
-    static func extensionCounts(_ record: SafarierExtensionRecord, in workspace: SafarierWorkspace, existing: [UUID]) -> (enabled: Int, pending: Int) {
-        extensionCounts(record, in: workspace, existing: Set(existing))
-    }
-
     private static func addExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
         let path = try args.positional(0, name: "PATH")
-        let targetProfile = try args.value("--profile").map { try resolveProfile(workspace, $0) }
+        // Checked first, so a mistyped environment does not leave an extension installed but not enabled.
+        let profile = try args.value("--profile").map { try resolveProfile(workspace, $0) }
         let record = try workspace.importExtension(from: URL(fileURLWithPath: path), replaceExisting: args.flag("--replace"))
         print(L10n.text("已安装扩展 %@ %@（%@）", record.name, record.version, record.id.uuidString))
-        guard let profile = targetProfile else { return 0 }
-        guard args.flag("--yes") else {
-            print(L10n.text("没有启用。确认以上权限后加上 --yes 重新运行：safarier ext enable %@ --profile %@ --yes", record.name, profile.id.uuidString))
-            return 0
-        }
-        try workspace.enableExtension(record.id, for: profile.id)
-        return 0
+        // Replaced files reach running environments now; those where the permissions changed turn it off.
+        if args.flag("--replace") { syncExtensions(workspace, in: record.enabledProfileIDs.subtracting([profile?.id].compactMap { $0 })) }
+        guard let profile else { return 0 }
+        return try enable(record, in: profile, workspace: workspace, confirmed: args.flag("--yes"))
     }
 
     private static func toggleExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments, enable: Bool) throws -> Int32 {
-        let identifier = try args.positional(0, name: "NAME_OR_ID")
-        let record = try workspace.extensionRecord(matching: identifier)
+        let record = try workspace.extensionRecord(matching: try args.positional(0, name: "NAME_OR_ID"))
         let profile = try resolveProfile(workspace, try args.required("--profile"))
-        if enable {
-            guard args.flag("--yes") else {
-                print(L10n.text("没有启用。确认以上权限后加上 --yes 重新运行：safarier ext enable %@ --profile %@ --yes", record.name, profile.id.uuidString))
-                return 0
-            }
-            try workspace.enableExtension(record.id, for: profile.id)
-            print(L10n.text("已为环境「%@」启用扩展 %@", profile.name, record.name))
-        } else {
-            try workspace.disableExtension(record.id, for: profile.id)
-            print(L10n.text("已为环境「%@」停用扩展 %@", profile.name, record.name))
+        if enable { return try self.enable(record, in: profile, workspace: workspace, confirmed: args.flag("--yes")) }
+        try workspace.disableExtension(record.id, for: profile.id)
+        print(L10n.text("已在「%@」停用扩展 %@", profile.name, record.name))
+        syncExtensions(workspace, in: [profile.id])
+        return 0
+    }
+
+    /// Lists what the extension asks for, and enables it only with --yes. All of it is granted in that environment.
+    private static func enable(_ record: SafarierExtensionRecord, in profile: Profile, workspace: SafarierWorkspace, confirmed: Bool) throws -> Int32 {
+        let summary = try workspace.extensionPermissions(for: record)
+        print(L10n.text("「%@」在环境「%@」里将获得：", record.name, profile.name))
+        for line in ExtensionConsentText.lines(summary, ephemeral: profile.mode == .ephemeral) { print("  " + line) }
+        guard confirmed else {
+            fflush(stdout)
+            throw CLIError(L10n.text("没有启用。确认以上权限后加上 --yes 重新运行：safarier ext enable %@ --profile %@ --yes", record.id.uuidString, profile.id.uuidString))
         }
+        try workspace.enableExtension(record.id, for: profile.id, consentedTo: summary)
+        print(L10n.text("已在「%@」启用扩展 %@。扩展数据只保存在这个环境里。", profile.name, record.name))
+        syncExtensions(workspace, in: [profile.id])
         return 0
     }
 
     private static func removeExtension(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
-        let name = try args.positional(0, name: "NAME")
-        let target = try workspace.extensionRecord(matching: name)
+        let target = try workspace.extensionRecord(matching: try args.positional(0, name: "NAME_OR_ID"))
         let record = try workspace.removeExtension(id: target.id)
         print(L10n.text("已删除扩展 %@", record.name))
+        syncExtensions(workspace, in: record.enabledProfileIDs)
         return 0
+    }
+
+    /// Applies a stored change to the environments that are running, and says so when one of them did not take it.
+    private static func syncExtensions(_ workspace: SafarierWorkspace, in profileIDs: Set<UUID>) {
+        let names = Dictionary(uniqueKeysWithValues: ((try? workspace.profiles.all()) ?? []).map { ($0.id, $0.name) })
+        for id in profileIDs.sorted(by: { $0.uuidString < $1.uuidString }) where workspace.isRunning(id) {
+            let name = names[id] ?? id.uuidString
+            do {
+                let response = try AgentIPCClient.send(AgentRequest(action: .reloadExtensions), to: workspace.agentSocketURL(for: id), timeout: 10)
+                if response.ok {
+                    print(L10n.text("已在运行中的「%@」生效，已打开的网页刷新后更新。", name))
+                } else {
+                    printError(L10n.text("「%@」正在运行但没有同步，重新启动这个环境后生效：%@", name, response.error ?? ""))
+                }
+            } catch {
+                printError(L10n.text("「%@」正在运行但没有同步，重新启动这个环境后生效：%@", name, DisplayText.describe(error)))
+            }
+        }
     }
 
     // MARK: - userscripts

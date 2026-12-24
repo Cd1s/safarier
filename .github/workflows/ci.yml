@@ -8,47 +8,191 @@ on:
   push:
     branches: [main, "claude/**"]
   pull_request:
+  # Once a day: the systems that pushes and pull requests do not cover. GitHub has no macOS 14 image any more.
+  schedule:
+    - cron: "17 19 * * *"
   workflow_dispatch:
+    inputs:
+      filter:
+        description: "Run only matching tests (regular expression for swift test --filter). Leave empty for the full suite."
+        required: false
+        default: ""
+      os:
+        description: "Runner image. The image named xcode-27 runs macOS 27."
+        type: choice
+        options: [macos-26, macos-15, xcode-27]
+        default: macos-26
+      package:
+        description: "Instead of the tests: build the arm64 package like release.yml and start it on every macOS version."
+        type: boolean
+        default: false
+
+# A focused run proves only the tests it ran, so its name says so. Pushes and pull requests always run everything.
+# A run on another system than usual says so too.
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'Daily CI on the other macOS versions'
+  || inputs.package && 'Package check'
+  || inputs.filter && inputs.os != 'macos-26' && format('Partial CI ({0}) on {1}', inputs.filter, inputs.os)
+  || inputs.filter && format('Partial CI ({0})', inputs.filter)
+  || inputs.os && inputs.os != 'macos-26' && format('Full CI on {0}', inputs.os)
+  || '' }}
 
 permissions:
   contents: read
 
+# A newer run replaces the older one for the same branch, system and filter; different ones can run side by side.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ inputs.package && 'package' || 'test' }}-${{ github.event_name == 'schedule' && 'daily' || inputs.os || 'macos-26' }}-${{ inputs.filter }}
   cancel-in-progress: true
 
 jobs:
   test:
-    runs-on: macos-26
-    timeout-minutes: 60
+    if: ${{ !inputs.package }}
+    name: test (${{ matrix.part }})${{ matrix.os != 'macos-26' && format(' on {0}', matrix.os) || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    # Three independent parts at the same time, so a crash in one does not hide the others. `rest` is defined by what the
+    # other two leave out: a new suite or test target always runs without touching this file.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ github.event_name == 'schedule' && fromJSON('["macos-15", "xcode-27"]') || fromJSON(format('["{0}"]', inputs.os || 'macos-26')) }}
+        part: ${{ inputs.filter && fromJSON('["filter"]') || fromJSON('["core-network-webkit", "live-agent-behavior", "rest"]') }}
+    env:
+      LIBRARIES: '^Safarier(Core|Network|WebKit)Tests\.'
+      SLOW_APP_SUITES: '^SafarierAppTests\.(LiveMachineVerificationTests|AgentBridgeTests|SafariBehaviorTests)/'
     steps:
       - uses: actions/checkout@v5
 
+      # The helper only changes with its build script. release.yml never uses this cache: it always builds from source.
+      - name: Restore bundled sing-box
+        id: sing-box
+        uses: actions/cache@v6
+        with:
+          path: out/sing-box
+          key: sing-box-arm64-go1.26-${{ hashFiles('scripts/build-singbox.sh') }}
+
       - uses: actions/setup-go@v6
+        if: steps.sing-box.outputs.cache-hit != 'true'
         with:
           go-version: "1.26.x"
           cache: false
+
+      # The app is released from Xcode 26, but this image selects Xcode 16 by default. Test on the old system what we ship.
+      - name: Select the newest Xcode
+        if: matrix.os == 'macos-15'
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
 
       - name: Toolchain
         run: |
           sw_vers
           xcodebuild -version
           swift --version
-          go version
 
       - name: Build bundled sing-box
+        if: steps.sing-box.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SINGBOX_ARCHS=arm64 scripts/build-singbox.sh
-          out/sing-box/sing-box-arm64 version
 
       - name: Build
         run: swift build --build-tests
 
+      # testProxyOutageDoesNotFallBackToDirect needs a server on this machine that WebKit reaches through a proxy, and it
+      # never sends loopback or private addresses through one. A name works; without it the test is skipped.
+      - name: Name a direct target for the proxy outage test
+        run: echo '127.0.0.1 direct.safarier.test' | sudo tee -a /etc/hosts
+
       # Canvas 噪声检测要求未开噪声时两次渲染逐像素一致，只在实体 Mac 的 GPU 上成立；
       # 运行器是虚拟机（半虚拟化显卡），两次渲染本身就不一致，所以只在这里跳过这一项，发版前仍在实体机上跑。
       - name: Test
+        env:
+          TEST_FILTER: ${{ inputs.filter }}
         run: |
-          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test --skip-build \
-            --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise'
+          out/sing-box/sing-box-arm64 version
+          args=(--skip-build --skip 'LiveMachineVerificationTests/testCanvasFingerprintingProtectionAddsSessionNoise')
+          case "${{ matrix.part }}" in
+            filter) args+=(--filter "$TEST_FILTER") ;;
+            core-network-webkit) args+=(--filter "$LIBRARIES") ;;
+            live-agent-behavior) args+=(--filter "$SLOW_APP_SUITES") ;;
+            rest) args+=(--skip "$LIBRARIES" --skip "$SLOW_APP_SUITES") ;;
+          esac
+          # These always fail on macOS 27: the leak tests because of the known limit in docs/proxy-leaks.md, the other one with TLS
+          # errors in a full run only. A run with a filter still includes them.
+          if [ "${{ matrix.os }}" = xcode-27 ] && [ -z "$TEST_FILTER" ]; then
+            args+=(--skip '\.ProxyLeakMatrixTests/' --skip 'NodeLatencyBatchTests/testAllRequestsReachTargetBeforeAnyCompleteUsingOneCore')
+          fi
+          set -o pipefail
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" swift test "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          # A filter that matches nothing also exits 0, and a run in which no test passed proves nothing.
+          grep -aq "' passed (" "$RUNNER_TEMP/test.log" || { echo "::error::No test was executed in this job"; exit 1; }
+
+      # A trap ends the whole test process with only "unexpected signal code 5" in the log, and the runner writes no crash
+      # report. In that case, run the suite that died once more under lldb and print the stack.
+      - name: Crash backtrace
+        if: failure()
+        run: |
+          [ -f "$RUNNER_TEMP/test.log" ] || exit 0  # the build failed
+          SAFARIER_SINGBOX="$PWD/out/sing-box/sing-box-arm64" python3 scripts/ci-crash-summary.py "$RUNNER_TEMP/test.log"
+
+  # What users run is a release build made on macOS 26, not the debug build that the tests make on the system they run on.
+  package:
+    if: ${{ inputs.package || github.event_name == 'schedule' }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Restore bundled sing-box
+        id: sing-box
+        uses: actions/cache@v6
+        with:
+          path: out/sing-box
+          key: sing-box-universal-go1.26-${{ hashFiles('scripts/build-singbox.sh') }}
+
+      - uses: actions/setup-go@v6
+        if: steps.sing-box.outputs.cache-hit != 'true'
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Build bundled sing-box
+        if: steps.sing-box.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/build-singbox.sh
+
+      - name: Package
+        run: |
+          scripts/build-mieru.sh
+          SINGBOX_DIR="$PWD/out/sing-box" SAFARIER_ARCH=arm64 scripts/build-app.sh
+          ditto -c -k --sequesterRsrc --keepParent dist/Safarier.app Safarier.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: Safarier.zip
+          retention-days: 3
+
+  package-smoke:
+    name: package on ${{ matrix.os }}
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26, macos-15]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+
+      # An http address that is neither an IP address nor a local name, for the steps without a proxy.
+      - name: Start the package
+        run: |
+          echo '127.0.0.1 direct.safarier.test' | sudo tee -a /etc/hosts
+          python3 scripts/smoke-test-package.py Safarier.zip

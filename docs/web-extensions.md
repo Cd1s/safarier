@@ -4,8 +4,8 @@ Safarier loads Safari-compatible Web Extensions (Manifest V2 / V3) through the s
 
 ## Enable an extension
 
-- **Environment Manager**: open an environment, find the **Extensions** section, click **Install Extension…** to choose an unpacked extension folder (with `manifest.json`) or a `.appex` bundle, then turn on its switch for this environment. When apps on this Mac include Safari extensions that are not installed yet, the button becomes an **Install Extension** menu that lists them; choose one to install it and enable it for this environment.
-- **Browser window**: **Develop → Load Extension…** installs and enables it for the current environment, and **Develop → Install Safari Extension from This Mac** does the same for a Safari extension included with an app; **Develop → Manage Installed Extensions…** turns extensions on or off for the current environment.
+- **Environment Manager**: open an environment, find the **Extensions & Userscripts** section, click **Install Extension…** to choose an unpacked extension folder (with `manifest.json`) or a `.appex` bundle, then turn on its switch for this environment and confirm its permissions. When apps on this Mac include Safari extensions that are not installed yet, the button becomes an **Install Extension** menu that lists them; choose one to install it, then confirm its permissions to enable it for this environment.
+- **Browser window**: **Develop → Load Extension…** installs an extension and asks to enable it for the current environment, and **Develop → Install Safari Extension from This Mac** does the same for a Safari extension included with an app; **Develop → Manage Installed Extensions…** (or the **Userscripts & Extensions** toolbar button) turns extensions on or off for the current environment.
 - **CLI**:
 
   ```sh
@@ -18,11 +18,13 @@ Safarier loads Safari-compatible Web Extensions (Manifest V2 / V3) through the s
 
 Before an extension is enabled, Safarier lists the API permissions and websites its manifest requests. Enabling it grants exactly those for that environment and records what you confirmed; if a later copy of the extension asks for different permissions, it stays off there until you confirm again. Sites the extension only accepts messages from (`externally_connectable`) get no access. Optional permissions the extension requests later are asked for separately, apply to that environment only, and must be allowed again after it restarts.
 
-Extensions enabled with an earlier version of Safarier, which granted nothing and never showed these permissions, appear switched off. Turn them on again to review and confirm their permissions.
+Extensions enabled with version 1.7.0 or earlier, which never showed these permissions, appear switched off. Turn them on again to review and confirm their permissions.
 
-To uninstall an extension from all environments, click the trash button next to its switch in the **Extensions** section, or use `safarier ext remove`. Each environment deletes the data the extension saved there (for example `storage.local`) the next time it launches. Turning an extension off keeps its data.
+To uninstall an extension from all environments, click the trash button next to its switch in the **Extensions & Userscripts** section, or use `safarier ext remove`. Each environment deletes the data the extension saved there (for example `storage.local`) the next time it launches. Turning an extension off keeps its data.
 
-Changes take effect the next time the environment launches. Extensions enabled from a running browser window load immediately when that window already has extensions. Environments with at least one extension show an **Extensions** toolbar button; choose an extension there to open its popup.
+Changes apply to running environments right away, wherever you make them; refresh open pages to run or remove an extension's content scripts. An extension you turn off, uninstall or that needs a new confirmation stops immediately. Startup tabs open once the enabled extensions have loaded, or after five seconds.
+
+Environments with at least one extension show an **Extensions** toolbar button; choose an extension there to open its popup.
 
 Pages an extension opens itself in a tab or window, such as a pop-out popup, an unlock prompt or a password manager's passkey prompt, load in that environment like its popup. Going to a website from such a tab replaces it with an ordinary tab in the same place; a form such a page posts to a website is refused. These tabs are not kept in recently closed tabs, and opening an extension page any other way (typing its address or duplicating its tab) shows an error page.
 
@@ -32,7 +34,7 @@ Passkeys stored in a password manager extension such as Bitwarden work: the exte
 
 Safari extensions are distributed inside apps, mostly through the Mac App Store. Safarier finds the ones included with apps in `/Applications`, `~/Applications` and their direct subfolders, so install the app first, then pick its extension in Safarier. Safarier copies the extension's files when you install it, which means:
 
-- Updating the app does not update the copy. Install the extension again to use the new version, then remove the old one.
+- Updating the app does not update the copy. Install the extension again to use the new version, then remove the old one. (`safarier ext add PATH --replace` swaps in new files for the same version and keeps the extension enabled where its permissions did not change.)
 - Features that talk to the containing app (native messaging) do not work, for example unlocking a password manager with the desktop app.
 
 Safari, and therefore Safarier, cannot install extensions from the Chrome Web Store or Firefox Add-ons directly. Many of those extensions use the same Web Extension APIs, so an unpacked copy may work, except for features that rely on browser-specific APIs.
@@ -44,18 +46,19 @@ Each environment is a separate extension identity:
 | What | Where it lives |
 |---|---|
 | `storage.local`, extension state, `declarativeNetRequest` rules | `~/Library/WebKit/<app>/WebExtensions/<PROFILE_ID>/`, one folder per environment. Temporary Private environments keep storage and state in memory only. |
-| Background page / service worker, popup and options pages | The environment's own website data store (cookies, cache), proxy or node, process time zone and languages, font allowlist, privacy settings and Safari user agent |
+| Background page / service worker, popup and options pages | The environment's own website data store (cookies, cache), proxy or node, process time zone and languages, font allowlist, privacy settings and Safari user agent (service workers: with the rare exception under the limits below) |
 | `browser.runtime.id` | Stable for a persistent environment and different in every environment. Temporary Private environments get a new one on every launch. |
 | `webkit-extension://` base URL | Random on every launch, like Safari, so pages cannot detect an extension by a fixed URL |
 | `tabs` / `windows` | Only the tabs and windows of the same environment. A request for a private window is refused in persistent environments instead of opening a window that shares their cookies. |
 
 Extensions never write to a shared, app-wide data store. Their network requests follow the same rules as the environment's pages: internet requests go through its proxy or node, with no fallback to a direct connection when the proxy is unreachable. Requests to this Mac and the local network (for example `127.0.0.1` or `192.168.x.x`) are blocked, as they are for pages, unless the environment allows local network access. See [Local Network Blocking](local-network.md).
 
-Limits that keep this guarantee:
+Limits:
 
 - Temporary Private environments do not enable network filtering rules (`declarativeNetRequest`): WebKit would compile them into a file in the system temporary directory that outlives the environment.
 - A manifest's `devtools_page` is removed on install. Web Inspector loads such pages with its own data store and process, outside the environment.
 - Popups use the simulated device's pixel ratio. Background pages have no window, so they report the display's own pixel ratio.
+- WebKit can start an extension's service worker before the environment's Safari user agent reaches it. In rare cases that worker therefore sends its requests with WebKit's default user agent, which lacks the `Version/… Safari/…` part, until it is started again. Pages, popups and background pages are not affected, and the worker still uses the environment's proxy and cookies.
 
 Cloning an environment copies which extensions are enabled, not their data. Deleting an environment removes it from every extension; **Delete and Clear Website Data** and **Clear Sandbox Data** also delete its extension data.
 

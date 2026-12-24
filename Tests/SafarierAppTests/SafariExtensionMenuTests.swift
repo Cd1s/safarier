@@ -43,7 +43,7 @@ final class SafariExtensionMenuTests: XCTestCase {
         XCTAssertFalse(model.isExtension(vault, enabledFor: here.id))
 
         let grabber = try XCTUnwrap(model.installExtension(from: try XCTUnwrap(found.first).bundleURL))
-        model.enableExtension(grabber, for: here, consentedTo: model.extensionPermissions(grabber))
+        model.enableExtension(grabber, for: here, consentedTo: try XCTUnwrap(model.extensionPermissions(grabber)))
         let stored = try XCTUnwrap(model.extensions.first { $0.id == grabber.id })
         XCTAssertTrue(model.isExtension(stored, enabledFor: here.id))
         XCTAssertFalse(model.isExtension(stored, enabledFor: other.id))
@@ -58,6 +58,37 @@ final class SafariExtensionMenuTests: XCTestCase {
         XCTAssertTrue(model.extensions.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: files.path))
         XCTAssertEqual(model.notInstalled(found).map(\.name), ["Grabber", "Vault"], "删掉后又能从菜单安装")
+    }
+
+    /// Duplicating an environment in the manager carries its extensions over, and deleting it leaves no link behind.
+    func testDuplicateAndDeleteKeepExtensionLinksInStep() async throws {
+        let source = Profile(name: "source", mode: .persistent)
+        try model.workspace.profiles.insert(source)
+        let vault = try XCTUnwrap(model.installExtension(from: try XCTUnwrap(found.last).bundleURL))
+        model.enableExtension(vault, for: source, consentedTo: try XCTUnwrap(model.extensionPermissions(vault)))
+        let copy = try XCTUnwrap(model.duplicate(source))
+        XCTAssertEqual(try model.workspace.enabledExtensions(for: copy.id).map(\.id), [vault.id])
+
+        model.delete(source, purgeData: false)
+        for _ in 0..<100 where model.profile(source.id) != nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNil(model.profile(source.id))
+        let record = try model.workspace.extensionRecord(matching: vault.id.uuidString)
+        XCTAssertEqual(record.enabledProfileIDs, [copy.id])
+        XCTAssertNil(record.consents[source.id.uuidString])
+
+        model.disableExtension(record, for: copy)
+        XCTAssertTrue(try model.workspace.enabledExtensions(for: copy.id).isEmpty)
+    }
+
+    /// Extensions turned on by a version that never showed their permissions appear switched off in the manager.
+    func testUnconfirmedExtensionsShowAsOff() throws {
+        let profile = Profile(name: "legacy", mode: .persistent)
+        try model.workspace.profiles.insert(profile)
+        var record = try XCTUnwrap(model.installExtension(from: try XCTUnwrap(found.last).bundleURL))
+        record.enabledProfileIDs = [profile.id]
+        try JSONDocumentStore<SafarierExtensionRecord>(fileURL: model.workspace.extensionsStoreURL).save([record])
+        model.reload()
+        XCTAssertFalse(model.isExtension(try XCTUnwrap(model.extensions.first), enabledFor: profile.id))
     }
 
     /// 浏览窗口「开发 → 安装本机的 Safari 扩展」：打开前列出还没安装的扩展，选中后安装并先询问是否启用。
@@ -85,7 +116,32 @@ final class SafariExtensionMenuTests: XCTestCase {
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(menu.items[1].action), to: controller, from: menu.items[1]))
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         XCTAssertEqual(try model.workspace.extensionRecords().map(\.name), ["Vault"])
-        XCTAssertNotNil(controller.window.attachedSheet, "启用前先确认权限")
         XCTAssertTrue(try model.workspace.enabledExtensions(for: profile.id).isEmpty)
+        try answerPermissionSheet(of: controller, with: .alertSecondButtonReturn)
+        XCTAssertTrue(try model.workspace.enabledExtensions(for: profile.id).isEmpty, "取消后不启用")
+
+        // The switch in the browser's scripts and extensions panel asks in the same way.
+        let panel = UserScriptsPopoverController(windowController: controller)
+        let toggle = try XCTUnwrap(Self.views(of: NSSwitch.self, in: panel.view).first)
+        XCTAssertEqual(toggle.state, .off)
+        toggle.performClick(nil)
+        XCTAssertTrue(try model.workspace.enabledExtensions(for: profile.id).isEmpty)
+        try answerPermissionSheet(of: controller, with: .alertFirstButtonReturn)
+        XCTAssertEqual(try model.workspace.enabledExtensions(for: profile.id).map(\.name), ["Vault"])
+    }
+
+    /// The sheet names the permissions from the manifest; answers it and waits until it is gone.
+    private func answerPermissionSheet(of controller: BrowserWindowController, with response: NSApplication.ModalResponse) throws {
+        let sheet = try XCTUnwrap(controller.window.attachedSheet, "启用前先确认权限")
+        let texts = Self.views(of: NSTextField.self, in: try XCTUnwrap(sheet.contentView)).map(\.stringValue)
+        XCTAssertTrue(texts.contains { $0.contains("接口权限：storage") }, "\(texts)")
+        controller.window.endSheet(sheet, returnCode: response)
+        let deadline = Date().addingTimeInterval(5)
+        while controller.window.attachedSheet === sheet, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    }
+
+    private static func views<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        (root as? T).map { [$0] } ?? root.subviews.flatMap { views(of: type, in: $0) }
     }
 }

@@ -138,22 +138,32 @@ final class InlineProfileEditorTests: XCTestCase {
         XCTAssertEqual(model.selection, .profile(profile.id))
     }
 
-    func testSwitchingExistingProfileToDirectResetsFollowProxyRegion() {
+    func testDirectProfileKeepsFollowExitRegion() throws {
         let proxyID = UUID()
         let original = Profile(name: "Bound", mode: .persistent, proxyID: proxyID,
                                followProxyLanguages: true, followProxyTimeZone: true)
         var values = ProfileEditorValues(original: original)
         values.outboundKind = .direct
-        XCTAssertThrowsError(try values.profile(original: original), "切到直连后仍跟随代理会被拒绝")
-        values.resetFollowProxyRegion()
-        XCTAssertEqual(values.languageSource, .system)
-        XCTAssertEqual(values.timeZoneSource, .system)
-        XCTAssertNoThrow(try values.profile(original: original))
+        XCTAssertEqual(values.languageSource, .proxy)
+        XCTAssertEqual(values.timeZoneSource, .proxy)
+        let saved = try values.profile(original: original)
+        XCTAssertTrue(saved.followProxyLanguages)
+        XCTAssertTrue(saved.followProxyTimeZone)
+        XCTAssertFalse(saved.hasOutboundProxy)
+        try saved.validate()
 
-        var custom = ProfileEditorValues(original: original)
-        custom.languageSource = .custom
-        custom.resetFollowProxyRegion()
-        XCTAssertEqual(custom.languageSource, .custom, "自定义的不动")
+        var fresh = ProfileEditorValues(original: nil)
+        fresh.name = "VPN"
+        fresh.timeZoneSource = .proxy
+        let created = try fresh.profile(original: nil)
+        XCTAssertTrue(created.followProxyTimeZone)
+        XCTAssertEqual(DisplayText.timeZone(of: created), DisplayText.followExitIP)
+
+        // A new environment follows by itself when a proxy is chosen. Back to direct, that ends; a custom value stays.
+        fresh.languageSource = .custom
+        fresh.resetFollowProxyRegion()
+        XCTAssertEqual(fresh.timeZoneSource, .system)
+        XCTAssertEqual(fresh.languageSource, .custom)
     }
 
     func testInlineEditPreservesChainedProxyAndConnectionPath() async throws {

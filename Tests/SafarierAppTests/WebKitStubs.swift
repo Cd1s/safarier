@@ -30,13 +30,15 @@ final class StubFrame: WKFrameInfo {
 
 /// A click on a link in `frame`. `opensNewView` is a `target=_blank` link, which has no target frame yet.
 final class StubLinkClick: WKNavigationAction {
-    private let url: URL
+    private let stubRequest: URLRequest
     private let frame: WKFrameInfo
     private let flags: NSEvent.ModifierFlags
     private let opensNewView: Bool
 
-    init(url: URL, frame: WKFrameInfo, flags: NSEvent.ModifierFlags = [], opensNewView: Bool = false) {
-        self.url = url
+    init(url: URL, method: String = "GET", frame: WKFrameInfo, flags: NSEvent.ModifierFlags = [], opensNewView: Bool = false) {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        stubRequest = request
         self.frame = frame
         self.flags = flags
         self.opensNewView = opensNewView
@@ -44,7 +46,7 @@ final class StubLinkClick: WKNavigationAction {
         keepForever(self)
     }
 
-    override var request: URLRequest { URLRequest(url: url) }
+    override var request: URLRequest { stubRequest }
     override var navigationType: WKNavigationType { .linkActivated }
     override var sourceFrame: WKFrameInfo { frame }
     override var targetFrame: WKFrameInfo? { opensNewView ? nil : frame }

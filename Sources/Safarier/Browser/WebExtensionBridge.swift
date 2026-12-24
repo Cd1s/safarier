@@ -513,8 +513,18 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
         // 以目标窗口当前选中的标签为锚点：后台打开时 openTab 会把锚点保持为选中，不能是别的标签。
         let host = (configuration.window as? ExtensionWindow)?.selectedBrowser ?? activeTab?.browser
         guard let session else { return completionHandler(nil, Self.sessionClosed) }
-        let opened = session.openTab(in: host, url: configuration.url, background: !configuration.shouldBeActive, initiator: .content(source: nil))
+        let opened = session.openTab(
+            in: host, url: configuration.url, extensionPage: Self.pageConfiguration(for: configuration.url, of: extensionContext),
+            background: !configuration.shouldBeActive, initiator: .content(source: nil)
+        )
         completionHandler(tab(for: opened), nil)
+    }
+
+    /// 扩展打开自己的页面（弹出窗口、设置页）时，标签要用它的 `webViewConfiguration` 建：WebKit 只在这样的 web view 里
+    /// 载入扩展页面，普通标签会以 NSURLErrorResourceUnavailable 失败。别的扩展或网页的地址照常用环境配置。
+    static func pageConfiguration(for url: URL?, of context: WKWebExtensionContext) -> WKWebViewConfiguration? {
+        guard let url, url.scheme == context.baseURL.scheme, url.host == context.baseURL.host else { return nil }
+        return context.webViewConfiguration
     }
 
     func webExtensionController(
@@ -532,8 +542,13 @@ final class WebExtensionBridge: NSObject, BrowserExtensionHooks, WKWebExtensionC
             return
         }
         let urls = configuration.tabURLs
-        let first = session.openWindow(url: urls.first, background: !configuration.shouldBeFocused, initiator: .content(source: nil))
-        for url in urls.dropFirst() { session.openTab(in: first, url: url, background: true, initiator: .content(source: nil)) }
+        let first = session.openWindow(
+            url: urls.first, extensionPage: Self.pageConfiguration(for: urls.first, of: extensionContext),
+            background: !configuration.shouldBeFocused, initiator: .content(source: nil)
+        )
+        for url in urls.dropFirst() {
+            session.openTab(in: first, url: url, extensionPage: Self.pageConfiguration(for: url, of: extensionContext), background: true, initiator: .content(source: nil))
+        }
         completionHandler(window(for: first), nil)
     }
 

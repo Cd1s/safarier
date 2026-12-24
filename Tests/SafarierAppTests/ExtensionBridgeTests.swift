@@ -217,13 +217,11 @@ final class ExtensionBridgeTests: XCTestCase {
         let first = session.openWindow(url: nil, background: true)
         let page = try await waitFor { session.openControllers.first { $0.webView.title == "Extension Page" && !$0.webView.isLoading } }
         let tab = try XCTUnwrap(page, describe(session))
-        let frame = OpenerFrame(url: try XCTUnwrap(tab.webView.url), webView: tab.webView)
+        let frame = StubFrame(url: try XCTUnwrap(tab.webView.url), webView: tab.webView)
         let target = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/new"))
-        var post = URLRequest(url: target)
-        post.httpMethod = "POST"
-        post.httpBody = Data("a=b".utf8)
+        let post = StubLinkClick(url: target, method: "POST", frame: frame, opensNewView: true)
 
-        let refused = tab.webView(tab.webView, createWebViewWith: tab.webView.configuration, for: OpenRequest(post, from: frame), windowFeatures: SizedFeatures())
+        let refused = tab.webView(tab.webView, createWebViewWith: tab.webView.configuration, for: post, windowFeatures: StubWindowFeatures())
         XCTAssertNil(refused)
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertTrue(recorder.served.isEmpty, "the form was sent: \(recorder.served)")
@@ -231,8 +229,8 @@ final class ExtensionBridgeTests: XCTestCase {
 
         let size = NSSize(width: 600, height: 400)
         let handedBack = tab.webView(
-            tab.webView, createWebViewWith: tab.webView.configuration, for: OpenRequest(URLRequest(url: target), from: frame),
-            windowFeatures: SizedFeatures(size)
+            tab.webView, createWebViewWith: tab.webView.configuration, for: StubLinkClick(url: target, frame: frame, opensNewView: true),
+            windowFeatures: StubWindowFeatures(size: size)
         )
         XCTAssertNil(handedBack, "WebKit's view would carry the extension's configuration")
         let loaded = try await waitFor { session.openControllers.first { $0.webView.title == "Served Page" } }
@@ -731,49 +729,4 @@ private final class EventRecorder: @unchecked Sendable {
             connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
         }
     }
-}
-
-/// An extension page's `window.open` (WebKit does not let tests build navigation actions directly).
-private final class OpenRequest: WKNavigationAction {
-    private let stubRequest: URLRequest
-    private let frame: WKFrameInfo
-
-    init(_ request: URLRequest, from frame: WKFrameInfo) {
-        stubRequest = request
-        self.frame = frame
-        super.init()
-    }
-
-    override var request: URLRequest { stubRequest }
-    override var sourceFrame: WKFrameInfo { frame }
-    override var targetFrame: WKFrameInfo? { nil }
-    override var modifierFlags: NSEvent.ModifierFlags { [] }
-    override var buttonNumber: Int { 0 }
-}
-
-private final class OpenerFrame: WKFrameInfo {
-    private let url: URL
-    private weak var view: WKWebView?
-
-    init(url: URL, webView: WKWebView) {
-        self.url = url
-        view = webView
-        super.init()
-    }
-
-    override var isMainFrame: Bool { true }
-    override var request: URLRequest { URLRequest(url: url) }
-    override var webView: WKWebView? { view }
-}
-
-private final class SizedFeatures: WKWindowFeatures {
-    private let size: NSSize?
-
-    init(_ size: NSSize? = nil) {
-        self.size = size
-        super.init()
-    }
-
-    override var width: NSNumber? { size.map { NSNumber(value: Double($0.width)) } }
-    override var height: NSNumber? { size.map { NSNumber(value: Double($0.height)) } }
 }

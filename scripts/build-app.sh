@@ -172,7 +172,10 @@ for file in mieru LICENSE SOURCE; do
 done
 is_universal "$MIERU_DIR/mieru" || { echo "Mieru 需要 arm64 + x86_64 两个架构" >&2; exit 1; }
 
-BUILD_ARGS=(-c release --arch arm64 --arch x86_64 --sdk "$SDK_PATH")
+# 与 dev.sh 同一处方：本地 SwiftPM 可能把部署目标误记成 SDK 版本（本机实测 sdk 落成 14.0，
+# verify_vtool 期望 SDK 版本），显式钉住 minos=14 与 sdk=SDK_VERSION，CI 工具链下取值不变。
+BUILD_ARGS=(-c release --arch arm64 --arch x86_64 --sdk "$SDK_PATH"
+  -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VERSION")
 echo "==> swift build ${BUILD_ARGS[*]} --product Safarier (SDK ${SDK_VERSION})"
 swift build "${BUILD_ARGS[@]}" --product Safarier
 BIN="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)/Safarier"

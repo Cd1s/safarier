@@ -1863,6 +1863,9 @@
 "权限和运行网页没有变化。" = "İzinler ve sayfalar değişmiyor.";
 "更新" = "Güncelle";
 "，另有 %lld 项" = " ve %lld tane daha";
+"没有可更新的脚本。" = "Betik güncellemesi yok.";
+"已更新：%@（刷新网页后生效）" = "Güncellendi: %@ (uygulamak için sayfayı yenileyin)";
+"更新失败：%@" = "Güncelleme başarısız: %@";
 "下载文件的网站：" = "Dosya indirdiği siteler: ";
 "加载的其他文件：" = "Diğer dosyalar: ";
 "读取和修改所有网站的数据" = "Tüm web sitelerindeki verileri okuma ve değiştirme";
@@ -1873,6 +1876,11 @@
 "临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件" = "Geçici profillerde ağ filtreleme kuralları (declarativeNetRequest) kapalıdır; böylece kapandıktan sonra diskte kural dosyası kalmaz";
 "加载油猴脚本…" = "Kullanıcı Betiği Yükle…";
 "管理油猴脚本…" = "Kullanıcı Betiklerini Yönet…";
+"加载油猴脚本" = "Kullanıcı Betiği Yükle";
+"选择包含 ==UserScript== 元数据的 .user.js 脚本文件" = "==UserScript== meta verisi içeren bir .user.js dosyası seçin";
+"已加载油猴脚本：%@ %@（刷新网页后生效）" = "Kullanıcı betiği yüklendi: %@ %@ (uygulamak için sayfayı yenileyin)";
+"油猴脚本加载失败：%@" = "Kullanıcı betiği yüklenemedi: %@";
+"Safarier 油猴脚本" = "Safarier Kullanıcı Betikleri";
 "跟随出口 IP（按当前网络出口自动匹配）" = "Çıkış IP'sini İzle (geçerli ağın çıkışına göre otomatik eşleşme)";
 "跟随出口" = "Çıkışı İzle";
 "语言和时区跟随出口 IP" = "Dil ve saat dilimi çıkış IP'sini izler";

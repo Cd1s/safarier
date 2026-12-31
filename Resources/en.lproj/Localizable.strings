@@ -1848,6 +1848,11 @@
 "临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件" = "Network filtering rules (declarativeNetRequest) stay off in Temporary Private profiles, so no rule files remain on disk after closing";
 "加载油猴脚本…" = "Load Userscript…";
 "管理油猴脚本…" = "Manage Userscripts…";
+"加载油猴脚本" = "Load Userscript";
+"选择包含 ==UserScript== 元数据的 .user.js 脚本文件" = "Choose a .user.js file containing ==UserScript== metadata";
+"已加载油猴脚本：%@ %@（刷新网页后生效）" = "Loaded userscript: %@ %@ (reload page to apply)";
+"油猴脚本加载失败：%@" = "Failed to load userscript: %@";
+"Safarier 油猴脚本" = "Safarier Userscripts";
 "允许油猴脚本「%@」访问「%@」吗？" = "Allow the userscript “%@” to contact “%@”?";
 "这是本机或局域网里的地址。允许后，脚本可以从环境「%@」向它发送请求并读取回应。" = "This address is on this Mac or the local network. If you allow it, the script can send requests to it from the profile “%@” and read the answers.";
 "脚本没有在 @connect 里声明这个网站。允许后，脚本可以从环境「%@」向它发送请求并读取回应。" = "The script does not list this website in @connect. If you allow it, the script can send requests to it from the profile “%@” and read the answers.";
@@ -1871,6 +1876,9 @@
 "权限和运行网页没有变化。" = "Permissions and pages stay the same.";
 "更新" = "Update";
 "，另有 %lld 项" = ", and %lld more";
+"没有可更新的脚本。" = "No script updates available.";
+"已更新：%@（刷新网页后生效）" = "Updated: %@ (reload the page to apply)";
+"更新失败：%@" = "Update failed: %@";
 "下载文件的网站：" = "Downloads files from: ";
 "加载的其他文件：" = "Other files: ";
 "跟随出口 IP（按当前网络出口自动匹配）" = "Follow Exit IP (auto-matched by the current network's exit)";

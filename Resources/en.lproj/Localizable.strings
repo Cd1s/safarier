@@ -1846,6 +1846,8 @@
 "运行时可能另外申请，届时单独询问：%@" = "May request later, asked separately at that time: %@";
 "不需要额外权限" = "No additional permissions";
 "临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件" = "Network filtering rules (declarativeNetRequest) stay off in Temporary Private profiles, so no rule files remain on disk after closing";
+"加载油猴脚本…" = "Load Userscript…";
+"管理油猴脚本…" = "Manage Userscripts…";
 "允许油猴脚本「%@」访问「%@」吗？" = "Allow the userscript “%@” to contact “%@”?";
 "这是本机或局域网里的地址。允许后，脚本可以从环境「%@」向它发送请求并读取回应。" = "This address is on this Mac or the local network. If you allow it, the script can send requests to it from the profile “%@” and read the answers.";
 "脚本没有在 @connect 里声明这个网站。允许后，脚本可以从环境「%@」向它发送请求并读取回应。" = "The script does not list this website in @connect. If you allow it, the script can send requests to it from the profile “%@” and read the answers.";

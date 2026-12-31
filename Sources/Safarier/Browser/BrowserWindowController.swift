@@ -138,6 +138,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     var lastExtensionMessage: String?
     /// 可注入的扩展消息展示钩子（单测使用，避免卡在模态 NSAlert）。
     var extensionMessagePresenter: ((String) -> Void)?
+    /// The user chose to see the source of this `.user.js` address: its next answer is shown instead of offered.
+    var userScriptSourceToShow: URL?
+    /// One install question at a time while a page navigates again and again.
+    var isOfferingUserScript = false
     /// 可注入的外部应用解析与拉起回调（单测使用，避免依赖本机已安装应用或真实唤起外部程序）。
     var externalAppResolver: (URL) -> ExternalAppTarget? = { BrowserWindowController.resolveExternalApp(for: $0) }
     var externalAppOpener: (URL, URL) -> Void = { url, appURL in
@@ -1875,6 +1879,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if navigationResponse.isForMainFrame {
             navigationDiagnostics.lastMainFrameStatusCode = (navigationResponse.response as? HTTPURLResponse)?.statusCode
+        }
+        // The page that opens now starts with what earlier pages stored.
+        session.userScriptRuntime?.refreshStoredValues()
+        if navigationResponse.isForMainFrame, offersUserScript(for: navigationResponse.response) {
+            decisionHandler(.cancel)
+            return
         }
         let disposition = (navigationResponse.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
         if !navigationResponse.canShowMIMEType || (navigationResponse.isForMainFrame && disposition.hasPrefix("attachment")) {

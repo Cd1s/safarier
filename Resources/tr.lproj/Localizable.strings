@@ -1871,6 +1871,8 @@
 "运行时可能另外申请，届时单独询问：%@" = "Çalışırken ayrıca isteyebilir, o zaman ayrı sorulur: %@";
 "不需要额外权限" = "Ek izin gerekmiyor";
 "临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件" = "Geçici profillerde ağ filtreleme kuralları (declarativeNetRequest) kapalıdır; böylece kapandıktan sonra diskte kural dosyası kalmaz";
+"加载油猴脚本…" = "Kullanıcı Betiği Yükle…";
+"管理油猴脚本…" = "Kullanıcı Betiklerini Yönet…";
 "跟随出口 IP（按当前网络出口自动匹配）" = "Çıkış IP'sini İzle (geçerli ağın çıkışına göre otomatik eşleşme)";
 "跟随出口" = "Çıkışı İzle";
 "语言和时区跟随出口 IP" = "Dil ve saat dilimi çıkış IP'sini izler";

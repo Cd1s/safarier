@@ -126,6 +126,15 @@ cp -R dist/Safarier.app /Applications/   # 替换旧的 1.5.26-beta.1（可选�
 1. `NodeLatencyBatchTests` ×4（batch-state fixture 相关）——main worktree 基线同样失败。
 2. AppTests `testToolbarZeroStateDynamicMultipleExtensionsAndInspectableSync` 全量跑时偶发 signal 6 崩溃——main 基线同款（基线必现，合并分支某轮全量未复现）；单跑恒过。
 3. `userscripts.json` 需按 `{version, records}` 包装格式读写（管理器/CLI 自洽；手工裸数组会解码失败）。
+4. fork CI（PR #1，macos-26 运行器）`test (rest)` 失败于
+   `ManagerWindowLifecycleTests/testSwitchingBetweenProfileProxyAndExtensionsKeepsWindowSizeStable`：
+   NSSplitView 拟合最小宽度 868.0 超出阈值 860.5（3 种窗宽 × 切换序列共 18 处断言）。
+   判定为存量机器相关、非合并回归：该测试与所断言的布局代码 main↔合并分支逐字相同；
+   管理器区域唯一改动（直连环境「跟随出口」标签）不在被测窗口内渲染（侧边栏用 4 字短标签，
+   编辑器直接取 `followProxy`）；本机单跑通过、按 CI 同款 rest 分片重跑 489/489 全绿。
+   运行器为虚拟机（ci.yml 自注半虚拟化显卡），字体/布局度量更宽；fork main 此前没有 ci.yml
+   （本次合并才带入），故从未暴露。其余两分片（core-network-webkit、live-agent-behavior）绿；
+   `package`/`package-smoke` 按 ci.yml 条件在 PR 上跳过，e2e 证据以本机两轮为准（§3 H2）。
 
 ## 5. 后续决策点（不阻塞验收）
 

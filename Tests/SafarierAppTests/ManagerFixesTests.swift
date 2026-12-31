@@ -103,6 +103,19 @@ final class ManagerFixesTests: XCTestCase {
     }
 
     /// 编辑器里语言 / 时区选了「自定义」却没填：报错，不悄悄存成「跟随系统」。
+    func testProfileSearchFindsAccountLabelsAndNotes() throws {
+        let proxy = ProxySettings(name: "US account exit", kind: .socks5, host: "proxy.example", port: 1080)
+        try workspace.proxies.insert(proxy)
+        let account = Profile(name: "Work browser", mode: .persistent, proxyID: proxy.id, notes: "alice@example.com billing")
+        let other = Profile(name: "Personal", mode: .persistent, notes: "bob@example.com")
+        try workspace.profiles.insert(account)
+        try workspace.profiles.insert(other)
+        let model = ManagerModel(workspace: workspace)
+        XCTAssertEqual(model.profiles(matching: "alice").map(\.id), [account.id])
+        XCTAssertEqual(model.profiles(matching: "US account").map(\.id), [account.id])
+        XCTAssertEqual(Set(model.profiles(matching: "").map(\.id)), [account.id, other.id])
+    }
+
     func testCustomRegionMustNotBeEmpty() {
         typealias E = ProfileEditorView
         XCTAssertNotNil(E.customRegionError(languageSource: .custom, languages: " , ", timeZoneSource: .system, timeZone: ""))

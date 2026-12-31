@@ -232,7 +232,7 @@ enum RunnerMain {
                     }
                 } else {
                     if profile.followProxyTimeZone { effectiveProfile.timeZoneIdentifier = nil }
-                    FileHandle.standardError.write(Data("[geo] 跟随代理没能确定出口国家，未解析的区域设置沿用系统\n".utf8))
+                    FileHandle.standardError.write(Data("[geo] 跟随出口没能确定出口国家，未解析的区域设置沿用系统\n".utf8))
                 }
             }
             effectiveProfile.languages = profile.resolvedLanguages(

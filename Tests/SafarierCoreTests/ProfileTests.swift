@@ -109,6 +109,14 @@ final class ProfileTests: XCTestCase {
         XCTAssertFalse(decoded.duplicated(name: "Copy").hideApplePayCardStatus)
     }
 
+    func testLocalNetworkAccessSettingRoundTripsAndClones() throws {
+        XCTAssertFalse(Profile(name: "Default", mode: .persistent).allowsLocalNetworkAccess)
+        let profile = Profile(name: "LAN", mode: .persistent, allowsLocalNetworkAccess: true)
+        let decoded = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(profile))
+        XCTAssertTrue(decoded.allowsLocalNetworkAccess)
+        XCTAssertTrue(decoded.duplicated(name: "Copy").allowsLocalNetworkAccess)
+    }
+
     func testFollowProxyFieldsRoundTrip() throws {
         let profile = Profile(name: "Follow", mode: .persistent, followProxyLanguages: true, followProxyTimeZone: true)
         let data = try JSONEncoder().encode(profile)

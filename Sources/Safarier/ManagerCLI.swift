@@ -52,7 +52,7 @@ enum ManagerCLI {
       safarier agent tab-list | tab-new | tab-close PROFILE_ID_OR_NAME [--tab N]
     --sub/--node：出站走订阅里的节点（按节点名匹配，名字带空格时加引号）；启动时自动起 sing-box 转成本地 SOCKS5。
            和 --proxy 二选一：设了一个就清掉另一个。
-    --lang/--tz：proxy（或 auto）= 跟随代理，每次启动按代理出口 IP 的国家自动设置；
+    --lang/--tz：proxy（或 auto）= 跟随代理，每次启动按代理出口 IP 的国家自动设置；直连时按这台 Mac 当前网络（含系统级 VPN）的出口 IP；
            --lang timezone（兼容 system / none）= 按生效时区匹配；--tz system（或 none）= 跟随系统时区。
            其它值是语言标签（逗号分隔）或时区标识。未自定义语言时优先匹配生效时区，无地区时区时跟随系统。
     --url/--bypass-system-proxy：profile create/update 的 --url 可重复，按顺序替换启动页签列表（--url none 清空，省略保留）；launch --url 只覆盖本次启动。
@@ -536,9 +536,10 @@ enum ManagerCLI {
         let all = [header] + rows
         let widths = header.indices.map { column in all.map { $0[column].count }.max() ?? 0 }
         for row in all {
-            print(row.enumerated().map { $1.padding(toLength: widths[$0], withPad: " ", startingAt: 0) }
-                .joined(separator: "  ")
-                .trimmingCharacters(in: .whitespaces))
+            let padded = row.enumerated().map { index, value in
+                value + String(repeating: " ", count: max(0, widths[index] - value.count))
+            }
+            print(padded.joined(separator: "  ").trimmingCharacters(in: .whitespaces))
         }
     }
 

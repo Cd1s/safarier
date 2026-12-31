@@ -433,7 +433,7 @@ public enum UpdateChecker {
     /// 临时会话：不读写 Cookie 和缓存。
     @Sendable
     public static func defaultLoad(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        let session = URLSession(configuration: .ephemeral)
+        let session = makeSession()
         defer { session.finishTasksAndInvalidate() }
         return try await session.data(for: request)
     }
@@ -446,5 +446,18 @@ public enum UpdateChecker {
 
     private static func isRepositoryURL(_ url: URL) -> Bool {
         url.scheme == "https" && url.host?.lowercased() == "github.com" && url.path.lowercased().hasPrefix(repositoryPathPrefix)
+    }
+}
+
+/// 拒绝的重定向不跟随：调用方会拿到 3xx 响应，按 HTTP 错误处理。
+private final class UpdateRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(UpdateChecker.isGitHubURL(request.url) ? request : nil)
     }
 }

@@ -1,3 +1,4 @@
+import Network
 import XCTest
 import SafarierCore
 @testable import SafarierNetwork

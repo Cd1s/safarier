@@ -48,6 +48,14 @@ final class BuildAppInfoPlistTests: XCTestCase {
         XCTAssertEqual(info["CFBundleExecutable"] as? String, "Safarier")
     }
 
+    /// Without this macOS refuses every http:// address in the packaged app. Tests run outside an app bundle, where the rule
+    /// does not apply, so only this and scripts/smoke-test-package.py notice. A narrower key next to it would switch it off.
+    func testPlainHTTPIsAllowed() throws {
+        let security = try XCTUnwrap(try generatedInfoPlist()["NSAppTransportSecurity"] as? [String: Any])
+        XCTAssertEqual(security["NSAllowsArbitraryLoads"] as? Bool, true)
+        XCTAssertEqual(security.count, 1)
+    }
+
     /// 本机装着 Safari 时，它带的每一种语言（Resources 下的 .lproj，Base 除外）都要在声明里。
     func testDeclaredLanguagesCoverInstalledSafari() throws {
         let resources = URL(fileURLWithPath: "/Applications/Safari.app/Contents/Resources")

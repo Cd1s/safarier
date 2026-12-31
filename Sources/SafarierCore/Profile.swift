@@ -57,9 +57,9 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var languages: [String]
     /// IANA 时区标识，如 "America/Los_Angeles"；nil 表示跟随系统。
     public var timeZoneIdentifier: String?
-    /// 语言跟随代理：Runner 启动时按出口 IP 的国家自动匹配语言（此时 `languages` 不用）。
+    /// 语言跟随代理（直连环境：跟随当前网络）：Runner 启动时按出口 IP 的国家自动匹配语言（此时 `languages` 不用）。
     public var followProxyLanguages: Bool
-    /// 时区跟随代理：Runner 启动时按出口 IP 的国家自动匹配时区（此时 `timeZoneIdentifier` 不用）。
+    /// 时区跟随代理（直连环境：跟随当前网络）：Runner 启动时按出口 IP 自动匹配时区（此时 `timeZoneIdentifier` 不用）。
     public var followProxyTimeZone: Bool
     /// 启动页签按数组顺序打开，暂停项仍保存在配置中。
     public var startupTabs: [StartupTab]

@@ -442,6 +442,18 @@ final class SPIPrivacyAdapterTests: XCTestCase {
         XCTAssertEqual(apply(adapter([]))[.webGPU], .notRequested)
     }
 
+    /// Engines before macOS 15.4 have WebGPU, but not its HDR extension.
+    func testWebGPUWorksOnEnginesWithoutItsHDRExtension() {
+        let preferences = SafariParityPreferences()
+        var symbols = paritySymbols
+        symbols.webGPUFeatureKeys = ["auth", "safarierNoSuchFeature"]
+        XCTAssertEqual(apply(adapter(.webGPU, symbols: symbols, preferences: preferences))[.webGPU].name, "active")
+        XCTAssertEqual(preferences.stored["auth"], true)
+
+        symbols.webGPUFeatureKeys = ["safarierNoSuchFeature", "auth"]
+        XCTAssertEqual(apply(adapter(.webGPU, symbols: symbols, preferences: preferences))[.webGPU].name, "unavailable")
+    }
+
     /// 真实引擎：通过通用特性开关打开图形能力，并回读一致。
     func testGraphicsFeaturesRoundTripOnRealWebKit() throws {
         let configuration = WKWebViewConfiguration()

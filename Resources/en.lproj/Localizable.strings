@@ -673,7 +673,6 @@
 "记录不存在，可能已经在别处删除。" = "The record does not exist; it may have been deleted elsewhere.";
 "访问 GitHub 主页" = "Visit GitHub";
 "语言" = "Language";
-"语言和时区跟随代理出口" = "Language and time zone follow the proxy exit";
 "语言和时区跟随系统" = "Language and time zone follow the system";
 "语言标签" = "Language Tag";
 "语言标签不合法：%@（例如 en-US）。" = "Invalid language tag: %@ (for example, en-US).";
@@ -772,7 +771,6 @@
 "（同名去掉 %lld 个，排除 %lld 个字面）" = " (%lld shared names dropped, %lld faces excluded)";
 "（本机引擎没有：%@，保持默认）" = " (not available on this engine: %@; keeping defaults)";
 "（空）" = "(empty)";
-"（跟随代理出口）" = " (follows proxy exit)";
 "，Apple Pay 银行卡状态披露保留系统默认" = ", Apple Pay card status disclosure left at the system default";
 "，Safari 行为默认值：%@" = ", Safari behavior defaults: %@";
 "，关闭 Apple Pay 银行卡状态披露" = ", Apple Pay card status disclosure disabled";

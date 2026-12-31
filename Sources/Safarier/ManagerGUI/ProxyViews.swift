@@ -220,6 +220,69 @@ struct SubscriptionDeletionBlockedError: Error, LocalizedError {
     }
 }
 
+extension ProxyManagementError {
+    /// Tells the user which keychain items an import could not remove again.
+    static func remainingCredentials(_ keys: [String]) -> String {
+        let accounts = keys.prefix(5).joined(separator: L10n.text("、")) + (keys.count > 5 ? "…" : "")
+        return L10n.text("刚写入钥匙串的 %lld 条密码未能删除。请在“钥匙串访问”中搜索 app.safarier.proxy，删除这些账户：%@", keys.count, accounts)
+    }
+}
+
+/// The login fields of the proxy form. A login belongs to the server it was entered for.
+struct ProxyFormLogin: Equatable {
+    var isOn: Bool
+    var username: String
+    var password = ""
+    /// The saved password belongs to another server or user, so an empty field may no longer stand for it.
+    private(set) var needsNewPassword = false
+    /// What the last filled-in line removed, for the note in the form.
+    private(set) var cleared: Cleared?
+
+    private let hasSavedPassword: Bool
+
+    enum Cleared { case login, password }
+
+    init(username: String?) {
+        hasSavedPassword = username != nil
+        isOn = username != nil
+        self.username = username ?? ""
+    }
+
+    /// Takes over a complete proxy line. `previousHost` is the server the fields belong to, nil when there is none yet.
+    mutating func fill(from parsed: ParsedProxyString, previousHost: String?) {
+        cleared = nil
+        let hadLogin = isOn && !username.isEmpty
+        let isOtherHost = previousHost.map { Self.normalize($0) != Self.normalize(parsed.host) } ?? false
+        guard let newUsername = parsed.username else {
+            guard isOtherHost else { return }
+            if hadLogin || !password.isEmpty { cleared = .login }
+            (isOn, username, password, needsNewPassword) = (false, "", "", true)
+            return
+        }
+        let isOtherUser = username != newUsername
+        isOn = true
+        username = newUsername
+        if isOtherHost || isOtherUser { needsNewPassword = true }
+        if let newPassword = parsed.password, !newPassword.isEmpty {
+            password = newPassword
+        } else if isOtherHost || isOtherUser {
+            if hadLogin || !password.isEmpty { cleared = .password }
+            password = ""
+        }
+    }
+
+    /// nil keeps the saved password.
+    func passwordToSave() throws -> String? {
+        guard isOn, password.isEmpty else { return isOn ? password : nil }
+        if hasSavedPassword, needsNewPassword { throw ProxyManagementError.passwordForChangedLogin }
+        return nil
+    }
+
+    private static func normalize(_ host: String) -> String {
+        host.trimmingCharacters(in: .whitespacesAndNewlines).withoutIPv6Brackets.lowercased()
+    }
+}
+
 struct ProxyEditorView: View {
     private enum EditorMode: String, CaseIterable {
         case single
@@ -524,7 +587,7 @@ struct ProxyEditorView: View {
                         Text("SOCKS5").tag(ProxyKind.socks5)
                         Text("HTTP CONNECT").tag(ProxyKind.httpConnect)
                     }
-                    TextField("服务器", text: $host, prompt: Text("主机名或 IP 地址"))
+                    TextField("服务器", text: $host, prompt: Text("主机名或 IP（支持粘贴 ip:端口:用户名:密码）"))
                         .autocorrectionDisabled()
                         .onChange(of: host) { oldValue, newValue in
                             if !applyParsedProxyIfNeeded(oldValue: oldValue, newValue: newValue) {
@@ -1912,6 +1975,127 @@ private struct BatchProxyRowView: View {
     }
 
     /// 图标与紧邻文字表达同一语义，向辅助功能隐藏重复朗读。
+    private func icon(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name).foregroundStyle(color).font(.caption).accessibilityHidden(true)
+    }
+}
+
+@MainActor
+private final class BatchFilePickerLifecycle {
+    var isActive = true
+    var generation: UInt64 = 0
+
+    nonisolated init() {}
+}
+
+@MainActor
+private enum BatchProxyFilePicker {
+    private static var isPresenting = false
+
+    static var allowedContentTypes: [UTType] {
+        var types: [UTType] = [.plainText, .text, .json]
+        for ext in ["yaml", "yml", "conf"] {
+            if let type = UTType(filenameExtension: ext) {
+                types.append(type)
+            }
+        }
+        return types
+    }
+
+    static func present(message: String, onSelect: @escaping @MainActor (URL) -> Void) {
+        guard !isPresenting else { return }
+        isPresenting = true
+
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = allowedContentTypes
+        panel.message = message
+
+        let deliver: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            defer { isPresenting = false }
+            guard response == .OK, let url = panel.url else { return }
+            onSelect(url)
+        }
+
+        let targetWindow: NSWindow? = {
+            if let key = NSApp.keyWindow, key.attachedSheet == nil {
+                return key
+            }
+            if let main = NSApp.mainWindow, main.attachedSheet == nil {
+                return main
+            }
+            return nil
+        }()
+
+        if let targetWindow {
+            panel.beginSheetModal(for: targetWindow) { response in
+                Task { @MainActor in
+                    deliver(response)
+                }
+            }
+        } else {
+            panel.begin { response in
+                Task { @MainActor in
+                    deliver(response)
+                }
+            }
+        }
+    }
+}
+
+private struct BatchProxyRowView: View {
+    let row: BatchProxyImportSession.Row
+
+    var body: some View {
+        HStack(spacing: 8) {
+            content
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(background))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var background: Color {
+        if case .rejected = row.state { return .red.opacity(0.08) }
+        return Color(nsColor: .textBackgroundColor)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch row.state {
+        case .ready(let name, let detail, let hasLogin):
+            icon("checkmark.circle.fill", .green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.callout.weight(.medium)).lineLimit(1)
+                Text(verbatim: detail).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            }
+            Spacer()
+            if hasLogin {
+                Text("含认证")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
+                    .fixedSize()
+            }
+        case .duplicate(let line):
+            icon("equal.circle", .secondary)
+            Text(L10n.text("第 %lld 行：与第 %lld 行重复，不会导入。", row.id, line)).font(.caption).foregroundStyle(.secondary)
+        case .rejected(let failure):
+            icon("exclamationmark.triangle.fill", .red)
+            Text(L10n.text("第 %lld 行：%@", row.id, DisplayText.proxyParseFailure(failure)))
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The text next to it says the same.
     private func icon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name).foregroundStyle(color).font(.caption).accessibilityHidden(true)
     }

@@ -166,6 +166,17 @@ enum DisplayText {
     static let deviceModelNote = L10n.text("视口尺寸和纵横比、devicePixelRatio、显示器分辨率与可用区域、P3 色域和 HDR（网页的 color-gamut / dynamic-range 媒体查询）按机型设置，宿主机屏幕放不下时初始窗口等比缩小。高级隐私保护和机型互不影响：开启时网页的 screen 和 outer 尺寸随视口收敛，和真 Safari 无痕窗口一样；关闭时网页的 screen 报目标机型显示器的分辨率（台式机按搭配的显示器算），可用高度扣掉菜单栏。CPU 核数和 GPU 名称按真 Safari 的规则给：WebKit 只报 4 或 8 核、GPU 一律写「Apple GPU」，所以这几款机型在真 Safari 里都是 8 核 · Apple GPU，写成芯片规格反而露馅。")
 
     static let followProxy = L10n.text("跟随代理（按出口 IP 自动匹配）")
+    /// 直连环境：没有代理，按当前网络（含系统级 VPN）的出口 IP 匹配。
+    static let followExitIP = L10n.text("跟随出口 IP（按当前网络出口自动匹配）")
+
+    private static func isDirectOutbound(_ profile: Profile) -> Bool {
+        if case .direct = profile.outbound { return true }
+        return false
+    }
+
+    private static func followLabel(of profile: Profile) -> String {
+        isDirectOutbound(profile) ? followExitIP : followProxy
+    }
 
     static func languages(_ languages: [String]) -> String {
         languages.isEmpty ? L10n.text("跟随系统") : languages.joined(separator: ", ")
@@ -176,17 +187,17 @@ enum DisplayText {
         if !resolved.isEmpty, profile.followProxyLanguages || profile.languages.isEmpty {
             return L10n.text("跟随时区：%@", resolved.joined(separator: ", "))
         }
-        return profile.followProxyLanguages ? followProxy : languages(resolved)
+        return profile.followProxyLanguages ? followLabel(of: profile) : languages(resolved)
     }
 
     static func timeZone(of profile: Profile) -> String {
-        if profile.followProxyTimeZone { return followProxy }
+        if profile.followProxyTimeZone { return followLabel(of: profile) }
         return profile.timeZoneIdentifier.map(timeZone) ?? L10n.text("跟随系统")
     }
 
     /// 侧边栏用的短时区。
     static func shortTimeZone(of profile: Profile) -> String {
-        if profile.followProxyTimeZone { return L10n.text("跟随代理") }
+        if profile.followProxyTimeZone { return isDirectOutbound(profile) ? L10n.text("跟随出口") : L10n.text("跟随代理") }
         return profile.timeZoneIdentifier.map(shortTimeZone) ?? L10n.text("系统时区")
     }
 
@@ -782,6 +793,14 @@ enum DisplayText {
             case .emptyName: return L10n.text("分组名称不能为空。")
             case .nameTooLong(let count): return L10n.text("分组名称太长（%lld 个字符，最多 64）。", count)
             }
+        case let error as ProxyValidationError:
+            switch error {
+            case .emptyHost: return L10n.text("代理服务器地址不能为空。")
+            case .invalidHost(let host): return L10n.text("代理服务器地址无效：%@。", sanitizeDiagnosticText(host))
+            case .invalidPort(let port): return L10n.text("代理端口无效：%lld（必须在 1–65535 之间）。", port)
+            }
+        case let error as LocalNetworkDirectError:
+            return error.description
         case let error as SubscriptionValidationError:
             switch error {
             case .emptyName: return L10n.text("订阅名称不能为空。")
@@ -871,5 +890,28 @@ enum DisplayText {
         case .stable: return L10n.text("正式版（推荐）")
         case .beta: return L10n.text("包含测试版（Beta）")
         }
+    }
+}
+
+/// 启用扩展前给用户确认的权限说明（命令行、浏览器菜单和管理器共用）。
+enum ExtensionConsentText {
+    static func lines(_ summary: ExtensionPermissionSummary, ephemeral: Bool) -> [String] {
+        var lines: [String] = []
+        if summary.coversAllSites {
+            lines.append(L10n.text("读取和修改所有网站的数据"))
+        } else if !summary.hosts.isEmpty {
+            lines.append(L10n.text("读取和修改这些网站的数据：%@", summary.hosts.joined(separator: ", ")))
+        }
+        if !summary.permissions.isEmpty {
+            lines.append(L10n.text("接口权限：%@", summary.permissions.joined(separator: ", ")))
+        }
+        if !summary.optional.isEmpty {
+            lines.append(L10n.text("运行时可能另外申请，届时单独询问：%@", summary.optional.joined(separator: ", ")))
+        }
+        if lines.isEmpty { lines.append(L10n.text("不需要额外权限")) }
+        if ephemeral, summary.permissions.contains(where: ExtensionPermissionSummary.declarativeNetRequestPermissions.contains) {
+            lines.append(L10n.text("临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件"))
+        }
+        return lines
     }
 }

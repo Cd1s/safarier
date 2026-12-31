@@ -94,6 +94,8 @@ enum BrowserMenu {
         history.submenu?.delegate = HistoryMenuDelegate.shared
         main.addItem(history)
 
+        let safariExtensions = submenu("安装本机的 Safari 扩展", [])
+        safariExtensions.submenu?.delegate = SafariExtensionsMenuDelegate.shared
         main.addItem(submenu("开发", [
             item("显示网页检查器", #selector(BrowserActions.showWebInspector(_:)), "i", [.command, .option]),
             item("显示 JavaScript 控制台", #selector(BrowserActions.showJavaScriptConsole(_:)), "c", [.command, .option]),
@@ -104,6 +106,10 @@ enum BrowserMenu {
             item("拷贝环境诊断摘要", #selector(BrowserActions.copyDiagnostics(_:)), "d", [.command, .option, .shift]),
             item("加载扩展…", #selector(BrowserActions.loadExtension(_:))),
             item("管理已安装扩展…", #selector(BrowserActions.manageExtensions(_:))),
+            safariExtensions,
+            .separator(),
+            item("加载油猴脚本…", #selector(BrowserActions.loadUserScript(_:))),
+            item("管理油猴脚本…", #selector(BrowserActions.manageUserScripts(_:))),
         ]))
 
         let windowMenu = NSMenu(title: L10n.text("窗口"))
@@ -166,6 +172,18 @@ enum BrowserMenu {
     static let recentHistoryLimit = 15
     /// 动态加进去的菜单项（最近访问和它们下面的分隔线）用这个 tag 认出来，刷新时先删掉。
     static let recentHistoryTag = 7_311
+
+    static func updateSafariExtensions(in menu: NSMenu, available: [InstalledSafariExtension]) {
+        menu.removeAllItems()
+        for found in available {
+            let entry = NSMenuItem(title: found.title, action: #selector(BrowserActions.installSafariExtension(_:)), keyEquivalent: "")
+            entry.representedObject = found.bundleURL
+            menu.addItem(entry)
+        }
+        if available.isEmpty {
+            menu.addItem(NSMenuItem(title: L10n.text("没有可安装的 Safari 扩展"), action: nil, keyEquivalent: ""))
+        }
+    }
 
     /// 把最近访问的网页填进「历史记录」菜单（放在「清除历史记录…」上面），点了交给响应链上的 `openHistoryEntry(_:)`。
     static func updateRecentHistory(in menu: NSMenu, entries: [BrowsingHistoryEntry]) {
@@ -249,6 +267,10 @@ enum BrowserMenu {
     @objc optional func copyDiagnostics(_ sender: Any?)
     @objc optional func loadExtension(_ sender: Any?)
     @objc optional func manageExtensions(_ sender: Any?)
+    @objc optional func installSafariExtension(_ sender: Any?)
+    @objc optional func loadUserScript(_ sender: Any?)
+    @objc optional func manageUserScripts(_ sender: Any?)
+    @objc optional func showUserScriptsPopover(_ sender: Any?)
     @objc optional func cycleWindowsForward(_ sender: Any?)
     @objc optional func cycleWindowsBackward(_ sender: Any?)
     @objc optional func duplicateTab(_ sender: Any?)
@@ -274,5 +296,18 @@ final class HistoryMenuDelegate: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let session = NSApp.delegate as? BrowserSession else { return }
         BrowserMenu.updateRecentHistory(in: menu, entries: session.history.recentEntries(BrowserMenu.recentHistoryLimit))
+    }
+}
+
+
+@MainActor
+final class SafariExtensionsMenuDelegate: NSObject, NSMenuDelegate {
+    static let shared = SafariExtensionsMenuDelegate()
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let session = NSApp.delegate as? BrowserSession else { return }
+        let records = (try? session.workspace.extensionRecords()) ?? []
+        let available = SafariExtensionCatalog.installed().filter { !session.workspace.isInstalled($0, among: records) }
+        BrowserMenu.updateSafariExtensions(in: menu, available: available)
     }
 }

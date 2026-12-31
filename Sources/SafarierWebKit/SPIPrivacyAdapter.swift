@@ -549,6 +549,8 @@ public struct SPIPrivacyAdapter: PrivacyProtectionAdapter {
         for (index, key) in symbols.webGPUFeatureKeys.enumerated() {
             let label = "featureSwitch[\(index)]"
             guard let item = all.first(where: { featureKey($0) == key }) else {
+                // The first key is WebGPU itself. The others extend it, and engines before macOS 15.4 do not have them.
+                if index > 0 { continue }
                 return fallback(feature, .missingSelector(L10n.text("特性列表里没有 %@", label)))
             }
             if case .failure(let failure) = SPIRuntimeBridge.setBool(true, symbols.featureSetter, with: item, on: preferences) {

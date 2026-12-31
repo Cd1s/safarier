@@ -79,6 +79,12 @@ struct ProfileEditorValues: Equatable {
         groupID = original?.groupID ?? defaultGroupID
     }
 
+    /// 切到代理时自动选上的「跟随代理」，切回直连时恢复默认的跟随系统。
+    mutating func resetFollowProxyRegion() {
+        if languageSource == .proxy { languageSource = .system }
+        if timeZoneSource == .proxy { timeZoneSource = .system }
+    }
+
     func profile(original: Profile?) throws -> Profile {
         let tabs = try startupTabs.enumerated().map { try $0.element.validatedTab(at: $0.offset) }
 

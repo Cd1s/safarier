@@ -2,11 +2,13 @@
 
 ## 1. 版本来源
 
-- 分支 `merge-upstream-v173`，基于 main（`4b43288`，v1.5.28 发布线），共 4 个提交：
+- 分支 `merge-upstream-v173`，基于 main（`4b43288`，v1.5.28 发布线），共 6 个提交：
   - `7a08a2c` merge: 合并上游 v1.7.3（策略 A：fork 优先，保留自有实现与中文线）
   - `cf8af60` merge: 策略 A 冲突落地修复（双匹配器共存、Browser 接线、本地化表重构、查重补漏）
   - `a7a62dc` build: build-app.sh 显式钉住 platform_version（本机工具链修复，CI 取值不变）
   - `651e5c3` merge: 接回上游油猴脚本安装器（链接导航安装、菜单入口、导航响应钩子）
+  - `17410d5` docs: 本验收方案
+  - `d8af397` merge: 本地化表补全安装器与提示键（1886 条）；BrowserFixes 措辞断言随 fork Session 优先
 - 上游 = `Cd1s/safarier` main @ v1.7.3（tag `4436b4e`）；fork 版本线 = v1.5.28。
 - 合并策略 A（fork 优先）：冲突处保留 fork 实现；上游新增能力移植接入——
   WebKit 用户脚本注入栈（与 fork 原生宿主栈双匹配器共存）、`stoppedLoad` 页面信任修复（v1.7.2）、
@@ -46,7 +48,8 @@ cp -R dist/Safarier.app /Applications/   # 替换旧的 1.5.26-beta.1（可选�
 ### A. 构建与打包
 
 - [ ] **A1** 单元测试：`swift test`。预期：`SafarierCoreTests` 381/381 全绿；仅有的失败 =
-  `NodeLatencyBatchTests` ×4 与 AppTests `testToolbarZeroState…` 的 signal 6 崩溃（均为 main 基线同款存量，见 §4）。
+  `NodeLatencyBatchTests` ×4（存量，见 §4）。AppTests `testToolbarZeroState…` 的 signal 6 崩溃
+  为顺序相关的存量问题：全量跑时 main 基线必现、合并分支某轮未复现，单跑恒过——不必当作合并回归。
 - [ ] **A2** `build-app.sh` 成功，产出 `dist/Safarier.app`（版本 1.5.28、Universal）。
 - [ ] **A3** `codesign --verify --deep --strict dist/Safarier.app` 通过。
 - [ ] **A4** `lipo -archs`：主二进制、`Contents/Helpers/sing-box`、`Contents/Helpers/mieru` 均为 `x86_64 arm64`。
@@ -98,7 +101,7 @@ cp -R dist/Safarier.app /Applications/   # 替换旧的 1.5.26-beta.1（可选�
 ## 4. 已知存量问题（非合并引入，main 基线复现）
 
 1. `NodeLatencyBatchTests` ×4（batch-state fixture 相关）——main worktree 基线同样失败。
-2. AppTests `testToolbarZeroStateDynamicMultipleExtensionsAndInspectableSync` 全量跑时 signal 6 崩溃——main 基线同款；单跑通过。
+2. AppTests `testToolbarZeroStateDynamicMultipleExtensionsAndInspectableSync` 全量跑时偶发 signal 6 崩溃——main 基线同款（基线必现，合并分支某轮全量未复现）；单跑恒过。
 3. `userscripts.json` 需按 `{version, records}` 包装格式读写（管理器/CLI 自洽；手工裸数组会解码失败）。
 
 ## 5. 后续决策点（不阻塞验收）

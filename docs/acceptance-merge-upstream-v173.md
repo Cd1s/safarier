@@ -2,13 +2,16 @@
 
 ## 1. 版本来源
 
-- 分支 `merge-upstream-v173`，基于 main（`4b43288`，v1.5.28 发布线），共 6 个提交：
+- 分支 `merge-upstream-v173`，基于 main（`4b43288`，v1.5.28 发布线），共 8 个提交：
   - `7a08a2c` merge: 合并上游 v1.7.3（策略 A：fork 优先，保留自有实现与中文线）
   - `cf8af60` merge: 策略 A 冲突落地修复（双匹配器共存、Browser 接线、本地化表重构、查重补漏）
   - `a7a62dc` build: build-app.sh 显式钉住 platform_version（本机工具链修复，CI 取值不变）
   - `651e5c3` merge: 接回上游油猴脚本安装器（链接导航安装、菜单入口、导航响应钩子）
   - `17410d5` docs: 本验收方案
   - `d8af397` merge: 本地化表补全安装器与提示键（1886 条）；BrowserFixes 措辞断言随 fork Session 优先
+  - `6ad2009` docs: 验收方案同步最终提交清单与测试预期
+  - `40fa6a7` merge: 接回上游 script CLI（list/add/enable/disable/remove/logs 与 ext logs），
+    打通 WebKit 记录库的命令行路径与 usage 文案（e2e 冒烟依赖 `script add`，见 §3 H）
 - 上游 = `Cd1s/safarier` main @ v1.7.3（tag `4436b4e`）；fork 版本线 = v1.5.28。
 - 合并策略 A（fork 优先）：冲突处保留 fork 实现；上游新增能力移植接入——
   WebKit 用户脚本注入栈（与 fork 原生宿主栈双匹配器共存）、`stoppedLoad` 页面信任修复（v1.7.2）、
@@ -29,6 +32,10 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer scripts/dev.sh
 
 # 发布应用包 → dist/Safarier.app
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer SAFARIER_ARCH=universal scripts/build-app.sh
+
+# E2E 打包与冒烟（与 CI 同法，见 §3 H）
+ditto -c -k --sequesterRsrc --keepParent dist/Safarier.app Safarier.zip
+python3 scripts/smoke-test-package.py Safarier.zip
 
 # 安装与启动
 open dist/Safarier.app            # 或直接运行
@@ -97,6 +104,22 @@ cp -R dist/Safarier.app /Applications/   # 替换旧的 1.5.26-beta.1（可选�
 - [ ] **G2** 快速切换环境 ⌥⌘K 与拼音搜索正常。
 - [ ] **G3** 本地网络拦截、WebRTC 关闭、机型模拟等能力的 probe 状态与合并前一致。
 - [ ] **G4** 卸掉 D/E 临时装的脚本与扩展后，环境复跑正常（title 复原、能力位回 `notRequested`）。
+
+### H. E2E（打包 app 冒烟，上游带来的整包验收）
+
+`scripts/smoke-test-package.py` 解压 `Safarier.zip` 后对真实 app 逐步冒烟：签名/架构/多语言校验、
+`probe`（默认与全能力）、代理与 sing-box 代理链、双环境并发（油猴脚本注入 + 权限页 location/speech 回报）、
+代理宕机失败路径、管理器存活。`script add` 依赖 `40fa6a7` 接回的 script CLI。
+
+- [ ] **H1** `python3 scripts/smoke-test-package.py Safarier.zip` 以 `== passed` 结束。
+      本机非 CI 时会跳过两步（属预期）：`direct.safarier.test` 不在 `/etc/hosts` 时跳过
+      「无代理 http 页 + 订阅」；「系统代理」一步会改本机网络设置，仅 CI 跑。
+      如需补全前者：`echo '127.0.0.1 direct.safarier.test' | sudo tee -a /etc/hosts` 后重跑。
+- [ ] **H2** （证据，2026-12-31 本机）第 1 轮：双环境步骤 location 断言 15 秒窗口内无回报而失败
+      （geolocation 权限回调与页面 8 秒超时竞态，窗口可见性相关）；第 2 轮全绿
+      `/answer/location/error%201` + `/answer/speech/error%20service-not-allowed`，`== passed`。
+      定向复现（单环境权限页）两次分别 3.2 秒得 `error 1`、34 秒得 `silent`，确认该步为时序 flaky 而非回归。
+      上游 CI 同脚本同 OS 系（macos-15/26/xcode-27，daily run 52870867312）全绿。
 
 ## 4. 已知存量问题（非合并引入，main 基线复现）
 

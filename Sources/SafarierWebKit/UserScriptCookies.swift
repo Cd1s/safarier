@@ -40,7 +40,7 @@ struct UserScriptCookies {
         guard let host = url.host?.lowercased(), covers(cookie.domain, host) else { return false }
         let domain = cookie.domain.lowercased().drop { $0 == "." }
         // A cookie for `com` or `co.uk` would be sent to every site below it.
-        if cookie.domain.hasPrefix("."), domain != host, UserScriptMatcher.isPublicSuffix(String(domain)) { return false }
+        if cookie.domain.hasPrefix("."), domain != host, UserScriptPageMatcher.isPublicSuffix(String(domain)) { return false }
         let isSecureOrigin = url.scheme?.lowercased() == "https"
         if cookie.isSecure, !isSecureOrigin { return false }
         if cookie.name.hasPrefix("__Secure-"), !cookie.isSecure { return false }

@@ -70,6 +70,13 @@ public enum LocalNetworkGuard {
         }
     }
 
+    /// The same rule for a bare host name or IP address, as `UserScriptHost.canonical` writes it.
+    public static func isLocal(host: String) -> Bool {
+        // An address the system reports may name its interface (`fe80::1%en0`).
+        let name = host.prefix { $0 != "%" }
+        return URL(string: name.contains(":") ? "http://[\(name)]/" : "http://\(name)/").map { isLocal($0) } ?? true
+    }
+
     /// 从这里发起的导航可以去本地地址：本身就在本地地址上的网页，或本地文件。
     public static func isTrustedSource(_ url: URL) -> Bool {
         url.isFileURL || isLocal(url)

@@ -1708,7 +1708,7 @@ private extension SafarierExtensionRecord {
     func withProfile(_ profileID: UUID, consent: ExtensionPermissionSummary) -> SafarierExtensionRecord {
         var copy = self
         copy.enabledProfileIDs.insert(profileID)
-        copy.consents[profileID.uuidString] = consent.fingerprint
+        copy.profileConsents[profileID.uuidString] = consent.fingerprint
         return copy
     }
 }

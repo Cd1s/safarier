@@ -524,6 +524,21 @@ public extension SafarierWorkspace {
         }
     }
 
+    /// 本机 App 里的这个 Safari 扩展是否已经安装过（同名同版本，和安装时的查重规则一致）。
+    func isInstalled(_ item: InstalledSafariExtension, among records: [SafarierExtensionRecord]) -> Bool {
+        records.contains { isSameExtension($0, as: item.name, rawName: item.rawName, version: item.version) }
+    }
+
+    /// 早期版本把 `__MSG_x__` 原样记成名称：遇到这样的记录，按它副本里的 manifest 解析出名称再比，
+    /// 避免把同一个扩展再装一份。
+    private func isSameExtension(_ record: SafarierExtensionRecord, as name: String, rawName: String, version: String) -> Bool {
+        guard record.version == version else { return false }
+        if record.name == name { return true }
+        guard rawName != name, record.name == rawName else { return false }
+        let copy = extensionResourceDirectory(for: record)
+        return (try? ExtensionManifestInfo(resourceRoot: copy).name) == name
+    }
+
     /// 按「精确 UUID → 精确名 → 大小写不敏感名」查找扩展记录，区分精确命中、多条重名歧义与未找到。
     func lookupExtension(matching query: String) throws -> ExtensionLookupResult {
         Self.lookupExtension(matching: query, in: try extensionRecords())
@@ -580,7 +595,7 @@ public extension SafarierWorkspace {
         let normalizedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedName.isEmpty else { return nil }
         return records.first { record in
-            let existingID = normalizedLogicalID(record.logicalID)
+            let existingID = Self.normalizedLogicalID(record.logicalID)
             if candidateID != nil && existingID != nil {
                 return false
             }
@@ -641,10 +656,11 @@ public extension SafarierWorkspace {
             var records = try store.load()
             let fm = FileManager.default
 
-            if let existingIndex = try Self.findMatchingRecordIndex(
+            if let existingIndex = try findMatchingRecordIndex(
                 in: records,
                 logicalID: candidateLogicalID,
-                name: manifest.name
+                name: manifest.name,
+                rawName: manifest.rawName
             ) {
                 let existing = records[existingIndex]
                 let versionOrder = ExtensionVersion.compare(manifest.version, existing.version)
@@ -1723,27 +1739,41 @@ extension SafarierWorkspace {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func findMatchingRecordIndex(
+    private func findMatchingRecordIndex(
         in records: [SafarierExtensionRecord],
         logicalID: String?,
-        name: String
+        name: String,
+        rawName: String
     ) throws -> Int? {
         if let logicalID,
            let matchedByID = records.firstIndex(where: {
-               guard let existingID = normalizedLogicalID($0.logicalID) else { return false }
+               guard let existingID = Self.normalizedLogicalID($0.logicalID) else { return false }
                return existingID == logicalID
            }) {
             return matchedByID
         }
         let normalizedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedRawName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         // 仅当待导入项或已有记录至少有一方缺少 logicalID 时才回退按名称匹配，避免互异 logicalID 的两款同名扩展互相覆盖。
+        // 早期版本把 `__MSG_x__` 占位原样记成名称：记录名等于待导入项的原始名时，再按记录副本的 manifest 解析出真名比对，
+        // 避免把同样写着占位的另一款扩展误判成同一个。
         let nameMatches = records.indices.filter { index in
             let record = records[index]
-            let existingID = normalizedLogicalID(record.logicalID)
+            let existingID = Self.normalizedLogicalID(record.logicalID)
             if logicalID != nil && existingID != nil {
                 return false
             }
-            return record.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let recordName = record.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if recordName.caseInsensitiveCompare(normalizedName) == .orderedSame {
+                return true
+            }
+            guard !normalizedRawName.isEmpty, normalizedRawName != normalizedName,
+                  recordName.caseInsensitiveCompare(normalizedRawName) == .orderedSame else {
+                return false
+            }
+            let copy = extensionResourceDirectory(for: record)
+            return (try? ExtensionManifestInfo(resourceRoot: copy).name)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
                 .caseInsensitiveCompare(normalizedName) == .orderedSame
         }
         if nameMatches.count > 1 {

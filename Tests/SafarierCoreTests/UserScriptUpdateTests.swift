@@ -36,11 +36,13 @@ final class UserScriptUpdateTests: XCTestCase {
         let data = Data("hello".utf8)
         let sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         let address = "https://cdn.example/lib.js"
+        // fork 的校验和语义：多算法声明要求全部匹配（AND），弱算法写错也拒绝，不取尾随者。
         for right in [
             "", "#", "#section", "#sha256=\(sha256)", "#sha256=\(sha256.uppercased())", "#sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=",
-            "#sha256=LPJNul-wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ", "#md5=5d41402abc4b2a76b9719d911017c592", "#md5=0000,sha256=\(sha256)", "#md5=0000;sha256=\(sha256)",
+            "#sha256=LPJNul-wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ", "#md5=5d41402abc4b2a76b9719d911017c592",
         ] { XCTAssertTrue(UserScriptIntegrity.accepts(data, for: address + right), right) }
-        for wrong in ["#sha256=", "#sha256=\(sha256.dropLast())", "#sha256=00", "#md5=0000", "#sha256=\(sha256),md5=0000"] {
+        for wrong in ["#sha256=", "#sha256=\(sha256.dropLast())", "#sha256=00", "#md5=0000", "#sha256=\(sha256),md5=0000",
+                      "#md5=0000,sha256=\(sha256)", "#md5=0000;sha256=\(sha256)"] {
             XCTAssertFalse(UserScriptIntegrity.accepts(data, for: address + wrong), wrong)
         }
     }

@@ -12,39 +12,6 @@ public struct UserScriptResource: Codable, Equatable, Sendable {
     }
 }
 
-/// The checksum after `#` in a `@require` or `@resource` address: `#sha256=…`, `#md5=…,sha256-…`, in hex or Base64.
-public enum UserScriptIntegrity {
-    /// `true` when `address` states no checksum this Mac can compute, or the last one it states is right. Tampermonkey
-    /// uses the last supported one as well.
-    public static func accepts(_ data: Data, for address: String) -> Bool {
-        guard let hash = address.firstIndex(of: "#") else { return true }
-        var stated: (algorithm: String, value: String)?
-        for entry in address[address.index(after: hash)...].split(whereSeparator: { $0 == "," || $0 == ";" }) {
-            guard let separator = entry.firstIndex(where: { $0 == "=" || $0 == "-" }) else { continue }
-            let algorithm = entry[..<separator].trimmingCharacters(in: .whitespaces).lowercased()
-            guard ["md5", "sha1", "sha256", "sha384", "sha512"].contains(algorithm) else { continue }
-            stated = (algorithm, entry[entry.index(after: separator)...].trimmingCharacters(in: .whitespaces))
-        }
-        guard let stated else { return true }
-        let digest = self.digest(data, stated.algorithm)
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        if stated.value.lowercased() == hex { return true }
-        let base64 = stated.value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        let padded = base64.padding(toLength: (base64.count + 3) / 4 * 4, withPad: "=", startingAt: 0)
-        return Data(base64Encoded: padded) == digest
-    }
-
-    private static func digest(_ data: Data, _ algorithm: String) -> Data {
-        switch algorithm {
-        case "md5": return Data(Insecure.MD5.hash(data: data))
-        case "sha1": return Data(Insecure.SHA1.hash(data: data))
-        case "sha384": return Data(SHA384.hash(data: data))
-        case "sha512": return Data(SHA512.hash(data: data))
-        default: return Data(SHA256.hash(data: data))
-        }
-    }
-}
-
 /// Downloaded `@require` and `@resource` files, shared by all environments: the content does not depend on who fetched
 /// it. The address with its checksum is the key, so a changed line in the header is a new file.
 public struct UserScriptResourceCache: Sendable {

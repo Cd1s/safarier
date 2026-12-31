@@ -438,6 +438,17 @@ public enum UpdateChecker {
         return try await session.data(for: request)
     }
 
+    /// 临时会话，重定向只跟到 GitHub 自己的 https 地址（附件会转到 `*.githubusercontent.com`）。
+    public static func makeSession(configuration: URLSessionConfiguration = .ephemeral) -> URLSession {
+        URLSession(configuration: configuration, delegate: UpdateRedirectPolicy(), delegateQueue: nil)
+    }
+
+    static func isGitHubURL(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", url.user == nil, url.port == nil || url.port == 443,
+              let host = url.host?.lowercased() else { return false }
+        return host == "github.com" || host == "api.github.com" || host.hasSuffix(".githubusercontent.com")
+    }
+
     private static let repositoryPathPrefix = "/\(repositorySlug.lowercased())/"
 
     private static func isReleaseDownloadURL(_ url: URL) -> Bool {

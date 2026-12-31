@@ -39,6 +39,7 @@ public struct WebViewConfigurationFactory {
         public init(
             configuration: WKWebViewConfiguration,
             extensionRuntime: (any WebExtensionRuntimeProtocol)?,
+            userScriptRuntime: UserScriptRuntime? = nil,
             report: PrivacyCapabilityReport,
             preparePopup: @escaping @MainActor (WKWebViewConfiguration) -> PrivacyCapabilityReport,
             prepareNavigationPreferences: @escaping @MainActor (WKWebpagePreferences) -> Void,
@@ -46,6 +47,7 @@ public struct WebViewConfigurationFactory {
         ) {
             self.configuration = configuration
             self.extensionRuntime = extensionRuntime
+            self.userScriptRuntime = userScriptRuntime
             self.report = report
             self.preparePopup = preparePopup
             self.prepareNavigationPreferences = prepareNavigationPreferences
@@ -178,8 +180,8 @@ public struct WebViewConfigurationFactory {
                 profile: profile,
                 workspace: extensionWorkspace,
                 to: configuration,
-                proxy: resolvedProxy,
-                proxyPassword: resolvedProxyPassword
+                proxy: effectiveOutboundProxy?.proxy,
+                proxyPassword: effectiveOutboundProxy?.password
             )
         } else {
             userScriptMount = (nil, .notRequested)
@@ -272,6 +274,7 @@ public struct WebViewConfigurationFactory {
         return Output(
             configuration: configuration,
             extensionRuntime: extensionMount.runtime,
+            userScriptRuntime: userScriptMount.runtime,
             report: report,
             preparePopup: { popup in
                 popup.preferences.isElementFullscreenEnabled = true

@@ -35,6 +35,8 @@ public struct WebExtensionCompatibilityReport: Codable, Equatable, Sendable {
 /// 权限与能力静态兼容性体检、`nativeMessaging` 权限检测以及安全最佳图标选取。
 public struct WebExtensionManifest: Equatable, Sendable {
     public let name: String
+    /// manifest 里写的原始名称（可能是 `__MSG_x__` 占位）；早期版本把占位记成名称，查重时要认得出来。
+    public let rawName: String
     public let version: String
     public let manifestVersion: Double
     public let description: String
@@ -49,6 +51,7 @@ public struct WebExtensionManifest: Equatable, Sendable {
 
     public init(
         name: String,
+        rawName: String = "",
         version: String,
         manifestVersion: Double,
         description: String = "",
@@ -61,6 +64,7 @@ public struct WebExtensionManifest: Equatable, Sendable {
         compatibility: WebExtensionCompatibilityReport? = nil
     ) {
         self.name = name
+        self.rawName = rawName
         self.version = version
         self.manifestVersion = manifestVersion
         self.description = description
@@ -190,6 +194,7 @@ public struct WebExtensionManifest: Equatable, Sendable {
 
         return WebExtensionManifest(
             name: resolvedName,
+            rawName: trimmedRawName,
             version: version,
             manifestVersion: manifestVersion,
             description: resolvedDescription,

@@ -57,13 +57,14 @@ final class SafariExtensionCatalogTests: XCTestCase {
                                         messages: ["en": #"{"other":{"message":"Other"}}"#])
         XCTAssertEqual(try workspace.importExtension(from: missing).name, "__MSG_absent__")
 
-        // default_locale 不能跳出 `_locales`。
+        // default_locale 不能跳出 `_locales`：fork 的 manifest 加载器只认 `_locales` 直接子目录，
+        // "../../outside" 被忽略后回退到合法的 "en" 候选，占位按 `_locales/en` 解析。
         let outside = root.appendingPathComponent("sources/outside", isDirectory: true)   // escaping/_locales/../../outside
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data(#"{"leak":{"message":"Leaked"}}"#.utf8).write(to: outside.appendingPathComponent("messages.json"))
         let escaping = try makeExtension("escaping", manifest: #"{"manifest_version":3,"name":"__MSG_leak__","version":"1","default_locale":"../../outside"}"#,
                                          messages: ["en": #"{"leak":{"message":"Local"}}"#])
-        XCTAssertEqual(try workspace.importExtension(from: escaping).name, "__MSG_leak__")
+        XCTAssertEqual(try workspace.importExtension(from: escaping).name, "Local")
     }
 
     func testInstalledMatchesNameAndVersion() throws {
@@ -90,9 +91,10 @@ final class SafariExtensionCatalogTests: XCTestCase {
         let profileID = UUID()
         try workspace.enableExtension(imported.id, for: profileID, consentedTo: try workspace.extensionPermissions(for: imported))
         // 改回早期版本记下的名称。
-        var legacy = try workspace.extensionRecord(matching: imported.id.uuidString)
-        legacy = SafarierExtensionRecord(id: legacy.id, name: "__MSG_extName__", version: legacy.version, manifestVersion: legacy.manifestVersion,
-                                         enabledProfileIDs: legacy.enabledProfileIDs, consents: legacy.consents)
+        let original = try XCTUnwrap(workspace.extensionRecord(matching: imported.id.uuidString))
+        var legacy = SafarierExtensionRecord(id: original.id, name: "__MSG_extName__", version: original.version, manifestVersion: original.manifestVersion,
+                                             enabledProfileIDs: original.enabledProfileIDs, profileConsents: original.profileConsents,
+                                             logicalID: original.logicalID, revision: original.revision)
         try JSONDocumentStore<SafarierExtensionRecord>(fileURL: workspace.extensionsStoreURL).save([legacy])
 
         let records = try workspace.extensionRecords()

@@ -3,17 +3,6 @@ import WebKit
 import SafarierCore
 import SafarierWebKit
 
-private final class ManagedAtomicFlag: @unchecked Sendable {
-    private var value = false
-    private let lock = NSLock()
-    func take() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        if value { return false }
-        value = true
-        return true
-    }
-}
-
 /// 一个 Runner 进程 = 一个环境的浏览会话。所有窗口和标签共用同一个 WKWebViewConfiguration：
 /// 同一个网站数据存储、同一个代理（或 sing-box）、同样的原生引擎接口设置和机型模拟。
 @MainActor
@@ -27,6 +16,10 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 当前环境生效的出口代理与凭据，供扩展原生消息等非 WebView 链路严格复用同一代理。
     let effectiveOutboundProxy: WebViewConfigurationFactory.Output.EffectiveOutboundProxy?
     let extensionRuntime: (any WebExtensionRuntimeProtocol)?
+    /// 注入网页的用户脚本运行时（`UserScriptSupport.attach` 挂载；环境没启用脚本时为 nil）。
+    let userScriptRuntime: UserScriptRuntime?
+    /// 当前会话脚本热重载代数：用来判断已打开的页面是否在最近一次热重载之后才提交导航。
+    private(set) var userScriptReloadGeneration: UInt64 = 0
     var extensionBridgeStorage: AnyObject?
     @available(macOS 15.4, *)
     var extensionBridge: BrowserExtensionBridge? { extensionBridgeStorage as? BrowserExtensionBridge }
@@ -164,7 +157,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
             profile.timeZoneIdentifier.map { L10n.text("时区：") + $0 },
         ].compactMap { $0 }
         if !region.isEmpty {
-            let source = profile.followProxyLanguages || profile.followProxyTimeZone ? L10n.text("（跟随出口 IP）") : ""
+            let source = profile.followProxyLanguages || profile.followProxyTimeZone ? L10n.text("（跟随代理出口）") : ""
             details.append(region.joined(separator: " · ") + source)
         }
         self.startPageDetails = details
@@ -177,7 +170,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
         self.userScriptRuntime?.onOpenTab = { [weak self] url, active, source in
             guard let self else { return }
-            // A userscript acts for the page it runs in, not for the user.
+            // 油猴脚本替它所在的页面行事，不替用户行事。
             self.openTab(in: self.frontmostController, url: url, background: !active, initiator: .content(source: source))
         }
         self.userScriptRuntime?.onConnectRequest = { [weak self] request, answer in
@@ -186,94 +179,17 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         }
         self.userScriptRuntime?.onScriptsChanged = { [weak self] in
             guard let self else { return }
-            // Open pages were loaded without the script that is ready now.
+            // 已打开的页面载入时用的不是现在这份脚本，记下代数供页面判断。
             self.userScriptReloadGeneration &+= 1
-            self.refreshOpenUserScriptsPopovers()
-        }
-        self.userScriptRuntime?.onRefusal = { [weak self] in self?.refreshOpenUserScriptsPopovers() }
-        if #available(macOS 15.4, *), let runtime = self.extensionRuntime as? WebExtensionRuntime {
-            self.extensionHooks = WebExtensionBridge(session: self, runtime: runtime)
-        }
-        startObservingProfilesSync()
-    }
-
-    deinit {
-        if let profilesSyncObserver {
-            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
         }
     }
 
-    func startObservingProfilesSync() {
-        stopObservingProfilesSync()
-        profilesSyncObserver = DistributedNotificationCenter.default().addObserver(
-            forName: ProfilesSyncNotification.notificationName,
-            object: ProfilesSyncNotification.workspaceScope(for: workspace.root),
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.scheduleExtensionSyncFromDisk()
-            }
-        }
-    }
-
-    func stopObservingProfilesSync() {
-        if let profilesSyncObserver {
-            DistributedNotificationCenter.default().removeObserver(profilesSyncObserver)
-            self.profilesSyncObserver = nil
-        }
-    }
-
-    private func scheduleExtensionSyncFromDisk() {
-        let previous = scheduledExtensionSyncTask
-        scheduledExtensionSyncTask = Task { @MainActor [weak self] in
-            await previous?.value
-            guard let self else { return }
-            do {
-                _ = try await self.syncExtensionsFromDisk()
-            } catch {
-                self.refreshOpenUserScriptsPopovers()
-            }
-        }
-    }
-
-    /// 从磁盘重新读取当前 profile 启用扩展列表并真实同步运行中的扩展上下文（含卸载已禁用扩展与重载无痕权限变更），
-    /// 同步完成后再刷新打开的面板 UI。
-    @discardableResult
-    func syncExtensionsFromDisk(forceReload: Bool = false) async throws -> WebExtensionSyncReport? {
-        while let pending = activeExtensionSyncTask {
-            _ = await pending.value
-        }
-        guard let runtime = extensionRuntime else {
-            refreshOpenUserScriptsPopovers()
-            return nil
-        }
-        let targetRecords = try workspace.enabledExtensions(for: profile.id)
-        let task = Task { @MainActor in
-            await runtime.syncExtensions(targetRecords, forceReload: forceReload)
-        }
-        activeExtensionSyncTask = task
-        let syncReport = await task.value
-        if activeExtensionSyncTask == task {
-            activeExtensionSyncTask = nil
-        }
-        refreshOpenUserScriptsPopovers()
-        return syncReport
-    }
-
+    /// 热重载当前环境启用的用户脚本，返回新载入的记录；代数加一，供已打开的页面判断是否需要重新提交导航。
     @discardableResult
     func reloadUserScripts() -> [SafarierUserScriptRecord] {
         let loaded = userScriptRuntime?.reload() ?? []
         userScriptReloadGeneration &+= 1
-        refreshOpenUserScriptsPopovers()
         return loaded
-    }
-
-    /// Runs after scripts or extensions changed: the toolbar button and the open panels show the new state.
-    func refreshOpenUserScriptsPopovers() {
-        for controller in controllers {
-            controller.updateExtensionsButton()
-            controller.refreshUserScriptsPopoverIfShown()
-        }
     }
 
     deinit {
@@ -283,14 +199,6 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     }
 
     // MARK: - 窗口与标签
-
-    /// 谁让标签打开网址。本地网络拦截只信任浏览器自己的操作。
-    enum NavigationInitiator {
-        /// 用户在浏览器里的操作：地址栏、历史、启动页签、Agent。
-        case browser
-        /// 网页（⌘点按、中键点按链接开新标签）、油猴脚本或扩展；`source` 是发起它的网页地址，扩展为 nil。
-        case content(source: URL?)
-    }
 
     @discardableResult
     func startAgentBridge() throws -> AgentBridgeServer {
@@ -582,13 +490,6 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         webView.isInspectable = inspectable
         WebViewSPI.setDeveloperExtrasEnabled(inspectable, on: webView.configuration.preferences)
         return webView
-    }
-
-    @discardableResult
-    func applyDeviceSimulation(to webView: WKWebView) -> Bool {
-        guard let deviceSimulation else { return false }
-        _ = deviceSimulation.apply(to: webView)
-        return true
     }
 
     /// 4 参数导航决策回调放行前调用，见 `WebViewConfigurationFactory.Output.prepareNavigationPreferences`。
@@ -1291,6 +1192,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         shutdownExtensionConsentPresenterIfLoaded()
         if #available(macOS 15.4, *) { extensionBridge?.shutdown() }
         if !destroyedDisposableProfile { history.flush() }
+        userScriptRuntime?.stop()
         stopAgentBridge()
         RunnerMain.stopSingbox()
     }

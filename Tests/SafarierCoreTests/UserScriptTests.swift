@@ -29,11 +29,11 @@ final class UserScriptTests: XCTestCase {
         XCTAssertEqual(meta.grants, ["GM_getValue", "GM_setValue", "GM_addStyle"])
         XCTAssertTrue(meta.noFrames)
 
-        XCTAssertTrue(UserScriptMatcher.matches(url: URL(string: "https://sub.example.com/page?a=1")!, metadata: meta))
-        XCTAssertTrue(UserScriptMatcher.matches(url: URL(string: "https://example.com/")!, metadata: meta))
-        XCTAssertTrue(UserScriptMatcher.matches(url: URL(string: "http://localhost:8080/test")!, metadata: meta))
-        XCTAssertFalse(UserScriptMatcher.matches(url: URL(string: "https://secret.example.com/admin")!, metadata: meta))
-        XCTAssertFalse(UserScriptMatcher.matches(url: URL(string: "https://other.org/")!, metadata: meta))
+        XCTAssertTrue(UserScriptPageMatcher.matches(url: URL(string: "https://sub.example.com/page?a=1")!, metadata: meta))
+        XCTAssertTrue(UserScriptPageMatcher.matches(url: URL(string: "https://example.com/")!, metadata: meta))
+        XCTAssertTrue(UserScriptPageMatcher.matches(url: URL(string: "http://localhost:8080/test")!, metadata: meta))
+        XCTAssertFalse(UserScriptPageMatcher.matches(url: URL(string: "https://secret.example.com/admin")!, metadata: meta))
+        XCTAssertFalse(UserScriptPageMatcher.matches(url: URL(string: "https://other.org/")!, metadata: meta))
     }
 
     func testWorkspaceImportEnableGlobalAndRemoveUserScript() throws {

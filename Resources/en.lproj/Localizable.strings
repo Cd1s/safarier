@@ -1,8 +1,3 @@
-/* Safarier 界面英文文案。
-   键是源码里的中文原文：SwiftUI 的 Text/Button/Label/Section 等按字面量自动查表，
-   普通 String 和带插值的文案走 L10n.text（键里的插值写成 %@ / %lld / %lf）。
-   查不到的键显示中文原文。 */
-
 " 副本 %lld" = " copy %lld";
 " 副本" = " copy";
 "%@ pt（Retina %lld×%lld px）" = "%@ pt (Retina %lld×%lld px)";
@@ -582,7 +577,7 @@
 "用户名" = "Username";
 "用户名和密码认证" = "Username and Password Authentication";
 "用户名：%@ · 密码保存在钥匙串" = "Username: %@ · Password stored in Keychain";
-"用法：\n  safarier profile list\n  safarier profile create --name NAME [--mode persistent|ephemeral] [--lang proxy|timezone|en-US,en] [--tz proxy|system|America/Los_Angeles] [--url https://example.com] [--proxy PROXY_ID | --sub SUBSCRIPTION_ID --node NODE_NAME | --bypass-system-proxy [--local-interface auto|IFACE_OR_ID]] [--device MODEL] [--notes TEXT] [--spi default|none|all|afp,tz,webrtc,safari,webgpu,fontlist]\n  safarier profile update PROFILE_ID [--name NAME] [--lang proxy|timezone|en-US,en] [--tz proxy|system|ZONE] [--url URL|none] [--proxy PROXY_ID|none | --sub SUBSCRIPTION_ID --node NODE_NAME | --node none | --bypass-system-proxy | --no-bypass-system-proxy] [--local-interface auto|none|IFACE_OR_ID] [--device MODEL|none] [--notes TEXT] [--spi default|none|all|afp,tz,webrtc,safari,webgpu,fontlist]\n  safarier profile clone PROFILE_ID [--name NAME]\n  safarier profile delete PROFILE_ID [--purge-data]\n  safarier proxy list\n  safarier proxy add --name NAME --kind socks5|httpConnect --host HOST --port PORT [--username USER] [--password-stdin] [--upstream-proxy ID | --upstream-sub ID --upstream-node NAME | --upstream-json-file PATH]\n  safarier proxy update PROXY_ID [--upstream-proxy ID|none | --upstream-sub ID --upstream-node NAME | --upstream-json-file PATH]\n  safarier proxy delete PROXY_ID\n  safarier sub add --name NAME --url URL|节点链接|-\n  safarier sub list\n  safarier sub update [SUBSCRIPTION_ID]\n  safarier sub nodes SUBSCRIPTION_ID\n  safarier device list\n  safarier ext list [--profile PROFILE_ID]\n  safarier ext add PATH [--global | --profile PROFILE_ID] [--force]\n  safarier ext info NAME_OR_ID\n  safarier ext enable NAME_OR_ID (--global | --profile PROFILE_ID)\n  safarier ext disable NAME_OR_ID (--global | --profile PROFILE_ID)\n  safarier ext remove NAME_OR_ID\n  safarier ext userscripts list [--profile PROFILE_ID]\n  safarier ext userscripts mode inherit|allowlist --profile PROFILE_ID\n  safarier ext userscripts enable|disable FILENAME [--profile PROFILE_ID]\n  safarier launch PROFILE_ID [--url URL] [--spi LIST] [--background]\n  safarier probe PROFILE_ID [--url URL] [--spi LIST]\n  safarier agent skill | install-skill | spaces\n  safarier agent open PROFILE_ID_OR_NAME [URL] [--background] [--new-tab]\n  safarier agent snapshot PROFILE_ID_OR_NAME [--tab N]\n  safarier agent click PROFILE_ID_OR_NAME REF_OR_SELECTOR [--tab N]\n  safarier agent fill PROFILE_ID_OR_NAME REF_OR_SELECTOR TEXT [--tab N]\n  safarier agent type PROFILE_ID_OR_NAME REF_OR_SELECTOR TEXT [--delay-ms 30] [--tab N]\n  safarier agent click-xy PROFILE_ID_OR_NAME X Y [--hold-ms MS] [--tab N]\n  safarier agent wait PROFILE_ID_OR_NAME SELECTOR_OR_TEXT [--timeout-ms 10000] [--tab N]\n  safarier agent focus PROFILE_ID_OR_NAME [--tab N]\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE [--tab N]\n  safarier agent screenshot PROFILE_ID_OR_NAME OUTPUT_PATH [--tab N]\n  safarier agent tab-list | tab-new | tab-close PROFILE_ID_OR_NAME [--tab N]\n--sub/--node：出站走订阅里的节点（按节点名匹配，名字带空格时加引号）；启动时自动起 sing-box 转成本地 SOCKS5。\n       和 --proxy 二选一：设了一个就清掉另一个。\n--lang/--tz：proxy（或 auto）= 跟随代理，每次启动按代理出口 IP 的国家自动设置；\n       --lang timezone（兼容 system / none）= 按生效时区匹配；--tz system（或 none）= 跟随系统时区。\n       其它值是语言标签（逗号分隔）或时区标识。未自定义语言时优先匹配生效时区，无地区时区时跟随系统。\n--url/--bypass-system-proxy：profile create/update 的 --url 可重复，按顺序替换启动页签列表（--url none 清空，省略保留）；launch --url 只覆盖本次启动。\n       --bypass-system-proxy 可在直连模式下强制绕过系统代理与 TUN，与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭。\n       --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。\n--device：模拟机型（见 device list），决定浏览窗口的默认视口尺寸、比例和屏幕色域 / HDR。\n--spi：系统 WebKit 原生隐私能力。afp=高级隐私保护（反指纹），tz=引擎层时区同步，webrtc=关闭 WebRTC，\n       safari=打开 Safari 专有接口（ApplePaySession、PushManager、navigator.mediaDevices），并像 Safari 一样关闭用户安装字体，\n       webgpu=打开 WebGPU（真 Safari 在 macOS 15 上没有，打开后和真 Safari 不一致），\n       fontlist=按环境语言过滤内置与下载的中日韩专用字体（如英文环境隐藏宋体、冬青黑体、苹方），保留通用字体回退。\n       新建环境默认 default（afp,tz,safari,fontlist）；all 是全部六项。launch/probe 上的 --spi 只覆盖这一次运行。\nsub add --url：订阅网址（http / https / file），或直接给节点链接（ss:// ss2022:// vless:// vmess:// trojan:// anytls:// socks://，\n       多条用换行分隔，也可以是 Base64；- 表示从标准输入读）。直接给的链接保存在元数据目录的 subscriptions-inline/ 里，\n       sub update 时重新读它。订阅里 hysteria2 等暂不支持的协议会跳过，其余节点照常导入。\next：全部子命令的 --profile 均支持传入环境 UUID 或名称，且 --global 与 --profile 互斥；\n       ext add 支持目录、.app、.appex、.zip（--force 允许同版本覆盖重装）；ext info 查看元数据与权限摘要；\n       ext userscripts 管理脚本运行模式与按环境/全局启停。\nprofile clone：复制全部设置到新环境（新 ID，不复制 Cookie 等网站数据），默认名字加「副本」。\n前置连接：本机 → 前置代理/节点 → 当前代理 → 网站。仅支持两跳；--upstream-proxy none 清除前置。\n       自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。\n环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。" = "Usage:\n  safarier profile list\n  safarier profile create --name NAME [--mode persistent|ephemeral] [--lang proxy|timezone|en-US,en] [--tz proxy|system|America/Los_Angeles] [--url https://example.com] [--proxy PROXY_ID | --sub SUBSCRIPTION_ID --node NODE_NAME | --bypass-system-proxy [--local-interface auto|IFACE_OR_ID]] [--device MODEL] [--notes TEXT] [--spi default|none|all|afp,tz,webrtc,safari,webgpu,fontlist]\n  safarier profile update PROFILE_ID [--name NAME] [--lang proxy|timezone|en-US,en] [--tz proxy|system|ZONE] [--url URL|none] [--proxy PROXY_ID|none | --sub SUBSCRIPTION_ID --node NODE_NAME | --node none | --bypass-system-proxy | --no-bypass-system-proxy] [--local-interface auto|none|IFACE_OR_ID] [--device MODEL|none] [--notes TEXT] [--spi default|none|all|afp,tz,webrtc,safari,webgpu,fontlist]\n  safarier profile clone PROFILE_ID [--name NAME]\n  safarier profile delete PROFILE_ID [--purge-data]\n  safarier proxy list\n  safarier proxy add --name NAME --kind socks5|httpConnect --host HOST --port PORT [--username USER] [--password-stdin] [--upstream-proxy ID | --upstream-sub ID --upstream-node NAME | --upstream-json-file PATH]\n  safarier proxy update PROXY_ID [--upstream-proxy ID|none | --upstream-sub ID --upstream-node NAME | --upstream-json-file PATH]\n  safarier proxy delete PROXY_ID\n  safarier sub add --name NAME --url URL|NODE_LINK|-\n  safarier sub list\n  safarier sub update [SUBSCRIPTION_ID]\n  safarier sub nodes SUBSCRIPTION_ID\n  safarier device list\n  safarier ext list [--profile PROFILE_ID]\n  safarier ext add PATH [--global | --profile PROFILE_ID] [--force]\n  safarier ext info NAME_OR_ID\n  safarier ext enable NAME_OR_ID (--global | --profile PROFILE_ID)\n  safarier ext disable NAME_OR_ID (--global | --profile PROFILE_ID)\n  safarier ext remove NAME_OR_ID\n  safarier ext userscripts list [--profile PROFILE_ID]\n  safarier ext userscripts mode inherit|allowlist --profile PROFILE_ID\n  safarier ext userscripts enable|disable FILENAME [--profile PROFILE_ID]\n  safarier launch PROFILE_ID [--url URL] [--spi LIST] [--background]\n  safarier probe PROFILE_ID [--url URL] [--spi LIST]\n  safarier agent skill | install-skill | spaces\n  safarier agent open PROFILE_ID_OR_NAME [URL] [--background] [--new-tab]\n  safarier agent snapshot PROFILE_ID_OR_NAME [--tab N]\n  safarier agent click PROFILE_ID_OR_NAME REF_OR_SELECTOR [--tab N]\n  safarier agent fill PROFILE_ID_OR_NAME REF_OR_SELECTOR TEXT [--tab N]\n  safarier agent type PROFILE_ID_OR_NAME REF_OR_SELECTOR TEXT [--delay-ms 30] [--tab N]\n  safarier agent click-xy PROFILE_ID_OR_NAME X Y [--hold-ms MS] [--tab N]\n  safarier agent wait PROFILE_ID_OR_NAME SELECTOR_OR_TEXT [--timeout-ms 10000] [--tab N]\n  safarier agent focus PROFILE_ID_OR_NAME [--tab N]\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE [--tab N]\n  safarier agent screenshot PROFILE_ID_OR_NAME OUTPUT_PATH [--tab N]\n  safarier agent tab-list | tab-new | tab-close PROFILE_ID_OR_NAME [--tab N]\n--sub/--node: outbound goes through a node in the subscription (matched by node name; quote names that contain spaces); sing-box is started automatically at launch and exposed as a local SOCKS5 proxy.\n       Mutually exclusive with --proxy: setting one clears the other.\n--lang/--tz: proxy (or auto) = follow the proxy, set on every launch from the country of the proxy exit IP;\n       --lang timezone (also system / none) = match the effective time zone; --tz system (or none) = follow the system time zone.\n       any other value is a comma-separated list of language tags or a time zone identifier. Unless languages are customized, match the effective time zone first, then follow the system when no regional time zone is available.\n--url/--bypass-system-proxy: repeat --url in profile create/update to replace startup tabs in order (--url none clears; omit to keep); launch --url overrides only this launch.\n       --bypass-system-proxy forces direct local network access (bypassing system proxies and TUN), mutually exclusive with --proxy/--sub/--node; --no-bypass-system-proxy disables it.\n       --local-interface pins the physical outbound interface when --bypass-system-proxy is enabled (accepts service ID, BSD interface name such as en0, or display name such as Wi-Fi; pass auto or none to return to automatic primary selection).\n--device: simulated device model (see device list); sets the browser window's default viewport size, scale, and color gamut / HDR.\n--spi: native WebKit privacy features. afp=Advanced Privacy Protection (anti-fingerprinting), tz=engine-level time zone sync, webrtc=disable WebRTC,\n       safari=enable Safari-only interfaces (ApplePaySession, PushManager, navigator.mediaDevices) and disable user-installed fonts like Safari,\n       webgpu=enable WebGPU (real Safari on macOS 15 does not have it, so enabling it diverges from Safari),\n       fontlist=filter built-in and downloaded CJK-specific fonts by profile language (e.g. hide Songti, Hiragino Sans GB and PingFang in English profiles), while retaining general font fallback.\n       New profiles default to default (afp,tz,safari,fontlist); all means all six. --spi on launch/probe overrides just this run.\nsub add --url: subscription URL (http / https / file), or inline node links (ss:// ss2022:// vless:// vmess:// trojan:// anytls:// socks://,\n       multiple links separated by newlines; Base64 also accepted; - reads from standard input). Inline links are stored in subscriptions-inline/\n       in the metadata directory and re-read on sub update. Protocols a subscription does not support yet (e.g. hysteria2) are skipped; other nodes import as usual.\next: --profile accepts a profile UUID or name across all ext subcommands, and --global is mutually exclusive with --profile;\n       ext add supports directories, .app, .appex, and .zip (--force allows same-version reinstall); ext info inspects metadata and permissions summary;\n       ext userscripts manages script execution modes and per-profile/global toggles.\nprofile clone: copy all settings into a new profile (new ID; site data such as cookies is not copied); the default name gets a “copy” suffix.\nupstream: this Mac → upstream proxy/node → this proxy → website. Two hops only; --upstream-proxy none clears the upstream.\n       A custom upstream is read from a file containing one sing-box outbound JSON object, so credentials never appear in command-line arguments.\nThe SAFARIER_HOME environment variable overrides the metadata directory (default ~/Library/Application Support/Safarier).";
+"用法：\n  safarier profile list\n  safarier profile create --name NAME [--mode persistent|ephemeral] [--lang proxy|timezone|en-US,en] [--tz proxy|system|America/Los_Angeles] [--url https://example.com] [--proxy PROXY_ID | --sub SUBSCRIPTION_ID --node NODE_NAME | --bypass-system-proxy [--local-interface auto|IFACE_OR_ID]] [--device MODEL] [--notes TEXT] [--spi default|none|all|afp,tz,webrtc,safari,webgpu,fontlist]\n  safarier profile update PROFILE_ID [--name NAME] [--lang proxy|timezone|en-US,en] [--tz proxy|system|ZONE] [--url URL|none] [--proxy PROXY_ID|none | --sub SUBSCRIPTION_ID --node NODE_NAME | --node none | --bypass-system-proxy | --no-bypass-system-proxy] [--local-interface auto|none|IFACE_OR_ID] [--device MODEL|none] [--notes TEXT] [--spi default|none|all|afp,tz,webrtc,safari,webgpu,fontlist]\n  safarier profile clone PROFILE_ID [--name NAME]\n  safarier profile delete PROFILE_ID [--purge-data]\n  safarier proxy list\n  safarier proxy add --name NAME --kind socks5|httpConnect --host HOST --port PORT [--username USER] [--password-stdin] [--upstream-proxy ID | --upstream-sub ID --upstream-node NAME | --upstream-json-file PATH]\n  safarier proxy update PROXY_ID [--upstream-proxy ID|none | --upstream-sub ID --upstream-node NAME | --upstream-json-file PATH]\n  safarier proxy delete PROXY_ID\n  safarier sub add --name NAME --url URL|节点链接|-\n  safarier sub list\n  safarier sub update [SUBSCRIPTION_ID]\n  safarier sub nodes SUBSCRIPTION_ID\n  safarier device list\n  safarier ext list [--profile PROFILE_ID]\n  safarier ext add PATH [--global | --profile PROFILE_ID] [--force]\n  safarier ext info NAME_OR_ID\n  safarier ext enable NAME_OR_ID (--global | --profile PROFILE_ID)\n  safarier ext disable NAME_OR_ID (--global | --profile PROFILE_ID)\n  safarier ext remove NAME_OR_ID\n  safarier ext userscripts list [--profile PROFILE_ID]\n  safarier ext userscripts mode inherit|allowlist --profile PROFILE_ID\n  safarier ext userscripts enable|disable FILENAME [--profile PROFILE_ID]\n  safarier launch PROFILE_ID [--url URL] [--spi LIST] [--background]\n  safarier probe PROFILE_ID [--url URL] [--spi LIST]\n  safarier agent skill | install-skill | spaces\n  safarier agent open PROFILE_ID_OR_NAME [URL] [--background] [--new-tab]\n  safarier agent snapshot PROFILE_ID_OR_NAME [--tab N]\n  safarier agent click PROFILE_ID_OR_NAME REF_OR_SELECTOR [--tab N]\n  safarier agent fill PROFILE_ID_OR_NAME REF_OR_SELECTOR TEXT [--tab N]\n  safarier agent type PROFILE_ID_OR_NAME REF_OR_SELECTOR TEXT [--delay-ms 30] [--tab N]\n  safarier agent click-xy PROFILE_ID_OR_NAME X Y [--hold-ms MS] [--tab N]\n  safarier agent wait PROFILE_ID_OR_NAME SELECTOR_OR_TEXT [--timeout-ms 10000] [--tab N]\n  safarier agent focus PROFILE_ID_OR_NAME [--tab N]\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE [--tab N]\n  safarier agent screenshot PROFILE_ID_OR_NAME OUTPUT_PATH [--tab N]\n  safarier agent tab-list | tab-new | tab-close PROFILE_ID_OR_NAME [--tab N]\n--sub/--node：出站走订阅里的节点（按节点名匹配，名字带空格时加引号）；启动时自动起 sing-box 转成本地 SOCKS5。\n       和 --proxy 二选一：设了一个就清掉另一个。\n--lang/--tz：proxy（或 auto）= 跟随代理，每次启动按代理出口 IP 的国家自动设置；直连时按这台 Mac 当前网络（含系统级 VPN）的出口 IP；\n       --lang timezone（兼容 system / none）= 按生效时区匹配；--tz system（或 none）= 跟随系统时区。\n       其它值是语言标签（逗号分隔）或时区标识。未自定义语言时优先匹配生效时区，无地区时区时跟随系统。\n--url/--bypass-system-proxy：profile create/update 的 --url 可重复，按顺序替换启动页签列表（--url none 清空，省略保留）；launch --url 只覆盖本次启动。\n       --bypass-system-proxy 可在直连模式下强制绕过系统代理与 TUN，与 --proxy/--sub/--node 互斥；--no-bypass-system-proxy 关闭。\n       --local-interface 配合 --bypass-system-proxy 锁定出网物理网卡（支持服务 ID、BSD 接口名如 en0 或展示名如 Wi-Fi；传 auto 或 none 切回自动主网）。\n--device：模拟机型（见 device list），决定浏览窗口的默认视口尺寸、比例和屏幕色域 / HDR。\n--spi：系统 WebKit 原生隐私能力。afp=高级隐私保护（反指纹），tz=引擎层时区同步，webrtc=关闭 WebRTC，\n       safari=打开 Safari 专有接口（ApplePaySession、PushManager、navigator.mediaDevices），并像 Safari 一样关闭用户安装字体，\n       webgpu=打开 WebGPU（真 Safari 在 macOS 15 上没有，打开后和真 Safari 不一致），\n       fontlist=按环境语言过滤内置与下载的中日韩专用字体（如英文环境隐藏宋体、冬青黑体、苹方），保留通用字体回退。\n       新建环境默认 default（afp,tz,safari,fontlist）；all 是全部六项。launch/probe 上的 --spi 只覆盖这一次运行。\nsub add --url：订阅网址（http / https / file），或直接给节点链接（ss:// ss2022:// vless:// vmess:// trojan:// anytls:// socks://，\n       多条用换行分隔，也可以是 Base64；- 表示从标准输入读）。直接给的链接保存在元数据目录的 subscriptions-inline/ 里，\n       sub update 时重新读它。订阅里 hysteria2 等暂不支持的协议会跳过，其余节点照常导入。\next：全部子命令的 --profile 均支持传入环境 UUID 或名称，且 --global 与 --profile 互斥；\n       ext add 支持目录、.app、.appex、.zip（--force 允许同版本覆盖重装）；ext info 查看元数据与权限摘要；\n       ext userscripts 管理脚本运行模式与按环境/全局启停。\nprofile clone：复制全部设置到新环境（新 ID，不复制 Cookie 等网站数据），默认名字加「副本」。\n前置连接：本机 → 前置代理/节点 → 当前代理 → 网站。仅支持两跳；--upstream-proxy none 清除前置。\n       自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。\n环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。" = "Usage:\n  safarier profile list\n  safarier profile create --name NAME [--mode persistent|ephemeral] [--lang proxy|timezone|en-US,en] [--tz proxy|system|America/Los_Angeles] [--url https://example.com] [--proxy PROXY_ID | --sub SUBSCRIPTION_ID --node NODE_NAME | --bypass-system-proxy [--local-interface auto|IFACE_OR_ID]] [--device MODEL] [--notes TEXT] [--spi default|none|all|afp,tz,webrtc,safari,webgpu,fontlist]\n  safarier profile update PROFILE_ID [--name NAME] [--lang proxy|timezone|en-US,en] [--tz proxy|system|ZONE] [--url URL|none] [--proxy PROXY_ID|none | --sub SUBSCRIPTION_ID --node NODE_NAME | --node none | --bypass-system-proxy | --no-bypass-system-proxy] [--local-interface auto|none|IFACE_OR_ID] [--device MODEL|none] [--notes TEXT] [--spi default|none|all|afp,tz,webrtc,safari,webgpu,fontlist]\n  safarier profile clone PROFILE_ID [--name NAME]\n  safarier profile delete PROFILE_ID [--purge-data]\n  safarier proxy list\n  safarier proxy add --name NAME --kind socks5|httpConnect --host HOST --port PORT [--username USER] [--password-stdin] [--upstream-proxy ID | --upstream-sub ID --upstream-node NAME | --upstream-json-file PATH]\n  safarier proxy update PROXY_ID [--upstream-proxy ID|none | --upstream-sub ID --upstream-node NAME | --upstream-json-file PATH]\n  safarier proxy delete PROXY_ID\n  safarier sub add --name NAME --url URL|NODE_LINK|-\n  safarier sub list\n  safarier sub update [SUBSCRIPTION_ID]\n  safarier sub nodes SUBSCRIPTION_ID\n  safarier device list\n  safarier ext list [--profile PROFILE_ID]\n  safarier ext add PATH [--global | --profile PROFILE_ID] [--force]\n  safarier ext info NAME_OR_ID\n  safarier ext enable NAME_OR_ID (--global | --profile PROFILE_ID)\n  safarier ext disable NAME_OR_ID (--global | --profile PROFILE_ID)\n  safarier ext remove NAME_OR_ID\n  safarier ext userscripts list [--profile PROFILE_ID]\n  safarier ext userscripts mode inherit|allowlist --profile PROFILE_ID\n  safarier ext userscripts enable|disable FILENAME [--profile PROFILE_ID]\n  safarier launch PROFILE_ID [--url URL] [--spi LIST] [--background]\n  safarier probe PROFILE_ID [--url URL] [--spi LIST]\n  safarier agent skill | install-skill | spaces\n  safarier agent open PROFILE_ID_OR_NAME [URL] [--background] [--new-tab]\n  safarier agent snapshot PROFILE_ID_OR_NAME [--tab N]\n  safarier agent click PROFILE_ID_OR_NAME REF_OR_SELECTOR [--tab N]\n  safarier agent fill PROFILE_ID_OR_NAME REF_OR_SELECTOR TEXT [--tab N]\n  safarier agent type PROFILE_ID_OR_NAME REF_OR_SELECTOR TEXT [--delay-ms 30] [--tab N]\n  safarier agent click-xy PROFILE_ID_OR_NAME X Y [--hold-ms MS] [--tab N]\n  safarier agent wait PROFILE_ID_OR_NAME SELECTOR_OR_TEXT [--timeout-ms 10000] [--tab N]\n  safarier agent focus PROFILE_ID_OR_NAME [--tab N]\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE [--tab N]\n  safarier agent screenshot PROFILE_ID_OR_NAME OUTPUT_PATH [--tab N]\n  safarier agent tab-list | tab-new | tab-close PROFILE_ID_OR_NAME [--tab N]\n--sub/--node: outbound goes through a node in the subscription (matched by node name; quote names that contain spaces); sing-box is started automatically at launch and exposed as a local SOCKS5 proxy.\n       Mutually exclusive with --proxy: setting one clears the other.\n--lang/--tz: proxy (or auto) = follow the proxy, set on every launch from the country of the proxy exit IP; without a proxy, from the exit IP of this Mac's network, including a system-wide VPN;\n       --lang timezone (also system / none) = match the effective time zone; --tz system (or none) = follow the system time zone.\n       any other value is a comma-separated list of language tags or a time zone identifier. Unless languages are customized, match the effective time zone first, then follow the system when no regional time zone is available.\n--url/--bypass-system-proxy: repeat --url in profile create/update to replace startup tabs in order (--url none clears; omit to keep); launch --url overrides only this launch.\n       --bypass-system-proxy forces direct local network access (bypassing system proxies and TUN), mutually exclusive with --proxy/--sub/--node; --no-bypass-system-proxy disables it.\n       --local-interface pins the physical outbound interface when --bypass-system-proxy is enabled (accepts service ID, BSD interface name such as en0, or display name such as Wi-Fi; pass auto or none to return to automatic primary selection).\n--device: simulated device model (see device list); sets the browser window's default viewport size, scale, and color gamut / HDR.\n--spi: native WebKit privacy features. afp=Advanced Privacy Protection (anti-fingerprinting), tz=engine-level time zone sync, webrtc=disable WebRTC,\n       safari=enable Safari-only interfaces (ApplePaySession, PushManager, navigator.mediaDevices) and disable user-installed fonts like Safari,\n       webgpu=enable WebGPU (real Safari on macOS 15 does not have it, so enabling it diverges from Safari),\n       fontlist=filter built-in and downloaded CJK-specific fonts by profile language (e.g. hide Songti, Hiragino Sans GB and PingFang in English profiles), while retaining general font fallback.\n       New profiles default to default (afp,tz,safari,fontlist); all means all six. --spi on launch/probe overrides just this run.\nsub add --url: subscription URL (http / https / file), or inline node links (ss:// ss2022:// vless:// vmess:// trojan:// anytls:// socks://,\n       multiple links separated by newlines; Base64 also accepted; - reads from standard input). Inline links are stored in subscriptions-inline/\n       in the metadata directory and re-read on sub update. Protocols a subscription does not support yet (e.g. hysteria2) are skipped; other nodes import as usual.\next: --profile accepts a profile UUID or name across all ext subcommands, and --global is mutually exclusive with --profile;\n       ext add supports directories, .app, .appex, and .zip (--force allows same-version reinstall); ext info inspects metadata and permissions summary;\n       ext userscripts manages script execution modes and per-profile/global toggles.\nprofile clone: copy all settings into a new profile (new ID; site data such as cookies is not copied); the default name gets a “copy” suffix.\nupstream: this Mac → upstream proxy/node → this proxy → website. Two hops only; --upstream-proxy none clears the upstream.\n       A custom upstream is read from a file containing one sing-box outbound JSON object, so credentials never appear in command-line arguments.\nThe SAFARIER_HOME environment variable overrides the metadata directory (default ~/Library/Application Support/Safarier).";
 "电话号码识别" = "Phone number detection";
 "留空保留原密码" = "Leave blank to keep current password";
 "登录" = "Sign In";
@@ -771,58 +766,35 @@
 "（同名去掉 %lld 个，排除 %lld 个字面）" = " (%lld shared names dropped, %lld faces excluded)";
 "（本机引擎没有：%@，保持默认）" = " (not available on this engine: %@; keeping defaults)";
 "（空）" = "(empty)";
+"（跟随代理出口）" = " (follows proxy exit)";
 "，Apple Pay 银行卡状态披露保留系统默认" = ", Apple Pay card status disclosure left at the system default";
 "，Safari 行为默认值：%@" = ", Safari behavior defaults: %@";
 "，关闭 Apple Pay 银行卡状态披露" = ", Apple Pay card status disclosure disabled";
 "；" = "; ";
 "；%@" = "; %@";
-
 "找不到 Mieru。请使用包含 Mieru 的新版 Safarier，或用 SAFARIER_MIERU 指定可执行文件。" = "Mieru was not found. Use a Safarier build that includes Mieru, or set SAFARIER_MIERU to its executable.";
-
 "Mieru 节点参数无效，请检查用户名、密码、传输和多路复用设置。" = "Invalid Mieru node. Check the username, password, transport, and multiplexing settings.";
-
 "Clash 订阅格式错误，或节点参数不完整、不受支持。" = "Invalid Clash subscription, or incomplete or unsupported node options.";
-
 "等待测试" = "Queued";
-
 "订阅「%@」节点「%@」（经 Mieru）" = "Subscription “%@”, node “%@” (via Mieru)";
-
 "正在测试延迟…" = "Testing latency…";
-
 "HTTPS 请求耗时 · %@" = "HTTPS request duration · %@";
-
 "失败" = "Failed";
-
 "HTTPS 延迟" = "HTTPS Latency";
-
 "测试前置延迟" = "Test Upstream Latency";
-
 "测试当前列表" = "Test Listed Nodes";
-
 "切换延迟升序或降序，失败节点始终置底。" = "Switch between ascending and descending latency. Failed nodes always stay at the bottom.";
 "延迟从低到高" = "Latency: low to high";
 "延迟从高到低" = "Latency: high to low";
-
 "测试延迟" = "Test Latency";
-
 "测试全部延迟" = "Test All Latencies";
-
 "选择 Clash YAML 文件…" = "Choose Clash YAML File…";
-
-
 "跟随时区" = "Follow Time Zone";
-
 "自动语言按配置的时区匹配；未设置地区时区时跟随系统。自定义语言优先，字体按生效语言过滤。修改后需重启环境。" = "Automatic languages match the configured time zone, or follow the system when no regional time zone is set. Custom languages take priority; fonts are filtered by the effective languages. Restart the profile after changes.";
-
 "跟随代理：每次启动经代理查询出口地区和时区，时区跟随时一并开启引擎层同步。自动语言优先匹配生效时区；查询失败时按节点名称推断，仍无法判断则跟随系统。自定义语言优先。" = "Follow Proxy: looks up the exit region and time zone through the proxy on each launch, and enables engine time zone synchronization when following its time zone. Automatic languages match the effective time zone first. If lookup fails, infer from the node name, then follow the system. Custom languages take priority.";
-
 "请填写语言标签（例如 en-US, en），或改选「跟随时区」。" = "Enter language tags (for example en-US, en), or choose Follow Time Zone.";
-
 "按环境语言过滤内置及下载的中日韩专用字体；英文环境隐藏宋体、冬青黑体、苹方等字族，保留常用字体和通用字符回退" = "Filters built-in and downloaded CJK-specific fonts by profile language. English profiles hide families such as Songti, Hiragino Sans GB and PingFang, while keeping common fonts and general character fallback.";
-
 "跟随时区：%@" = "Follow Time Zone: %@";
-
-/* 启动页签 */
 "启动页签" = "Startup Tabs";
 "启动时打开" = "Open on startup";
 "网址" = "URL";
@@ -855,8 +827,6 @@
 "启动时按顺序打开已启用的网址，第 1 个启用项同时作为主页（⇧⌘H）。修改在下次启动时生效。" = "Enabled URLs open in order in the same window, and the first enabled tab also serves as Home (⇧⌘H). Changes apply the next time this environment starts.";
 "第 %lld 个启动页签的网址无效，请输入 http 或 https 网址，或删除该项。" = "Startup tab %lld has an invalid URL. Enter an http or https URL, or remove the tab.";
 "第 %lld 个启动页签无效，请检查网址及标识。" = "Startup tab %lld is invalid. Check its URL and identifier.";
-
-/* 浏览器 ⌘D 添加启动页签 */
 "添加到启动页签…" = "Add to Startup Tabs…";
 "将此页面添加到「%@」启动页签：" = "Add this page to Startup Tabs for “%@”:";
 "下次启动该环境时自动打开，不影响当前已打开的标签页。" = "Opens automatically the next time this environment starts without affecting currently open tabs.";
@@ -878,8 +848,6 @@
 "已设为首页启动页签（共 %lld 项）" = "Set as Home Startup Tab (%lld total)";
 "已重新启用启动页签" = "Re-enabled Startup Tab";
 "已撤销更改" = "Change undone";
-
-/* 本机物理网络直连（绕过系统代理与 TUN） */
 "找不到可用的本地物理网络，已中止启动（未回退到系统代理或 VPN）。" = "No usable local physical network interface was found; launch aborted (did not fall back to system proxy or VPN).";
 "本地物理网络接口名无效：%@。" = "Invalid local physical network interface name: %@.";
 "找不到可用的本地 DNS 服务器，已中止启动。" = "No usable local DNS server was found; launch aborted.";
@@ -888,8 +856,6 @@
 "不设置应用内代理；如果电脑开着代理软件或 VPN，这个窗口会跟着电脑一起走。" = "No in-app proxy is configured; if a system proxy or VPN is active on this Mac, this window follows it.";
 "--bypass-system-proxy 和 --no-bypass-system-proxy 不能同时使用" = "--bypass-system-proxy and --no-bypass-system-proxy cannot be used together";
 "--bypass-system-proxy 不能和已绑定的代理或节点同时使用，请先传入 --proxy none 或 --node none" = "--bypass-system-proxy cannot be used while a proxy or node is bound; pass --proxy none or --node none first";
-
-/* MARK: - Profile Groups & Reorder */
 "分组" = "Group";
 "新建分组" = "New Group";
 "编辑分组" = "Edit Group";
@@ -951,8 +917,6 @@
 "在左侧列表里选择要查看的独立代理。" = "Select a standalone proxy from the list to inspect or test it.";
 "添加订阅链接、节点链接或 Clash YAML，批量测速并在环境里选择节点。" = "Add subscription URLs, node links, or Clash YAML to test latency and assign nodes to profiles.";
 "在左侧列表里选择要查看的订阅。" = "Select a subscription from the list to inspect its nodes.";
-
-/* 原生 Web 扩展 */
 "已为环境「%@」启用扩展 %@" = "For profile “%@”, enabled extension %@";
 "已为环境「%@」停用扩展 %@" = "For profile “%@”, disabled extension %@";
 "读取扩展列表失败" = "Failed to Load Extensions";
@@ -995,8 +959,6 @@
 "加载失败：%@" = "Load failed: %@";
 "未加载" = "Not Loaded";
 "打开选项页" = "Open Options Page";
-
-/* 扩展发现、全局作用域与管理器 4 分区重构 */
 "--global 与 --profile 不能同时使用" = "--global and --profile cannot be used together";
 "请指定 --global 或 --profile PROFILE_ID" = "Please specify either --global or --profile PROFILE_ID";
 "已设为全局扩展 %@" = "Enabled global extension %@";
@@ -1116,7 +1078,6 @@
 "缺少 FILENAME" = "Missing FILENAME";
 "找到多个同名脚本「%@」，请改用文件名指定：%@" = "Multiple scripts match “%@”. Specify by filename instead: %@";
 "找不到 Userscripts 脚本：%@" = "Userscripts script not found: %@";
-
 "仅本次允许" = "Allow Once";
 "始终允许" = "Always Allow";
 "读取和管理打开的标签页（%@）" = "Read and manage open tabs (%@)";
@@ -1165,7 +1126,6 @@
 "告警（%lld）" = "Warnings (%lld)";
 "部分受限（%lld）" = "Partially Limited (%lld)";
 "扩展页面" = "Extension Page";
-
 "不支持的远端协议：%@（仅允许 http / https）" = "Unsupported remote scheme: %@ (only http / https are allowed)";
 "远端地址缺少主机名" = "Remote URL is missing a host";
 "出于 SSRF 防护，已拒绝访问本地或私网地址：%@" = "Blocked access to local or private address for SSRF protection: %@";
@@ -1185,8 +1145,6 @@
 "重定向目标缺少 URL" = "Redirect target is missing a URL";
 "重新安装扩展失败" = "Failed to Reinstall Extension";
 "所选扩展包「%@」与待修复扩展「%@」名称不一致，已拒绝覆盖。" = "Selected package “%@” does not match target extension “%@”; overwrite rejected.";
-
-/* 管理器主界面与扩展中心视觉精修 */
 "精选白名单" = "Allowlist Only";
 "继承全局默认启用" = "Inherited global default";
 "已在本环境单独禁用（全局仍开启）" = "Disabled in this profile (global stays on)";
@@ -1416,8 +1374,6 @@
 "这是一个预发布测试版。首次切入测试版前会自动备份配置快照；正式版发布后将自动升级转正。" = "This is a pre-release beta build. Configuration snapshots are backed up automatically before switching to Beta, and you will upgrade seamlessly when the official release ships.";
 "这是预发布测试版；稳定后将随正式版发布自动升级转正。" = "This is a pre-release beta build; once stabilized, you will upgrade seamlessly to the official release.";
 "当前版本 v%@。稳定后将随正式版发布自动升级转正。\n\n%@" = "Current version: v%@. Once stabilized, you will upgrade seamlessly to the official release.\n\n%@";
-
-/* 强风控注册 / 支付兼容与副网卡 WebRTC 防护 */
 "已忽略全局扩展" = "Global extensions ignored";
 "当前环境已开启「忽略全局启用的扩展」，全局扩展不生效。" = "“Ignore Globally Enabled Extensions” is on for this profile, so global extensions are inactive.";
 "当前环境已开启「忽略全局启用的扩展」，全局扩展不会在此环境加载。" = "“Ignore Globally Enabled Extensions” is enabled for this profile. Global extensions will not load here.";
@@ -1447,8 +1403,6 @@
 "智能防跟踪未能关闭（%@）" = "Could not disable Intelligent Tracking Prevention (%@)";
 "写入 %@ 后回读仍为 %@" = "Wrote %@, but readback remained %@";
 "环境「%@」已开启「忽略全局启用的扩展」，全局扩展「%@」无法单独启用；请先对该环境执行 profile update %@ --inherit-global-extensions" = "Profile “%@” has “Ignore Globally Enabled Extensions” enabled, so global extension “%@” cannot be enabled individually. Run `profile update %@ --inherit-global-extensions` first.";
-
-/* 洁净注册试用环境、本机直连地理对齐与强风控体检 */
 "环境「%@」是洁净注册环境，要保留还是销毁？" = "Profile “%@” is a clean signup trial. Keep or destroy it?";
 "如果注册成功，选择「保留为正式环境」可长期留存登录态与可信设备 Cookie；如果注册失败，选择「销毁环境与数据」将立即清除全部网站数据并删除此环境。" = "If signup succeeded, choose “Keep as Regular Profile” to preserve login sessions and trusted-device cookies. If it failed, choose “Destroy Profile & Data” to erase all website data and delete this profile.";
 "保留为正式环境" = "Keep as Regular Profile";
@@ -1538,8 +1492,6 @@
 "将通过「%@」协议打开外部应用「%@」。外部应用不使用这个环境的代理、时区和语言设置，也不共享它的 Cookie 和登录状态。" = "This will use “%@” to open the external app “%@”. External apps don't use this environment's proxy, time zone, or language, and don't share its cookies or logins.";
 "没有可打开「%@」链接的应用" = "No App Can Open “%@” Links";
 "本机未安装可处理此协议的应用程序，原页面已保留。" = "No application on this Mac is registered to handle this URL scheme. The current page was kept.";
-
-/* Host VPN / TUN adaptive underlay */
 "宿主机 VPN 策略选项：safarier network status（查看宿主机 VPN/TUN 与绕过状态）、safarier network host-vpn bypass|relay（切换默认自动绕过本机 VPN 或允许经本机 VPN 中转）。" = "Host VPN policy options: safarier network status (inspect host VPN/TUN and bypass state), safarier network host-vpn bypass|relay (switch between automatic host VPN bypass and relaying through the host VPN).";
 "无在线物理网卡" = "No online physical interface";
 "允许经本机 VPN / 系统路由中转" = "Relay via host VPN / system routing";
@@ -1785,8 +1737,6 @@
 "无法将所选文件解析为文本，请使用 UTF-8 编码的文本文件。" = "Unable to decode the selected file as text. Use a UTF-8 encoded text file.";
 "更多操作" = "More Actions";
 "已启用 TLS" = "TLS Enabled";
-
-/* MARK: - Upstream v1.7.1 & Wave 1/2 Incremental Additions */
 "快速切换环境…" = "Switch Profile…";
 "快速切换环境" = "Switch Profile";
 "查找环境…" = "Find Profile…";
@@ -1890,3 +1840,37 @@
 "提示：扩展「%@」在环境「%@」权限已变更，重新确认后生效。确认以上权限后请执行：%@" = "Note: Permissions for “%@” in profile “%@” changed; reconfirm to reactivate. After confirming the permissions above, run: %@";
 "已重新确认全局扩展 %@ 的权限" = "Reconfirmed permissions for global extension %@";
 "已为环境「%@」重新确认扩展 %@ 的权限" = "Reconfirmed permissions for profile “%@” extension %@";
+"读取和修改所有网站的数据" = "Read and change data on all websites";
+"读取和修改这些网站的数据：%@" = "Read and change data on these websites: %@";
+"接口权限：%@" = "API permissions: %@";
+"运行时可能另外申请，届时单独询问：%@" = "May request later, asked separately at that time: %@";
+"不需要额外权限" = "No additional permissions";
+"临时环境里不启用网络过滤规则（declarativeNetRequest），以免关闭后在磁盘留下规则文件" = "Network filtering rules (declarativeNetRequest) stay off in Temporary Private profiles, so no rule files remain on disk after closing";
+"允许油猴脚本「%@」访问「%@」吗？" = "Allow the userscript “%@” to contact “%@”?";
+"这是本机或局域网里的地址。允许后，脚本可以从环境「%@」向它发送请求并读取回应。" = "This address is on this Mac or the local network. If you allow it, the script can send requests to it from the profile “%@” and read the answers.";
+"脚本没有在 @connect 里声明这个网站。允许后，脚本可以从环境「%@」向它发送请求并读取回应。" = "The script does not list this website in @connect. If you allow it, the script can send requests to it from the profile “%@” and read the answers.";
+"当前网页：%@" = "Current page: %@";
+"允许一次" = "Allow Once";
+"始终允许所有网站" = "Always Allow All Websites";
+"安装油猴脚本「%@」%@？" = "Install the userscript “%@” %@?";
+"会替换已安装的「%@」%@（在 %lld 个环境启用），并沿用它保存的数据和网站权限。" = "It replaces the installed “%@” %@ (enabled in %lld profiles) and takes over its stored data and website permissions.";
+"来源：%@" = "Source: %@";
+"运行网页：" = "Runs on: ";
+"排除网页：" = "Excluded pages: ";
+"权限：" = "Permissions: ";
+"可以访问的网站：" = "May contact: ";
+"加载的外部代码：" = "Loads code from: ";
+"油猴脚本可以读取和修改它运行的网页。只安装你信任的脚本。" = "A userscript can read and change the pages it runs on. Only install scripts you trust.";
+"安装到「%@」" = "Install in “%@”";
+"安装到所有环境" = "Install in All Profiles";
+"显示源代码" = "Show Source";
+"更新油猴脚本「%@」？" = "Update the userscript “%@”?";
+"版本：%@ → %@" = "Version: %@ → %@";
+"权限和运行网页没有变化。" = "Permissions and pages stay the same.";
+"更新" = "Update";
+"，另有 %lld 项" = ", and %lld more";
+"下载文件的网站：" = "Downloads files from: ";
+"加载的其他文件：" = "Other files: ";
+"跟随出口 IP（按当前网络出口自动匹配）" = "Follow Exit IP (auto-matched by the current network's exit)";
+"跟随出口" = "Follow Exit";
+"语言和时区跟随出口 IP" = "Language and time zone follow the exit IP";

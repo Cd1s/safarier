@@ -24,7 +24,7 @@ public final class UserScriptRuntime: NSObject {
         let sessionToken: String
         let generation: UInt64
         let record: SafarierUserScriptRecord
-        let rules: UserScriptRules
+        let rules: UserScriptPageRules
         let handler: ScriptMessageHandlerProxy
     }
 
@@ -357,7 +357,7 @@ public final class UserScriptRuntime: NSObject {
             userContentController.addScriptMessageHandler(proxy, contentWorld: world, name: Self.messageHandlerName)
             activeBindings[record.id] = ScriptBinding(
                 scriptID: record.id, world: world, sessionToken: token, generation: generation,
-                record: record, rules: UserScriptRules(record.metadata), handler: proxy
+                record: record, rules: UserScriptPageRules(record.metadata), handler: proxy
             )
         }
         dependencyStates[record.id] = nil
@@ -931,8 +931,8 @@ public final class UserScriptRuntime: NSObject {
 
         return """
         (function() {
-        \(UserScriptMatcher.javaScript)
-          if (!__sfrMatches(\(UserScriptRules(record.metadata).javaScriptLiteral), window.location)) return;
+        \(UserScriptPageMatcher.javaScript)
+          if (!__sfrMatches(\(UserScriptPageRules(record.metadata).javaScriptLiteral), window.location)) return;
           const __sfrMeta = \(metaJSON);
           const __sfrHref = window.location.href;
           if (!\(record.requiresIsolatedWorld ? "true" : "false")) {
@@ -1301,12 +1301,12 @@ public final class UserScriptRuntime: NSObject {
               let text = String(data: data, encoding: .utf8) else {
             return "{}"
         }
-        return UserScriptMatcher.escapingLineSeparators(text)
+        return UserScriptPageMatcher.escapingLineSeparators(text)
     }
 
     private static func stringLiteral(_ text: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: text, options: .fragmentsAllowed) else { return "\"\"" }
-        return UserScriptMatcher.escapingLineSeparators(String(decoding: data, as: UTF8.self))
+        return UserScriptPageMatcher.escapingLineSeparators(String(decoding: data, as: UTF8.self))
     }
 }
 

@@ -403,7 +403,7 @@ final class AgentBridgeServer {
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
                 let method = request.action == .type ? "type(target, value, delay)" : "waitFor(target, timeout)"
-                let summary = try await runJavaScript(
+                let summary = try await runInDefaultClient(
                     script: "\(Self.bootstrapJS)\nreturn JSON.stringify(await window.safarier.\(method));",
                     arguments: ["target": target, "value": request.value ?? "", "delay": request.delayMs ?? 30, "timeout": request.timeoutMs ?? 10000],
                     webView: controller.webView
@@ -425,6 +425,9 @@ final class AgentBridgeServer {
                     return AgentResponse(ok: false, error: L10n.text("eval 缺少 JavaScript 代码"))
                 }
                 let controller = try await resolveLoadedController(tab: request.tab)
+                let pageWorld = request.action == .evalPage
+                // evalPage 跑在页面自己的世界：没有 safarier 引导，页面的变量也看得见。
+                let bootstrap = pageWorld ? "" : "\(Self.bootstrapJS)\nconst safarier = window.safarier;"
                 let wrapped = """
                 \(bootstrap)
                 const __result = await (async () => {
@@ -432,7 +435,7 @@ final class AgentBridgeServer {
                 })();
                 return JSON.stringify(__result === undefined ? null : __result);
                 """
-                let jsonString = try await runJavaScript(
+                let jsonString = try await runInDefaultClient(
                     script: wrapped, arguments: [:], webView: controller.webView,
                     contentWorld: pageWorld ? .page : nil
                 )
@@ -463,6 +466,10 @@ final class AgentBridgeServer {
                     await waitUntilLoaded(created.webView)
                 }
                 return makeTabsResponse(message: "opened tab \(session.openControllers.count)")
+            case .tabClose:
+                let controller = try resolveController(tab: request.tab)
+                controller.window.close()
+                return makeTabsResponse(message: "closed tab")
             case .reloadScripts:
                 let loaded = session.reloadUserScripts()
                 return AgentResponse(
@@ -472,56 +479,15 @@ final class AgentBridgeServer {
                     message: "reloaded \(loaded.count) userscript(s)"
                 )
             case .reloadExtensions:
-                guard let report = try await session.syncExtensionsFromDisk(forceReload: true) else {
-                    return AgentResponse(
-                        ok: true,
-                        profileID: session.profile.id.uuidString,
-                        profileName: session.profile.name,
-                        message: "reloaded 0/0 extension(s)"
-                    )
-                }
-                let loadedCount = report.states.values.filter { $0 == .loaded }.count
-                let summary = "synced \(loadedCount)/\(report.states.count) extension(s), unloaded \(report.unloadedIDs.count)"
-                if report.superseded {
-                    return AgentResponse(
-                        ok: false,
-                        profileID: session.profile.id.uuidString,
-                        profileName: session.profile.name,
-                        message: summary,
-                        error: "extension sync superseded by a newer request"
-                    )
-                }
-                if report.hasFailures {
-                    var details: [String] = []
-                    for id in report.unloadFailures.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
-                        if let reason = report.unloadFailures[id] {
-                            details.append("unload \(id.uuidString): \(reason)")
-                        }
-                    }
-                    for id in report.loadFailures.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
-                        if let reason = report.loadFailures[id] {
-                            details.append("load \(id.uuidString): \(reason)")
-                        }
-                    }
-                    let errorDetail = details.isEmpty ? "extension sync failed" : details.joined(separator: "; ")
-                    return AgentResponse(
-                        ok: false,
-                        profileID: session.profile.id.uuidString,
-                        profileName: session.profile.name,
-                        message: summary,
-                        error: errorDetail
-                    )
-                }
+                // 浏览器侧按工作区权威清单做增量热同步（fork 实现），完成后报运行时实际载入数。
+                await session.reconcileExtensionsFromWorkspace()
+                let loadedCount = session.extensionRuntime?.loadedRecordIDs().count ?? 0
                 return AgentResponse(
                     ok: true,
                     profileID: session.profile.id.uuidString,
                     profileName: session.profile.name,
-                    message: summary
+                    message: "synced \(loadedCount) extension(s)"
                 )
-            case .tabClose:
-                let controller = try resolveController(tab: request.tab)
-                controller.window.close()
-                return makeTabsResponse(message: "closed tab")
             }
         } catch {
             return AgentResponse(
@@ -547,7 +513,7 @@ final class AgentBridgeServer {
         let active = session.frontmostController
         return session.openControllers.enumerated().map { idx, controller in
             let title = controller.webView.title?.isEmpty == false ? controller.webView.title! : controller.window.title
-            let displayURL = controller.displayURL ?? controller.webView.url
+            let displayURL = controller.displayURL ?? controller.pageURL
             let candidate = (controller.requestedURL?.scheme?.lowercased() == "about" && displayURL?.scheme?.lowercased() == "about")
                 ? controller.requestedURL
                 : displayURL
@@ -660,7 +626,7 @@ final class AgentBridgeServer {
     }
 
     private func captureSnapshot(in webView: WKWebView) async throws -> AgentSnapshotPayload {
-        let jsonString = try await runJavaScript(
+        let jsonString = try await runInDefaultClient(
             script: "\(Self.bootstrapJS)\nreturn JSON.stringify(window.safarier.snapshot());",
             arguments: [:],
             webView: webView
@@ -671,9 +637,8 @@ final class AgentBridgeServer {
         return try JSONDecoder().decode(AgentSnapshotPayload.self, from: data)
     }
 
-    private func runJavaScript(
-        script: String, arguments: [String: Any], webView: WKWebView,
-        contentWorld: WKContentWorld? = nil
+    private func runInDefaultClient(
+        script: String, arguments: [String: Any], webView: WKWebView, contentWorld: WKContentWorld? = nil
     ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: contentWorld ?? .defaultClient) { result in

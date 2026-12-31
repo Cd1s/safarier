@@ -39,6 +39,8 @@ public enum PrivacyFeature: String, CaseIterable, Codable, CodingKeyRepresentabl
     case localNetworkGuard
     /// 代理环境下关闭会绕过代理直连或本地解析的 WebKit 特性（WebTransport、DNS 预解析、私密点击归因）。
     case proxyBypassGuard
+    /// Userscripts (.user.js) injected via WKUserScript with GM_* bridge.
+    case userScripts
 }
 
 public enum CapabilityState: Equatable, Codable, Sendable {

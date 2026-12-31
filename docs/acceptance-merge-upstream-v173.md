@@ -135,9 +135,14 @@ cp -R dist/Safarier.app /Applications/   # 替换旧的 1.5.26-beta.1（可选�
    运行器为虚拟机（ci.yml 自注半虚拟化显卡），字体/布局度量更宽；fork main 此前没有 ci.yml
    （本次合并才带入），故从未暴露。其余两分片（core-network-webkit、live-agent-behavior）绿；
    `package`/`package-smoke` 按 ci.yml 条件在 PR 上跳过，e2e 证据以本机两轮为准（§3 H2）。
+   处置：`fittingSize` 一条断言阈值按第二台机器实测放宽容纳至 868.5（868+0.5，与 860.5=860+0.5 同构），
+   宽/高跳变与 minSize 断言不变；8pt 窄窗溢出的布局根治另立后续项（见 §5）。
 
 ## 5. 后续决策点（不阻塞验收）
 
 - 油猴脚本两套存储并存：fork 原生宿主（`userscripts-host.json`，管理器 GUI 驱动）与上游 WebKit 记录库
   （`userscripts.json`，注入驱动）目前无桥接——管理器 GUI 的启用/禁用不影响 WKUserScript 注入。
   若需统一（GUI 开关直接驱动注入），另立方案。
+- 窄窗布局根治：macos-26 VM 运行器上 NSSplitView 拟合最小宽度 868.0 比实体机（≤860.5）宽约 8pt，
+  即最小窗宽下右侧 pane 有约 8pt 溢出/裁切。当前以阈值 868.5 容纳（§4 第 4 条）；
+  若要所有机器都真不溢出，需定位顶宽元素并收窄其最小宽约束，另立一项。

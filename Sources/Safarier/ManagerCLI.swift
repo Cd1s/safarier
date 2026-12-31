@@ -74,7 +74,7 @@ enum ManagerCLI {
     前置连接：本机 → 前置代理/节点 → 当前代理 → 网站。仅支持两跳；--upstream-proxy none 清除前置。
            自定义前置从文件读取单个 sing-box 出站 JSON，避免认证信息出现在命令行参数中。
     环境变量 SAFARIER_HOME 可覆盖元数据目录（默认 ~/Library/Application Support/Safarier）。
-    """) + "\n" + L10n.text("强风控注册 / 支付兼容选项（profile create/update）：--disable-itp / --enable-itp（开关智能防跟踪 ITP）、--allow-popups / --no-allow-popups（允许异步自动弹窗）、--ignore-global-extensions / --inherit-global-extensions（忽略全局扩展）、--clean-disposable / --keep-persistent（洁净注册试用模式）、--strict-signup-preset（一键套用强风控注册配置）。") + "\n" + L10n.text("本地网络访问控制（profile create/update）：--allow-local-network / --no-allow-local-network（默认拦截公网网页和扩展探测本机/局域网端口）。") + "\n" + L10n.text("宿主机 VPN 策略选项：safarier network status（查看宿主机 VPN/TUN 与绕过状态）、safarier network host-vpn bypass|relay（切换默认自动绕过本机 VPN 或允许经本机 VPN 中转）。")
+    """) + "\n" + L10n.text("强风控注册 / 支付兼容选项（profile create/update）：--disable-itp / --enable-itp（开关智能防跟踪 ITP）、--allow-popups / --no-allow-popups（允许异步自动弹窗）、--ignore-global-extensions / --inherit-global-extensions（忽略全局扩展）、--clean-disposable / --keep-persistent（洁净注册试用模式）、--strict-signup-preset（一键套用强风控注册配置）。") + "\n" + L10n.text("本地网络访问控制（profile create/update）：--allow-local-network / --no-allow-local-network（默认拦截公网网页和扩展探测本机/局域网端口）。") + "\n" + L10n.text("宿主机 VPN 策略选项：safarier network status（查看宿主机 VPN/TUN 与绕过状态）、safarier network host-vpn bypass|relay（切换默认自动绕过本机 VPN 或允许经本机 VPN 中转）。") + "\n" + L10n.text("扩展与油猴脚本：safarier ext enable/disable NAME_OR_ID --profile PROFILE；safarier script list | add PATH [--profile PROFILE | --all] | enable/disable NAME_OR_ID [--profile PROFILE | --all] | remove NAME_OR_ID。") + "\n  safarier agent eval PROFILE_ID_OR_NAME JS_CODE --page-world [--tab N]"
 
     static func run(_ arguments: [String]) -> Int32 {
         do {
@@ -119,6 +119,13 @@ enum ManagerCLI {
             case ("ext", "disable"): return try setExtensionEnabled(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--global"]), enabled: false)
             case ("ext", "remove"): return try removeExtension(workspace, try ParsedArguments(arguments.dropFirst(2)))
             case ("ext", "userscripts"): return try runUserscriptsCLI(workspace, arguments: Array(arguments.dropFirst(2)))
+            case ("ext", "logs"): return try showFeatureLogs(workspace, try ParsedArguments(arguments.dropFirst(2)), tag: "[ext]")
+            case ("script", "list"): return try listUserScripts(workspace)
+            case ("script", "add"): return try addUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]))
+            case ("script", "enable"): return try toggleUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]), enable: true)
+            case ("script", "disable"): return try toggleUserScript(workspace, try ParsedArguments(arguments.dropFirst(2), flags: ["--all"]), enable: false)
+            case ("script", "remove"): return try removeUserScript(workspace, try ParsedArguments(arguments.dropFirst(2)))
+            case ("script", "logs"): return try showFeatureLogs(workspace, try ParsedArguments(arguments.dropFirst(2)), tag: "[userscript]")
             case ("agent", let sub): return try runAgent(workspace, subcommand: sub, arguments: Array(arguments.dropFirst(2)))
             case ("_purge-datastore", _): return try purgeDataStoreAfterExit(try ParsedArguments(arguments.dropFirst()))
             case ("launch", _): return try launch(workspace, try ParsedArguments(arguments.dropFirst(), flags: ["--background"]), probe: false)
@@ -432,6 +439,154 @@ enum ManagerCLI {
 
     private static func displayDate(_ date: Date) -> String {
         ISO8601DateFormatter().string(from: date)
+    }
+
+    // MARK: - 油猴脚本记录库（WebKit 注入栈）的 CLI：与 `ext userscripts`（原生宿主栈）并行。
+
+    private static func listUserScripts(_ workspace: SafarierWorkspace) throws -> Int32 {
+        let records = try workspace.userScriptRecords()
+        guard !records.isEmpty else { print(L10n.text("（空）")); return 0 }
+        printTable(["ID", "NAME", "VERSION", "RUN-AT", "SCOPE", "MATCHES"], records.map { record in
+            let scope: String
+            if record.enabledForAllProfiles {
+                scope = record.disabledProfileIDs.isEmpty ? "all" : "all (-\(record.disabledProfileIDs.count))"
+            } else {
+                scope = "\(record.enabledProfileIDs.count)"
+            }
+            let matchPreview = (record.matches + record.includes).prefix(2).joined(separator: ", ")
+            return [record.id.uuidString, record.name, record.version, record.runAt.rawValue, scope, matchPreview.isEmpty ? "-" : matchPreview]
+        })
+        return 0
+    }
+
+    private static func addUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
+        if args.flag("--all") && args.value("--profile") != nil {
+            throw CLIError(L10n.text("--all 和 --profile 不能同时使用"))
+        }
+        let path = try args.positional(0, name: "PATH")
+        let targetProfile = try args.value("--profile").map { try resolveProfile(workspace, $0) }
+
+        let result = try workspace.importUserScriptWithReport(from: URL(fileURLWithPath: path))
+        let record = result.record
+        var affectedProfileIDs = result.affectedProfileIDs
+
+        if args.flag("--all") {
+            try workspace.setUserScriptGlobal(record.id, enabled: true)
+            if let updatedRecord = try? workspace.resolveUserScript(record.id.uuidString) {
+                affectedProfileIDs.formUnion(workspace.affectedProfileIDs(for: updatedRecord))
+            }
+        } else if let profile = targetProfile {
+            try workspace.enableUserScript(record.id, for: profile.id)
+            affectedProfileIDs.insert(profile.id)
+        }
+
+        if result.replacedExisting {
+            if let prev = result.previousVersion, prev != record.version {
+                print(L10n.text("已原地更新油猴脚本 %@（%@ → %@，%@）", record.name, prev, record.version, record.id.uuidString))
+            } else {
+                print(L10n.text("已原地更新油猴脚本 %@ %@（%@）", record.name, record.version, record.id.uuidString))
+            }
+            if !affectedProfileIDs.isEmpty {
+                let profileNames = Dictionary(uniqueKeysWithValues: ((try? workspace.profiles.all()) ?? []).map { ($0.id, $0.name) })
+                let sortedIDs = affectedProfileIDs.sorted { $0.uuidString < $1.uuidString }
+                let labels = sortedIDs.map { profileNames[$0] ?? $0.uuidString }
+                print(L10n.text("此次原地更新影响 %lld 个已启用环境：%@", sortedIDs.count, labels.joined(separator: "、")))
+            }
+        } else {
+            print(L10n.text("已安装油猴脚本 %@ %@（%@）", record.name, record.version, record.id.uuidString))
+        }
+
+        notifyRunningProfilesToReloadScripts(workspace, profileIDs: affectedProfileIDs)
+        return 0
+    }
+
+    private static func toggleUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments, enable: Bool) throws -> Int32 {
+        if args.flag("--all") && args.value("--profile") != nil {
+            throw CLIError(L10n.text("--all 和 --profile 不能同时使用"))
+        }
+        let identifier = try args.positional(0, name: "NAME_OR_ID")
+        let record = try workspace.resolveUserScript(identifier)
+        if args.flag("--all") {
+            try workspace.setUserScriptGlobal(record.id, enabled: enable)
+            print(enable
+                  ? L10n.text("已全局启用油猴脚本 %@", record.name)
+                  : L10n.text("已关闭油猴脚本 %@ 的全局启用", record.name))
+            return 0
+        }
+        let profile = try resolveProfile(workspace, try args.required("--profile"))
+        if enable {
+            try workspace.enableUserScript(record.id, for: profile.id)
+            print(L10n.text("已为环境「%@」启用油猴脚本 %@", profile.name, record.name))
+        } else {
+            try workspace.disableUserScript(record.id, for: profile.id)
+            print(L10n.text("已为环境「%@」停用油猴脚本 %@", profile.name, record.name))
+        }
+        return 0
+    }
+
+    private static func removeUserScript(_ workspace: SafarierWorkspace, _ args: ParsedArguments) throws -> Int32 {
+        let identifier = try args.positional(0, name: "NAME_OR_ID")
+        let record = try workspace.removeUserScript(identifier)
+        print(L10n.text("已删除油猴脚本 %@", record.name))
+        return 0
+    }
+
+    /// 导入/启停影响到的运行中环境，经 Agent IPC 热重载脚本；没在跑的留给下次启动。
+    private static func notifyRunningProfilesToReloadScripts(_ workspace: SafarierWorkspace, profileIDs: Set<UUID>) {
+        guard !profileIDs.isEmpty else { return }
+        let profileNames = Dictionary(uniqueKeysWithValues: ((try? workspace.profiles.all()) ?? []).map { ($0.id, $0.name) })
+        let sortedIDs = profileIDs.sorted { $0.uuidString < $1.uuidString }
+        var reloaded: [String] = []
+        var failed: [String] = []
+        for profileID in sortedIDs where workspace.isRunning(profileID) {
+            let label = profileNames[profileID] ?? profileID.uuidString
+            let socketURL = workspace.agentSocketURL(for: profileID)
+            do {
+                let response = try AgentIPCClient.send(AgentRequest(action: .reloadScripts), to: socketURL, timeout: 5)
+                if response.ok {
+                    reloaded.append(label)
+                } else {
+                    failed.append("\(label)(\(response.error ?? "error"))")
+                }
+            } catch {
+                failed.append("\(label)(\(error.localizedDescription))")
+            }
+        }
+        if !reloaded.isEmpty {
+            print(L10n.text("已通知 %lld 个运行中环境重载脚本：%@", reloaded.count, reloaded.joined(separator: "、")))
+        }
+        if !failed.isEmpty {
+            printError(L10n.text("警告：以下运行中环境重载脚本失败，请手动执行 reload-scripts：%@", failed.joined(separator: "、")))
+        }
+    }
+
+    private static func showFeatureLogs(_ workspace: SafarierWorkspace, _ args: ParsedArguments, tag: String) throws -> Int32 {
+        let profile = try resolveProfile(workspace, try args.positional(0, name: "PROFILE_ID_OR_NAME"))
+        let limit: Int
+        if let rawLines = args.value("--lines") {
+            guard let parsed = Int(rawLines), (1...2000).contains(parsed) else {
+                throw CLIError(L10n.text("--lines 必须是 1 到 2000 之间的整数"))
+            }
+            limit = parsed
+        } else {
+            limit = 50
+        }
+        let logURL = workspace.runnerLogURL(for: profile.id)
+        guard let content = try? String(contentsOf: logURL, encoding: .utf8) else {
+            print(L10n.text("（暂无日志：%@）", logURL.path))
+            return 0
+        }
+        let matched = content
+            .components(separatedBy: .newlines)
+            .filter { $0.contains(tag) || $0.contains("[capability]") }
+        if matched.isEmpty {
+            print(L10n.text("（暂无相关日志）"))
+        } else {
+            for line in matched.suffix(limit) {
+                print(line)
+            }
+        }
+        return 0
     }
 
     // MARK: - launch / probe
